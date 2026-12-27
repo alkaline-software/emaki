@@ -184,6 +184,9 @@ Each is marked `(Studio addition.)`, `(Studio.)` or `Studio:` in the source, so 
 160. `crates/ui/src/input/input.rs`: what a right click does (`on_secondary_click`, `context_menu`) is held by the frame drawn and only weakly by the field's state. The state kept it, and nearly every such closure owns that state, so a field or an editor was never let go of with its text and its tree.
 161. `crates/ui/src/input/state.rs` (`WeakInputState`), `root.rs`, `window_ext.rs`, `menu/context_menu.rs`: the window remembers the field with the keyboard weakly. One taken out of the window while it had it was kept until another took it.
 162. `crates/base/src/input/editor/display_map/text_wrapper/monospace.rs` (`prepare`, given out as `prepare_monospace`): how a monospaced face is measured can be found out ahead, on another thread. Upstream does it in the frame that shows the first text in the face (40 ms).
+163. `crates/ui/src/input/input.rs` (`Input::in_place`), `crates/base/src/input/base/state.rs` (`set_in_place`, `line_height_in`, `right_margin`), `element.rs`: words written over where they stand. The field takes its face, size, weight, ink and line from what it stands in, has no room, ground or edge of its own, and keeps only the caret clear at its end, so the letters are on the pixels they were on. `Textarea::in_place` is the same for several lines, which may be centered. Its caret has the ink of the words it stands in.
+164. `crates/base/src/input/base/element.rs` (`layout_lit_range`), `blink_cursor.rs` (`CHOSEN`): what is chosen in a field of one line is lit as tall as its letters. It was as tall as the line, which may be more than the box the field is in.
+165. `crates/base/src/input/base/state.rs` (`hear`, `stand_in`), `element.rs`: a field drawn in another window than the one it was made in hears that one, its focus and its activation, from then on. A view may go from window to window with its fields.
 
 ## Its tests
 

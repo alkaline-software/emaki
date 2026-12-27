@@ -134,15 +134,16 @@ pub(crate) enum EditDo {
     SelectAll,
 }
 
-/// Where a session's name is written: in its row of the sidebar, on its
-/// tab, or on the sheet, for a place with neither.
+/// Where a session's name is written: where it was asked for, in the
+/// name itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenameAt {
+    /// In its row of the sidebar.
     Side,
+    /// On its tab.
     Tab,
     /// In its row on the sessions page.
     Page,
-    Sheet,
 }
 
 /// What a menu does to the sidebar's projects.
@@ -722,6 +723,12 @@ const RAIL_GAP: Pixels = px(4.);
 /// The sidebar's rows: an agent or a folder, and a session under a folder.
 const SIDE_ROW_H: Pixels = px(28.);
 const SIDE_SESSION_H: Pixels = px(26.);
+/// A name written over where it stands (`name_field`): how far its line
+/// goes past the words at both sides, how much after them is the caret's,
+/// and how narrow it gets.
+const NAME_ROOM: f32 = 4.;
+const NAME_CARET: f32 = 2.;
+const NAME_LEAST: f32 = 24.;
 /// How far a session's row stands in from its folder's: its mark begins
 /// where the folder's icon ends, and its title a step in from the
 /// folder's name.
@@ -1950,20 +1957,11 @@ pub struct Workbench {
     menu_serial: u32,
     /// The session being renamed, by its key, and the field for its name.
     renaming: Option<String>,
-    /// Where the name being given is written, and whether a row or a
-    /// tab drew its field at this draw: with neither, the sheet does.
+    /// Where the name being given is written.
+    rename_at: RenameAt,
     /// The tabs closed, the last one last: ⌘⇧T takes them back off
     /// the end, one a press.
     closed_tabs: Vec<String>,
-    rename_at: RenameAt,
-    rename_drawn: std::cell::Cell<bool>,
-    /// Whether the sidebar's own view had the name's field in a row at
-    /// its last draw, none until it draws once the name is asked for;
-    /// and whether the sidebar is drawn at this draw. That view draws
-    /// after the window's own draw, too late for `rename_drawn`: read
-    /// so, the sheet came up over the field in the row.
-    side_named: std::cell::Cell<Option<bool>>,
-    side_in_view: std::cell::Cell<bool>,
     pub(crate) rename_input: Entity<InputState>,
     /// The name's field in the settings, made with their window.
     name_input: Option<Entity<InputState>>,
@@ -4542,7 +4540,7 @@ impl Workbench {
             InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
             // A name written in a row or on a tab is kept when the
             // field is left, as a file's is in the tree.
-            InputEvent::Blur if this.renaming.is_some() && this.rename_at != RenameAt::Sheet => this.commit_rename(false, window, cx),
+            InputEvent::Blur if this.renaming.is_some() => this.commit_rename(false, window, cx),
             _ => {}
         })
         .detach();
@@ -4696,20 +4694,18 @@ impl Workbench {
                     cx.background_executor().timer(Duration::from_millis(if key.starts_with("key:") { 15 } else { 200 })).await;
                     let _ = cx.update(|window, cx| match key {
                         // The menu's Rename on the session showing: the
-                        // field, holding its title, with the caret in it.
-                        "rename" => {
-                            let _ = this.update(cx, |w, cx| {
-                                if let Some(key) = w.selected.clone() {
-                                    w.menu_pick(MenuDo::Rename(key, RenameAt::Sheet), window, cx);
-                                }
-                            });
-                        }
-                        // The same in the session's row of the sidebar,
-                        // or on its tab.
-                        "rename:side" | "rename:tab" => {
+                        // field, holding its title, with the caret in it,
+                        // on its tab, in its row of the sidebar or in the
+                        // sessions page's.
+                        "rename" | "rename:tab" | "rename:side" | "rename:page" => {
                             let _ = this.update(cx, |w, cx| {
                                 if let Some(session) = w.selected.clone() {
-                                    w.menu_pick(MenuDo::Rename(session, if key == "rename:side" { RenameAt::Side } else { RenameAt::Tab }), window, cx);
+                                    let at = match key {
+                                        "rename:side" => RenameAt::Side,
+                                        "rename:page" => RenameAt::Page,
+                                        _ => RenameAt::Tab,
+                                    };
+                                    w.menu_pick(MenuDo::Rename(session, at), window, cx);
                                 }
                             });
                         }
@@ -5070,10 +5066,7 @@ impl Workbench {
             menu_serial: 0,
             renaming: None,
             closed_tabs: Vec::new(),
-            rename_at: RenameAt::Sheet,
-            rename_drawn: Default::default(),
-            side_named: Default::default(),
-            side_in_view: Default::default(),
+            rename_at: RenameAt::Tab,
             rename_input,
             name_input: None,
             remote_input: None,
@@ -7344,7 +7337,7 @@ impl Workbench {
             // is renamed in, and a name given without the field.
             Some("menu") => {
                 if let Some(r) = self.selected_ref().cloned() {
-                    self.open_menu(point(px(150.), px(330.)), self.session_menu(&key_of(&r), RenameAt::Sheet), cx);
+                    self.open_menu(point(px(150.), px(330.)), self.session_menu(&key_of(&r), RenameAt::Tab), cx);
                 }
             }
             // The terminal panel: `term` brings it, `term:agent` and
@@ -7364,9 +7357,8 @@ impl Workbench {
                 self.renaming = self.selected.clone();
                 self.rename_at = match t {
                     "renaming:side" => RenameAt::Side,
-                    "renaming:tab" => RenameAt::Tab,
                     "renaming:page" => RenameAt::Page,
-                    _ => RenameAt::Sheet,
+                    _ => RenameAt::Tab,
                 };
                 cx.notify();
             }
@@ -8109,7 +8101,6 @@ impl Workbench {
         self.search_open
             || self.changes.is_some()
             || self.lightbox.is_some()
-            || (self.renaming.is_some() && self.rename_at == RenameAt::Sheet)
             || self.branch_menu.is_some()
             || self.repo_menu.is_some()
             || self.branch_new.is_some()
@@ -8150,6 +8141,14 @@ impl Workbench {
             self.focus_astray = Some((now, draws));
             window.request_animation_frame();
             return;
+        }
+        // A name whose field went with what held it (the sidebar put away)
+        // is kept, as leaving the field keeps it: a field in no frame says
+        // nothing of the keyboard going.
+        if now == Some(self.rename_input.read(cx).focus_handle(cx)) {
+            self.commit_rename(false, window, cx);
+        } else if now == Some(self.tree_input.read(cx).focus_handle(cx)) {
+            self.file_prompt_blur(window, cx);
         }
         let composer = self.composer.read(cx).focus_handle(cx);
         // The home page has no composer: the keyboard is the window's.
@@ -14248,7 +14247,6 @@ impl Workbench {
     /// view it is in.
     fn kept_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let typing = self.renaming.is_some() && self.rename_at == RenameAt::Side;
-        self.side_in_view.set(true);
         let side = self.side_view.clone();
         let marks = side.read(cx).marks.clone();
         let view = if typing { side.into_any_element() } else { AnyView::from(side).cached(StyleRefinement::default().size_full()).into_any_element() };
@@ -14717,8 +14715,10 @@ impl Workbench {
             // so opening and closing can run that height up and down.
             // The newest few, and under them any older one with a tab:
             // a session opened from further back is in the list while
-            // its tab is, and leaves with it.
-            let tabbed: Vec<&SessionRef> = list.iter().skip(FOLDER_ROWS).filter(|r| self.tabs.iter().any(|t| is_key(r, t))).copied().collect();
+            // its tab is, and leaves with it. So is one whose name is
+            // being written, whatever came before it meanwhile.
+            let naming = self.renaming.as_ref().filter(|_| self.rename_at == RenameAt::Side);
+            let tabbed: Vec<&SessionRef> = list.iter().skip(FOLDER_ROWS).filter(|r| self.tabs.iter().chain(naming).any(|t| is_key(r, t))).copied().collect();
             let total = list.len();
             let list: Vec<&SessionRef> = list.into_iter().take(FOLDER_ROWS).chain(tabbed).collect();
             let more = total - list.len();
@@ -14838,12 +14838,14 @@ impl Workbench {
                         .map(|d| {
                             if naming {
                                 // The name is written here, in the row.
-                                self.rename_drawn.set(true);
-                                d.child(self.name_field("side-name", &self.rename_input, 13., t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                                // Its line stays inside the row, which is
+                                // cut there.
+                                d.child(self.name_field_on(theme.foreground.opacity(0.08), "side-name", &self.rename_input, t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).flex_1().mr(px(NAME_ROOM)).text_size(px(13.)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).when(self.unnamed(&r), |d| d.italic()).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                             } else {
-                                d.child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).when(self.unnamed(&r), |d| d.italic()).child(r.title.clone())).children(self.rename_mark(&r, "side", cx))
+                                d.child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).when(self.unnamed(&r), |d| d.italic()).child(r.title.clone()))
                             }
                         })
+                        .children(self.rename_mark(&r, "side", cx))
                         // In the end column, under the project's count.
                         .when_some(dot, |d, c| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(div().size(px(7.)).rounded_full().bg(c))))
                         .when(r.archived && dot.is_none(), |d| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(Icon::new(IconName::HardDrive).with_size(px(12.)).text_color(theme.muted_foreground.opacity(0.7)))));
@@ -15183,6 +15185,11 @@ impl Workbench {
                 // composer's: it gets the keyboard and the key again.
                 .track_focus(&self.side_focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    // A name being written in a row has its own keys: its
+                    // letters went to the composer.
+                    if !this.side_focus.is_focused(window) {
+                        return;
+                    }
                     let keys = &e.keystroke;
                     if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift && !keys.modifiers.alt {
                         this.side_sessions.clear();
@@ -15364,7 +15371,8 @@ impl Workbench {
     /// is in, which comes after the registry is read, so what is live is
     /// known whole.
     fn sync_folders(&mut self, cx: &mut Context<Self>) {
-        if self.refs.is_empty() {
+        // A folder does not shut over a name being written in it.
+        if self.refs.is_empty() || (self.renaming.is_some() && self.rename_at == RenameAt::Side) {
             return;
         }
         let live: HashSet<String> = self.refs.iter().filter(|r| self.live_color(r, cx).is_some()).map(|r| r.project()).collect();
@@ -16975,7 +16983,6 @@ impl Workbench {
             MenuDo::Term(what) => self.term_do(what, window, cx),
             MenuDo::Rename(key, at) => {
                 self.rename_at = at;
-                self.side_named.set(None);
                 // A name on its way is the one to change, not the one
                 // it replaces.
                 let now = match self.renames.get(&key) {
@@ -16993,22 +17000,6 @@ impl Workbench {
             }
         }
         cx.notify();
-    }
-
-    /// Whether the name is asked for on the sheet: where it was asked
-    /// for there, or where neither a row nor a tab draws its field. The
-    /// sidebar's row says so from its own view (`side_named`), which has
-    /// not drawn yet when this is asked; until it has, the row is taken
-    /// to hold the field.
-    fn rename_sheet(&self) -> bool {
-        if self.renaming.is_none() {
-            return false;
-        }
-        if self.rename_at == RenameAt::Sheet {
-            return true;
-        }
-        let in_side = self.rename_at == RenameAt::Side && self.side_in_view.get() && self.side_named.get() != Some(false);
-        !self.rename_drawn.get() && !in_side
     }
 
     /// The name in the field becomes the session's (`set_title`); an
@@ -17029,41 +17020,50 @@ impl Workbench {
         }
     }
 
-    /// A name written in place: the toolkit's field in an outline, its
-    /// words standing where the name stood (`ml`: the outline and its
-    /// two points of room, and the eight the toolkit's input pads its
-    /// words by). A session's in its row or on its tab, a file's in the
-    /// tree. Escape is `cancel`; what ↩ and leaving the field do is the
-    /// input's own subscription.
-    pub(crate) fn name_field(&self, id: &'static str, input: &Entity<InputState>, size: f32, label: &'static str, cancel: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A name written over where it stands: a session's in its row or on
+    /// its tab, a file's in the tree, a computer's in the settings. The
+    /// words stay on their pixels (`Input::in_place`, which takes its
+    /// face, size, weight and ink from here): whoever calls it gives it
+    /// the styles the words had, and `flex_1` where they had the row's
+    /// room. By itself it is as wide as what is typed, so what stands
+    /// after the name stays there. A line and a ground behind the words
+    /// say it is a field; they take no room of the row. Escape is
+    /// `cancel`; what ↩ and leaving the field do is the input's own
+    /// subscription.
+    pub(crate) fn name_field(&self, id: &'static str, input: &Entity<InputState>, label: &'static str, cancel: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Stateful<Div> {
+        self.name_field_on(cx.theme().background, id, input, label, cancel, cx)
+    }
+
+    /// The same on another ground than the page's: the sidebar's row has inks
+    /// of its own, and the name keeps the one it had there.
+    fn name_field_on(&self, ground: Hsla, id: &'static str, input: &Entity<InputState>, label: &'static str, cancel: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let focus = input.read(cx).focus_handle(cx);
+        let typed = input.read(cx).value();
+        // With nothing in it, it is as wide as the words it shows then.
+        let shown = if typed.is_empty() { input.read(cx).presentation().placeholder().clone() } else { typed.clone() };
         div()
             .id(id)
             .key_context(FIND_CONTEXT)
             .on_action(cx.listener(move |this, _: &Escape, window, cx| cancel(this, window, cx)))
+            // ↩ ends with it, and is not what it stands in's too.
+            .on_action(|_: &gpui_component::input::Enter, _, _| {})
             .track_focus(&focus)
             .role(Role::TextInput)
             .aria_label(label)
-            .flex_1()
-            .min_w_0()
-            .h(px(20.))
-            .flex()
-            .items_center()
-            .rounded(px(4.))
-            .bg(theme.background)
-            // The page's ink on the page's ground, wherever it stands:
-            // the sidebar has inks of its own.
-            .text_color(theme.foreground)
-            .font_weight(FontWeight::NORMAL)
-            .border_1()
-            .border_color(theme.primary)
-            .ml(px(-3.))
-            .child(div().ml(px(-6.)).flex_1().min_w_0().child(Input::new(input).with_size(gpui_component::Size::Size(px(size / 0.875))).appearance(false).bordered(false).on_secondary_click(self.input_menu(input, false, cx))))
+            .aria_value(typed)
+            .relative()
+            .min_w(px(NAME_LEAST))
+            .cursor_text()
+            .child(div().absolute().top_0().bottom_0().left(px(-NAME_ROOM)).right(px(-NAME_ROOM)).rounded(px(4.)).bg(ground).border_1().border_color(theme.primary))
+            // What is typed, laid out and not drawn: the box is as wide
+            // and as tall as those words are.
+            .child(div().truncate().invisible().child(if shown.is_empty() { " ".into() } else { shown }))
+            .child(div().absolute().top_0().bottom_0().left_0().right(px(-NAME_CARET)).child(Input::new(input).in_place().on_secondary_click(self.input_menu(input, false, cx))))
     }
 
     /// F2 renames the session showing, on Windows, wherever the
-    /// keyboard is: on its tab, or in its row for one with no tab. The
+    /// keyboard is: on its tab. The
     /// files tree hears the key first and keeps it for the row chosen
     /// there. A Mac has no key for this: ↩ is the composer's, and the
     /// caret is in the composer whenever a session is opened.
@@ -17073,8 +17073,11 @@ impl Workbench {
         }
         let Some(session) = self.selected.clone() else { return };
         cx.stop_propagation();
-        let at = if self.tabs.contains(&session) { RenameAt::Tab } else { RenameAt::Side };
-        self.menu_pick(MenuDo::Rename(session, at), window, cx);
+        // The session showing has a tab, or gets one here.
+        if !self.tabs.contains(&session) {
+            self.open_session(&session, cx);
+        }
+        self.menu_pick(MenuDo::Rename(session, RenameAt::Tab), window, cx);
     }
 
     /// The person gives the session a name. The session is asked to take
@@ -17366,60 +17369,6 @@ impl Workbench {
         div().id("menu-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
 
-    /// The field a session is renamed in: a small card over a scrim, ↩
-    /// to keep the name, Escape or a click outside to leave it.
-    fn render_rename(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let focus = self.rename_input.read(cx).focus_handle(cx);
-        let value = self.rename_input.read(cx).value().to_string();
-        div()
-            .id("rename-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme.overlay)
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(120.))
-            .on_click(cx.listener(|this, _, window, cx| this.close_rename(window, cx)))
-            .child(
-                v_flex()
-                    .id("rename-panel")
-                    .occlude()
-                    .key_context(SEARCH_CONTEXT)
-                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_rename(window, cx)))
-                    .on_click(|_, window, cx| swallow_click(window, cx))
-                    .w(px(460.))
-                    .max_w(gpui::relative(0.94))
-                    .p(px(16.))
-                    .gap(px(10.))
-                    .rounded(px(16.))
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow(float_shadow(&theme))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("Rename session")))
-                    .child(
-                        div()
-                            .id("rename-field")
-                            .track_focus(&focus)
-                            .role(Role::TextInput)
-                            .aria_label(t("Session name"))
-                            .aria_value(value)
-                            .px(px(10.))
-                            .h(px(36.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(8.))
-                            .bg(gpui_component::input::ground(&theme))
-                            .text_size(px(14.))
-                            .child(Input::new(&self.rename_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.rename_input, false, cx))),
-                    )
-                    .child(div().text_size(px(11.5)).text_color(theme.muted_foreground).child(key_text(t("↩ to save · Esc to cancel")))),
-            )
-    }
-
     /// The strip along the top of a page that is not a session's: the
     /// tabs, actions on the right. The way between All Sessions and
     /// Agents is the sidebar's pair (`nav_pair`), not a second one here.
@@ -17624,6 +17573,8 @@ impl Workbench {
             // The same menu the session has in the sidebar.
             let menu = self.session_menu(&key, RenameAt::Tab);
             let naming = self.rename_at == RenameAt::Tab && self.renaming.as_deref() == Some(key.as_str());
+            // The name's look, the same as it is written over.
+            let (name_weight, name_ink) = if active { (FontWeight::MEDIUM, theme.foreground) } else { (FontWeight::NORMAL, theme.muted_foreground) };
             // A width that is over is drawn as it ended, so that a row
             // drawn afresh does not play it again.
             let fresh = width.from == 0. && width.at.elapsed() < TAB_ANIM;
@@ -17660,15 +17611,21 @@ impl Workbench {
                         // The name is written here, on the tab. A press
                         // in the field is the field's: not the start of
                         // a drag of the tab, nor of the window.
-                        self.rename_drawn.set(true);
                         d.child(
-                            self.name_field("tab-name", &self.rename_input, 12.5, t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.press_taken = true;
-                                    cx.stop_propagation();
-                                }),
-                            ),
+                            self.name_field("tab-name", &self.rename_input, t("Session name"), |this, window, cx| this.close_rename(window, cx), cx)
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .font_weight(name_weight)
+                                .text_color(name_ink)
+                                .when(unnamed, |d| d.italic())
+                                .on_click(|_, window, cx| swallow_click(window, cx))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.press_taken = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
                         )
                     } else {
                         d.child(
@@ -17677,14 +17634,14 @@ impl Workbench {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.5))
-                                .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                .text_color(if active { theme.foreground } else { theme.muted_foreground })
+                                .font_weight(name_weight)
+                                .text_color(name_ink)
                                 .when(unnamed, |d| d.italic())
                                 .child(title),
                         )
-                        .children(r.as_ref().and_then(|r| self.rename_mark(r, "tab", cx)))
                     }
                 })
+                .children(r.as_ref().and_then(|r| self.rename_mark(r, "tab", cx)))
                 .child(
                     div()
                         .id(("tab-close", ix))
@@ -18749,12 +18706,12 @@ impl Workbench {
                                             .map(|d| {
                                                 if naming {
                                                     // The name is written here, in the row.
-                                                    this.rename_drawn.set(true);
-                                                    d.child(this.name_field("page-name", &this.rename_input, 14., t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                                                    d.child(this.name_field("page-name", &this.rename_input, t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(this.unnamed(r), |d| d.italic()).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                                                 } else {
-                                                    d.child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(this.unnamed(r), |d| d.italic()).child(r.title.clone())).children(this.rename_mark(&r, "page", cx))
+                                                    d.child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(this.unnamed(r), |d| d.italic()).child(r.title.clone()))
                                                 }
                                             })
+                                            .children(this.rename_mark(&r, "page", cx))
                                             // Under "Archived" every row is.
                                             .when(r.archived && section != 1, |d| d.child(badge(t("archived"), theme.muted, theme.muted_foreground)))
                                             .when(r.agent != AgentId::ClaudeCode, |d| d.child(badge(r.agent.display_name(), theme.muted, theme.muted_foreground))),
@@ -23304,18 +23261,7 @@ impl Render for SideView {
             .upgrade()
             .map(|wb| {
                 wb.update(cx, |wb, cx| {
-                    // Whether a row drew the name's field, told to the
-                    // window, which draws again when that changed: its
-                    // sheet goes by it (`rename_sheet`).
-                    let was = wb.side_named.get();
-                    let drawn = wb.rename_drawn.replace(false);
-                    let side = wb.render_sidebar(cx);
-                    let named = wb.rename_drawn.replace(drawn);
-                    wb.side_named.set(Some(named));
-                    if wb.renaming.is_some() && wb.rename_at == RenameAt::Side && was != Some(named) {
-                        cx.notify();
-                    }
-                    side
+                    wb.render_sidebar(cx)
                 })
             })
             .unwrap_or_else(|| div().into_any_element())
@@ -24213,7 +24159,9 @@ impl Render for Workbench {
         if std::mem::take(&mut self.changes_focus_due) && self.changes.is_some() {
             window.focus(&self.changes_focus, cx);
         }
-        match self.term_focus_due.take() {
+        // A name being written keeps the keyboard: a terminal's card that came
+        // up took it, and the letters after went to the program.
+        match self.term_focus_due.take().filter(|_| self.renaming.is_none() && self.file_prompt.is_none()) {
             Some(true) => window.focus(&self.term_focus, cx),
             Some(false) if self.page == Page::Session => {
                 let handle = self.composer.read(cx).focus_handle(cx);
@@ -24512,8 +24460,6 @@ impl Render for Workbench {
         if (self.shell_view.focus.is_focused(window) && !self.term_panel_shown()) || (self.agent_view.focus.is_focused(window) && !self.cli_shown()) {
             window.focus(&self.focus_handle, cx);
         }
-        self.rename_drawn.set(false);
-        self.side_in_view.set(false);
         if std::mem::take(&mut self.pending_panes) {
             eprintln!(
                 "panes: w={} sidebar={} left={} term={} keys={}",
@@ -24795,7 +24741,6 @@ impl Render for Workbench {
             .child(sheet("lightbox", self.lightbox.clone().map(|lb| self.render_lightbox(lb, cx))))
             // The sheet, when the name was asked for where there is no
             // row and no tab to write it in, or neither is drawn.
-            .child(sheet("rename", self.rename_sheet().then(|| self.render_rename(cx))))
             .child(sheet("branch-menu", self.branch_menu.map(|at| self.render_branch_menu(at, window, cx))))
             .child(sheet("repo-menu", self.repo_menu.map(|at| self.render_repo_menu(at, window, cx))))
             .child(sheet("branch-new", self.branch_new.is_some().then(|| self.render_branch_new(cx))))

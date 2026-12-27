@@ -309,6 +309,11 @@ impl Reader {
         self.picker.update(cx, |p, cx| p.open(what, under, card, window, cx));
     }
 
+    /// Whether the words of a control of the row are written over in it, by what it dropped.
+    pub(crate) fn writes_box(&self, id: &str, cx: &App) -> bool {
+        self.picker.read(cx).writes(id)
+    }
+
     /// Something of how lines are drawn chosen in their card.
     pub(super) fn rule(&mut self, what: &Ruled, cx: &mut Context<Self>) {
         match *what {

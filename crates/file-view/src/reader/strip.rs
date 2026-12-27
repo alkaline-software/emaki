@@ -10,9 +10,29 @@ impl Reader {
         crate::viewer::PageAt { here: if all > 0 { self.page_now() + 1 } else { 0 }, all }
     }
 
+    /// The file its words are counted in, once it is open.
+    pub(crate) fn to_count(&self) -> Option<Arc<super::file::Doc>> {
+        self.is_open().then(|| self.doc().cloned()).flatten()
+    }
+
     pub(crate) fn size_now(&self) -> crate::viewer::SizeNow {
         crate::viewer::SizeNow { fit: self.fit, percent: self.layout.usual, fits: Some(crate::i18n::phrase("Fit Page")), wide: true, whole: Some(crate::i18n::phrase("Whole Page")) }
     }
+}
+
+/// The words of every page. None where the file was put away meanwhile: it is
+/// held for one page at a time.
+pub(crate) fn count_words(doc: &std::sync::Weak<super::file::Doc>) -> Option<usize> {
+    let mut all = 0;
+    for page in 0..doc.upgrade()?.len() {
+        let doc = doc.upgrade()?;
+        let words = match doc.words_now(page) {
+            Some(words) => words,
+            None => Arc::new(super::words::read(&doc, page, &hayro::hayro_interpret::InterpreterCache::new())),
+        };
+        all += wordcraft_doc::count_words(&words.text(0..usize::MAX));
+    }
+    Some(all)
 }
 
 #[cfg(test)]

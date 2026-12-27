@@ -4,6 +4,7 @@
 //! and opens the menu as the list does; the arrows go as its layout has
 //! its rows.
 
+use super::name::NAME_IN;
 use super::*;
 
 /// The icons: a tile's least width (a row holds as many as fit, sharing
@@ -14,6 +15,8 @@ const TILE_H: f32 = 112.;
 const TILE_BOX: f32 = 66.;
 const TILE_ART: f32 = 52.;
 const NAME_LINE: f32 = 15.;
+/// From a tile's top to its name.
+const NAME_Y: f32 = 5. + TILE_BOX + 3.;
 const GRID_X: f32 = 10.;
 const GRID_Y: f32 = 8.;
 /// A column's width, the room over its first row, and the least width
@@ -119,6 +122,12 @@ fn scroll_into(s: &ScrollHandle, top: f32, tall: f32) {
     let at = -f32::from(s.offset().y);
     let to = if top < at { top } else if top + tall > at + room { top + tall - room } else { return };
     s.set_offset(point(px(0.), px(-to.max(0.))));
+}
+
+/// How wide a name may be in a tile `w` wide, in whole points: read or written,
+/// it breaks at one place.
+fn name_w(w: f32) -> f32 {
+    (w - 12. - 2. * NAME_IN).floor()
 }
 
 impl Browser {
@@ -672,31 +681,25 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The name of a row being renamed, in a field where it stands.
-    fn renaming_field(&self, r: &Row, w: f32, center: bool, cx: &App) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let (_, input) = self.renaming.as_ref().filter(|(p, _)| *p == r.path)?;
-        Some(self.panel_name_field(input, w, center, theme))
+    /// The name of a row being renamed, where there is one.
+    fn renaming_of(&self, r: &Row) -> Option<&Name> {
+        self.renaming.as_ref().filter(|(p, _)| *p == r.path).map(|(_, n)| n)
     }
 
-    /// A field a name is written in: a row's, or a new folder's.
-    fn panel_name_field(&self, input: &Entity<InputState>, w: f32, center: bool, theme: &gpui_component::Theme) -> AnyElement {
-        div()
-            .w(px(w))
-            .flex_shrink_0()
-            .h(px(20.))
-            .px(px(4.))
-            .rounded(px(4.))
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.primary)
-            .flex()
-            .items_center()
-            .text_color(theme.foreground)
-            .when(center, |d| d.text_center())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(12.5)))
-            .into_any_element()
+    /// A name being written in a tile `w` wide. Longer than a tile has room for
+    /// it goes on over what is under it, and the icons go up as far as shows all
+    /// of it.
+    fn tile_name(&self, name: &Name, w: f32, cx: &App) -> AnyElement {
+        let (tall, scroll) = (self.name_tall.clone(), self.scroll.clone());
+        let seen = move |bounds: Bounds<Pixels>, window: &mut Window| {
+            let h = f32::from(bounds.size.height);
+            if (tall.replace(h) - h).abs() > 0.5 {
+                let (view, at) = (scroll.bounds(), scroll.offset());
+                scroll_into(&scroll, f32::from(bounds.top() - view.top() - at.y), h + GRID_Y);
+                window.request_animation_frame();
+            }
+        };
+        div().h(px(NAME_LINE)).flex_shrink_0().text_size(px(12.)).child(name.in_tile(name_w(w), NAME_LINE, seen, cx.theme())).into_any_element()
     }
 
     // ---------------------------------------------------------------- icons
@@ -715,6 +718,9 @@ impl Browser {
         let tile_w = (p.pane_w - 2. * GRID_X) / cols as f32;
         let n = rows.len() + lead;
         let tall = 2. * GRID_Y + n.div_ceil(cols) as f32 * TILE_H;
+        // A name being written may go on past its tile, and past the last.
+        let written = if p.naming.is_some() { Some(0) } else { rows.iter().position(|r| self.renaming_of(r).is_some()).map(|i| i + lead) };
+        let tall = written.map_or(tall, |ix| tall.max(2. * GRID_Y + (ix / cols) as f32 * TILE_H + NAME_Y + p.name_tall.get()));
         let s = &p.scroll;
         let room = f32::from(s.bounds().size.height);
         let room = if room > 0. { room } else { 1200. };
@@ -724,11 +730,12 @@ impl Browser {
         let place = |ix: usize| (GRID_X + (ix % cols) as f32 * tile_w, GRID_Y + (ix / cols) as f32 * TILE_H);
         let shows = |ix: usize| (first..=last).contains(&(ix / cols));
         let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut over = None;
         let mut moving = false;
         if let Some(input) = p.naming.clone() {
             let (x, y) = place(0);
             let dark = theme.mode.is_dark();
-            tiles.push(
+            over = Some(
                 v_flex()
                     .absolute()
                     .left(px(x))
@@ -739,7 +746,7 @@ impl Browser {
                     .gap(px(3.))
                     .items_center()
                     .child(div().size(px(TILE_BOX)).flex().items_center().justify_center().child(img(self.big_icon(self.host.icon("", true, false, dark), TILE_ART, true)).size(px(TILE_ART * ICON_FRAME))))
-                    .child(self.panel_name_field(&input, tile_w - 12., true, &theme))
+                    .child(self.tile_name(&input, tile_w, cx))
                     .into_any_element(),
             );
         }
@@ -762,14 +769,18 @@ impl Browser {
                 tile = tile.opacity(run(*when, FOLDER_ANIM).0);
                 moving = true;
             }
-            tiles.push(tile.into_any_element());
+            if written == Some(ix) {
+                over = Some(tile.into_any_element());
+            } else {
+                tiles.push(tile.into_any_element());
+            }
         }
         for (k, (_, ix, r, _)) in p.rows_gone.iter().enumerate().filter(|(_, (d, _, r, when))| *d == p.path && r.depth == 0 && when.elapsed() < FOLDER_ANIM) {
             let (x, y) = place(*ix + lead);
             let ghost = self.icon_tile(r, tile_w, false, cx);
             tiles.push(div().absolute().left(px(x)).top(px(y)).child(ghost).with_animation(ElementId::Name(format!("browser-tile-out-{}-{k}", r.path).into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(1. - t)).into_any_element());
         }
-        let content = div().id(SharedString::from(format!("browser-icons-{}", p.serial))).relative().w_full().h(px(tall)).children(tiles).when(moving, |d| d.child(next_frame()));
+        let content = div().id(SharedString::from(format!("browser-icons-{}", p.serial))).relative().w_full().h(px(tall)).children(tiles).children(over).when(moving, |d| d.child(next_frame()));
         let content = self.ground_events(content, None, p.path.clone(), cx);
         let ground = theme.background;
         div()
@@ -794,9 +805,17 @@ impl Browser {
         let group = SharedString::from(format!("browser-tile-g-{}", r.path));
         let home = self.homes.get(&self.place).map(|(h, _)| h.clone());
         let title = folder_title(&r.path, home.as_deref());
-        let name = self.renaming_field(r, w - 12., true, cx).unwrap_or_else(|| {
-            div().max_w(px(w - 12.)).px(px(5.)).rounded(px(4.)).text_size(px(12.)).line_height(px(NAME_LINE)).text_center().line_clamp(2).text_color(ink).when(on, |d| d.bg(sel)).child(title.clone()).into_any_element()
-        });
+        let name = match self.renaming_of(r) {
+            Some(name) => self.tile_name(name, w, cx),
+            None => div()
+                .px(px(NAME_IN))
+                .rounded(px(4.))
+                .when(on, |d| d.bg(sel))
+                // The words' own width: with the room beside them in it, a line
+                // was set wider than it showed, and cut at both its ends.
+                .child(div().max_w(px(name_w(w))).text_size(px(12.)).line_height(px(NAME_LINE)).text_center().line_clamp(2).text_ellipsis().text_color(ink).child(title.clone()))
+                .into_any_element(),
+        };
         let tile = v_flex()
             .id(SharedString::from(format!("browser-tile-{}", r.path)))
             .w(px(w))
@@ -907,7 +926,7 @@ impl Browser {
                     .gap(px(6.))
                     .items_center()
                     .child(icons::icon(self.host.icon("", true, false, dark), px(ICON_W)).flex_shrink_0())
-                    .child(self.panel_name_field(&input, COLUMN_W - 12. - 2. * CELL_X - ICON_W - 6., false, &theme)),
+                    .child(input.in_row(&theme)),
             );
         }
         let len = rows.len();
@@ -992,7 +1011,7 @@ impl Browser {
         let group = SharedString::from(format!("browser-colrow-g-{}", r.path));
         let home = self.homes.get(&self.place).map(|(h, _)| h.clone());
         let title = folder_title(&r.path, home.as_deref());
-        let name = self.renaming_field(r, COLUMN_W - 12. - 2. * CELL_X - ICON_W - 6., false, cx).unwrap_or_else(|| div().flex_1().min_w_0().truncate().text_color(ink).child(title.clone()).into_any_element());
+        let name = self.renaming_of(r).map(|n| n.in_row(&theme)).unwrap_or_else(|| div().flex_1().min_w_0().truncate().text_color(ink).child(title.clone()).into_any_element());
         let row = h_flex()
             .id(SharedString::from(format!("browser-colrow-{}", r.path)))
             .h(px(ROW_H))
@@ -1021,9 +1040,8 @@ impl Browser {
     }
 
     /// A row shown large, in a box `w` by `h`: a picture of this computer
-    /// as it is, anything else by its kind's icon; under it its name (or
-    /// the field it is renamed in) and, in the quiet ink, its size and
-    /// the day it was changed.
+    /// as it is, anything else by its kind's icon; under it its name and, in
+    /// the quiet ink, its size and the day it was changed.
     fn view_preview(&self, r: &Row, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let home = self.homes.get(&self.place).map(|(h, _)| h.clone());
@@ -1037,7 +1055,9 @@ impl Browser {
             (None, Some(d)) => d,
             (None, None) => String::new(),
         };
-        let name = self.renaming_field(r, (w - 40.).min(320.), true, cx).unwrap_or_else(|| div().max_w(px(w)).truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(title).into_any_element());
+        // Written over in its column, it is read here as it is written.
+        let title = self.renaming_of(r).map(|n| n.typed(cx)).unwrap_or(title);
+        let name = div().max_w(px(w)).truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(title);
         v_flex().items_center().gap(px(6.)).max_w(px(w)).child(art).child(div().h(px(4.))).child(name).child(div().h(px(16.)).text_size(px(12.)).text_color(theme.muted_foreground).child(facts)).into_any_element()
     }
 }

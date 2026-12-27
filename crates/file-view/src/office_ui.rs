@@ -272,16 +272,42 @@ pub fn divider(theme: &Theme) -> Div {
     hairline(theme).mx(px((hairline_w() - 3.) / 2.))
 }
 
+thread_local! {
+    /// What each control with words in it says, while they are there: what is dropped from it writes them over where they are.
+    static BOXES: std::cell::RefCell<std::collections::HashMap<&'static str, SharedString>> = Default::default();
+}
+
+/// Whether a control has its words there to be written over, and is no icon in a narrow row or a line of a menu.
+pub fn says(id: &str) -> bool {
+    BOXES.with_borrow(|all| all.contains_key(id))
+}
+
+/// The narrowest such a control stands with its words.
+const BOX: f32 = 44.;
+
+/// The room round such a control's words: before them, after its sign, and between, and how much less the sign is.
+fn box_room(width: f32) -> (f32, f32, f32, f32) {
+    // A narrow one keeps its room for the words.
+    let snug = ((96. - width) / 20.).clamp(0., 1.);
+    (9. - 2. * snug, 9. - 4. * snug, 4. - 2. * snug, snug)
+}
+
 /// A control with words in it that drops a list, as wide as the row it is in
 /// has it whatever it says, and with so much of its words there: with none it
 /// is a button with its icon, whose tooltip says them.
 #[allow(clippy::too_many_arguments)]
 pub fn drop_button(id: &'static str, icon: &'static str, words: impl Into<SharedString>, hint: impl Into<SharedString>, (width, there): (f32, f32), live: bool, anchors: &Anchors, theme: &Theme) -> Stateful<Div> {
+    drop_box(id, icon, words, hint, (width, there), live, None, anchors, theme)
+}
+
+/// The same with its words as they are written over: `field` in their place.
+#[allow(clippy::too_many_arguments)]
+pub fn drop_box(id: &'static str, icon: &'static str, words: impl Into<SharedString>, hint: impl Into<SharedString>, (width, there): (f32, f32), live: bool, field: Option<AnyElement>, anchors: &Anchors, theme: &Theme) -> Stateful<Div> {
     let (wash, words, hint) = (theme.foreground.opacity(0.05), words.into(), hint.into());
+    BOXES.with_borrow_mut(|all| if there >= 1. { all.insert(id, words.clone()) } else { all.remove(id) });
     let ink = if live { theme.foreground } else { theme.muted_foreground.opacity(0.5) };
     let hint = if words.is_empty() || words == hint { hint } else { format!("{hint} · {words}").into() };
-    // A narrow one keeps its room for the words.
-    let snug = ((96. - width) / 20.).clamp(0., 1.);
+    let (before, after, between, snug) = box_room(width);
     let sign = if live { theme.muted_foreground } else { ink };
     h_flex()
         .id(id)
@@ -308,11 +334,11 @@ pub fn drop_button(id: &'static str, icon: &'static str, words: impl Into<Shared
                     .size_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .pl(px(9. - 2. * snug))
-                    .pr(px(9. - 4. * snug))
-                    .gap(px(4. - 2. * snug))
+                    .pl(px(before))
+                    .pr(px(after))
+                    .gap(px(between))
                     .opacity((2. * there - 1.).max(0.))
-                    .child(div().flex_1().min_w_0().truncate().child(words))
+                    .child(field.unwrap_or_else(|| div().flex_1().min_w_0().truncate().child(words).into_any_element()))
                     .child(Icon::default().path("icons/chevron-down.svg").with_size(px(11. - snug)).text_color(theme.muted_foreground)),
             )
         })
@@ -538,6 +564,8 @@ struct Open {
     card: Card,
     at: Instant,
     going: bool,
+    /// The words of the control it was dropped from, where they are written over in it and in no field of the card's.
+    boxed: Option<SharedString>,
 }
 
 /// The card a control of a strip drops, over the page. One to a view.
@@ -624,13 +652,15 @@ impl Picker {
             // About its middle, and from a whole row.
             self.list.scroll_to_item(self.lit.saturating_sub(ROWS / 2), ScrollStrategy::Top);
         }
+        let boxed = BOXES.with_borrow(|all| all.get(what).cloned()).filter(|_| under.size.width >= px(BOX) && matches!(&card, Card::List(l) if l.entry != Entry::None));
         let typed = match &card {
+            Card::List(_) if boxed.is_some() => boxed.clone().unwrap_or_default(),
             Card::List(l) if l.entry == Entry::Value => l.chosen.clone().unwrap_or_default(),
             _ => SharedString::default(),
         };
         let words = match &card {
             Card::Colors(_) => "#RRGGBB",
-            Card::List(l) if l.entry == Entry::Filter => t("Find"),
+            Card::List(l) if l.entry == Entry::Filter && boxed.is_none() => t("Find"),
             _ => "",
         };
         self.entry.update(cx, |s, cx| {
@@ -644,9 +674,19 @@ impl Picker {
                 s.select_all(window, cx);
             });
         }
-        self.open = Some(Open { what, under, card, at: Instant::now(), going: false });
+        self.open = Some(Open { what, under, card, at: Instant::now(), going: false, boxed });
         self.keys = Some(self.take_keys(window, cx));
         cx.notify();
+    }
+
+    /// Whether the words of this control are written over in it (`drop_box`): it leaves their place to the field.
+    pub fn writes(&self, id: &str) -> bool {
+        self.open.as_ref().is_some_and(|o| !o.going && o.what == id && o.boxed.is_some())
+    }
+
+    /// Whether the words are still what the control says.
+    fn untouched(&self, typed: &str) -> bool {
+        self.open.as_ref().and_then(|o| o.boxed.as_ref()).is_some_and(|was| was.trim() == typed.trim())
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -677,8 +717,10 @@ impl Picker {
 
     /// The rows of a list that have the words typed, by their places.
     fn left(&self, list: &List, cx: &App) -> Vec<usize> {
-        let typed = self.entry.read(cx).value().trim().to_lowercase();
-        if list.entry != Entry::Filter || typed.is_empty() {
+        let typed = self.entry.read(cx).value().trim().to_string();
+        let untouched = self.untouched(&typed);
+        let typed = typed.to_lowercase();
+        if list.entry != Entry::Filter || typed.is_empty() || untouched {
             return (0..list.rows.len()).collect();
         }
         // Those that begin with it first, then those that have it.
@@ -689,6 +731,10 @@ impl Picker {
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.entry.read(cx).value().trim().to_string();
+        // What the control says already is no choice, but for a row gone to since.
+        if self.untouched(&typed) && !self.keyed {
+            return self.close(window, cx);
+        }
         let key = match self.open.as_ref().map(|o| &o.card) {
             Some(Card::List(list)) if list.entry == Entry::Value => (!typed.is_empty()).then(|| typed.into()),
             Some(Card::List(list)) => self.left(list, cx).get(self.lit).map(|i| list.rows[*i].key.clone()),
@@ -709,6 +755,7 @@ impl Picker {
         let Some(Card::List(list)) = self.open.as_ref().map(|o| &o.card) else { return };
         let left = self.left(list, cx);
         self.lit = (self.lit as isize + by).clamp(0, left.len().saturating_sub(1) as isize) as usize;
+        self.keyed = true;
         self.list.scroll_to_item(self.lit, ScrollStrategy::Nearest);
         if list.entry == Entry::Value {
             let key = list.rows.get(self.lit).map(|r| r.key.clone()).unwrap_or_default();
@@ -867,7 +914,7 @@ impl Picker {
         )
         .track_scroll(&self.list)
         .h(px(ROW * n.min(ROWS) as f32));
-        v_flex().w(px(list.width)).p(px(5.)).gap(px(5.)).when(typed, |d| d.child(self.field(theme))).when(n > 0, |d| d.child(rows))
+        v_flex().w(px(list.width)).p(px(5.)).gap(px(5.)).when(typed && self.open.as_ref().is_none_or(|o| o.boxed.is_none()), |d| d.child(self.field(theme))).when(n > 0, |d| d.child(rows))
     }
 
     fn colors(&self, colors: &Colors, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1135,11 +1182,33 @@ impl Render for Picker {
             .opacity(t)
             .when(moving, |d| d.child(crate::widgets::next_frame()));
         let sheet = div().absolute().inset_0();
+        // The control's own words, in the control, with what is chosen of them and the caret.
+        let written = open.boxed.as_ref().filter(|_| !going).map(|_| {
+            let (b, (before, after, between, snug)) = (open.under, box_room(open.under.size.width.into()));
+            // Its place is told from inside its line.
+            let sign = after + between + 11. - snug;
+            let at = b.origin + point(px(before), px(0.));
+            let words = h_flex()
+                .occlude()
+                .cursor_text()
+                .w(b.size.width - px(before + sign - crate::naming::CARET))
+                .h(b.size.height)
+                .text_size(px(words_size()))
+                .text_color(theme.foreground)
+                .key_context(CONTEXT)
+                .on_action(cx.listener(|this, _: &PutAway, window, cx| this.close(window, cx)))
+                .on_key_down(cx.listener(Self::key))
+                .child(Input::new(&self.entry).in_place());
+            // What is anchored stands at whole points, and the control between them.
+            let whole = at.map(|v| v.floor());
+            anchored().position(whole).child(div().pl(at.x - whole.x).pt(at.y - whole.y).child(words))
+        });
         div()
             .absolute()
             .inset_0()
             .child(if going { sheet.into_any_element() } else { crate::widgets::press_off(sheet.id("pick-sheet"), cx.listener(|this, _, window, cx| this.close(window, cx))).into_any_element() })
             .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card))
+            .children(written)
             .into_any_element()
     }
 }

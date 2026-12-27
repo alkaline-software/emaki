@@ -271,6 +271,8 @@ pub struct Input {
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
     /// No room round the text of a multi-line field. (Studio addition.)
     flush: bool,
+    /// See [`Input::in_place`]. (Studio addition.)
+    in_place: bool,
 }
 
 impl Sizable for Input {
@@ -312,6 +314,24 @@ impl Input {
         f: impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.secondary_click = Some(Rc::new(f));
+        self
+    }
+
+    /// What a `Textarea` hands on. (Studio addition.)
+    pub(crate) fn placed(mut self, in_place: bool) -> Self {
+        self.in_place = in_place;
+        self
+    }
+
+    /// Words written over where they stand: a name in its row, a number in its
+    /// box. The field is as large as its line and has no room, ground or edge
+    /// of its own; its face, size, weight, ink and line are those of what it
+    /// stands in, as they are for the words it takes the place of, so a press
+    /// that begins the writing moves nothing. Beside the edge of a tight box
+    /// only the caret is kept clear. What is centered is so here too, with
+    /// `text_center`. (Studio addition.)
+    pub fn in_place(mut self) -> Self {
+        (self.in_place, self.appearance, self.bordered) = (true, false, false);
         self
     }
 
@@ -399,6 +419,7 @@ impl Input {
             context_menu_builder: None,
             secondary_click: None,
             flush: false,
+            in_place: false,
             paste_handler: None,
             token_renderer: None,
             token_click_listener: None,
@@ -745,7 +766,8 @@ impl RenderOnce for Input {
                 background: cx.theme().editor_background(),
                 border: cx.theme().border,
                 selection: cx.theme().selection,
-                caret: cx.theme().caret,
+                // In place it is in the ink of the words it stands in. (Studio.)
+                caret: if self.in_place { window.text_style().color } else { cx.theme().caret },
                 diagnostics: gpui_base::input::DiagnosticColors {
                     error: cx.theme().highlight_theme.style.status.error(cx),
                     warning: cx.theme().highlight_theme.style.status.warning(cx),
@@ -811,6 +833,7 @@ impl RenderOnce for Input {
         );
         state.set_disabled(self.disabled, cx);
         state.set_readonly(self.readonly, cx);
+        state.set_in_place(self.in_place, cx);
         state.set_text_align(text_align, cx);
         // The state keeps what is installed here, and what an application hands
         // over nearly always owns that state (it reads the selection), so the
@@ -1014,13 +1037,18 @@ impl RenderOnce for Input {
                 })
             })
             .flex_row_dir(cx)
-            .size_full()
-            .line_height(LINE_HEIGHT)
-            .when(!is_multi_line, |this| {
-                this.input_px(self.size).input_py(self.size)
+            .map(|this| {
+                if self.in_place {
+                    return this.w_full();
+                }
+                this.size_full()
+                    .line_height(LINE_HEIGHT)
+                    .when(!is_multi_line, |this| {
+                        this.input_px(self.size).input_py(self.size)
+                    })
+                    .input_h(self.size)
+                    .input_text_size(self.size)
             })
-            .input_h(self.size)
-            .input_text_size(self.size)
             .items_center()
             .when(presentation.is_multi_line(), |this| {
                 this.h_auto()
@@ -1038,7 +1066,7 @@ impl RenderOnce for Input {
             .gap(gap_x)
             // The text element paints in the color it inherits, and a host
             // other than `Root` may hand down none.
-            .text_color(cx.theme().foreground)
+            .when(!self.in_place, |this| this.text_color(cx.theme().foreground))
             .refine_style(&self.style)
             // (Studio: no ring round it. What scrolls or clips a field cut the
             // ring at that side; its own border, in the ring's color, says it.)

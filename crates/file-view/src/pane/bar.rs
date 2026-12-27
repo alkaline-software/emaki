@@ -415,6 +415,9 @@ impl Ribbon for Pane {
     fn anchors(&self) -> &Anchors {
         &self.anchors
     }
+    fn written(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.reader.as_ref().is_some_and(|r| r.read(cx).writes_box(id, cx)).then(|| div().flex_1().into_any_element())
+    }
     fn writes(&self) -> bool {
         self.bar_writes()
     }

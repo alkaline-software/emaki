@@ -151,6 +151,9 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
 }
 
 /// How a mark's words are set in the window.
+/// How far under a line's middle its letters' foot is in a file, by their size.
+const FOOT: f32 = 0.35;
+
 fn font_of(face: &Type) -> Font {
     let family = match face.family {
         Family::Sans => "Helvetica",
@@ -242,23 +245,27 @@ impl Reader {
         let zoom = self.layout.zoom(page);
         let mut b = self.box_in(page, rect)?;
         let field = matches!(w.what, What::Field(..));
+        // Inside the line round it, which stays.
+        let edge = if field { (1.2 * zoom).min((b[3] - b[1]) / 6.) } else { 0. };
         if field {
-            // Inside the line round it, which stays.
-            let edge = (1.2 * zoom).min((b[3] - b[1]) / 6.);
             b = [b[0] + edge, b[1] + edge, b[2] - edge, b[3] - edge];
         }
         let size = face.size * zoom;
         // A hair more room than its words have, so none is on another line here
         // than they are set at; the toolkit keeps ten points at a line's end.
         let more = if lines { 11.5 } else { 0. };
-        // The toolkit sets a field at seven eighths of its size.
-        let letters = gpui_component::Size::Size(px(size / 0.875));
-        let inside = if lines {
-            Textarea::new(&self.page_words).with_size(letters).appearance(false).bordered(false).flush(true).line_height(px(size * pdf::LINE as f32)).h(px((b[3] - b[1]).max(size * 1.2))).into_any_element()
-        } else {
-            Input::new(&self.field_words).with_size(letters).appearance(false).bordered(false).px(px(0.)).into_any_element()
-        };
         let ink = shown(face.ink, 1., self.night);
+        // On the line the file will have them on (`pdf_marks`' own setting): its foot is that much under the line's middle, where a window's is by its face.
+        let own = font_of(&face);
+        let of = cx.text_system().resolve_font(&own);
+        let foot = (cx.text_system().ascent(of, px(size)) - cx.text_system().descent(of, px(size)).abs()) / 2.;
+        let line = px(size * pdf::LINE as f32);
+        let down = px(size * FOOT) - foot + if lines { (line - line.round()) / 2. } else { px(0.) };
+        let inside = if lines {
+            crate::naming::lines(&self.page_words, px(size), px(size * pdf::LINE as f32), ink).h(px((b[3] - b[1]).max(size * 1.2))).into_any_element()
+        } else {
+            Input::new(&self.field_words).in_place().into_any_element()
+        };
         Some(
             div()
                 .id("pdf-writing")
@@ -267,15 +274,15 @@ impl Reader {
                 .top(px(b[1]))
                 .w(px(b[2] - b[0] + more))
                 .h(px((b[3] - b[1]).max(if field { 0. } else { size * 1.2 + 4. * zoom })))
-                .px(px(2. * zoom))
-                .when(lines, |d| d.pt(px(2. * zoom)))
+                .px(px((2. * zoom - edge).max(0.)))
+                .when(lines, |d| d.pt(px((2. * zoom - edge).max(0.))))
                 .when(!lines, |d| d.flex().items_center())
                 .overflow_hidden()
                 .occlude()
                 .when_some(ground, |d, g| d.bg(g))
-                .font(font_of(&face))
+                .font(own)
                 .text_size(px(size))
-                .line_height(px(size * pdf::LINE as f32))
+                .line_height(line)
                 .text_color(ink)
                 .pointer(Cursor::Text)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -288,7 +295,7 @@ impl Reader {
                 .when(field, |d| d.key_context("PdfField"))
                 .on_action(cx.listener(|this, _: &NextField, window, cx| this.next_field(false, window, cx)))
                 .on_action(cx.listener(|this, _: &PreviousField, window, cx| this.next_field(true, window, cx)))
-                .child(inside)
+                .child(div().relative().top(down).w_full().child(inside))
                 .into_any_element(),
         )
     }

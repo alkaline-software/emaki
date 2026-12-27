@@ -205,7 +205,7 @@ impl Workbench {
     /// The head, `w` wide. Asked after the file is drawn, which is what says
     /// what can be done to it.
     pub(super) fn file_head(&self, v: &FileView, w: f32, leaving: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = file_view::look::on_chrome(cx.theme());
         let name = v.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let folder = v.rel.strip_suffix(&name).unwrap_or("").trim_end_matches(['/', '\\']).to_string();
         let viewer = self.file_viewer.clone();
@@ -332,7 +332,8 @@ impl Workbench {
             .pl(px(LEAD))
             .pr(px(TRAIL))
             .items_center()
-            .bg(theme.muted.opacity(0.3))
+            // One band with the names of the file's tools under it.
+            .bg(file_view::look::layers(&theme).chrome)
             .border_t_1()
             .when(!matches!(v.shown, Shown::Pane(_)), |d| d.border_b_1())
             .border_color(theme.border)

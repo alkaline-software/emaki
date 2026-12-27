@@ -476,7 +476,7 @@ impl WordPane {
             "twice" => {
                 self.session.sel = chosen_whole(&pos);
                 self.after_with(View::Stays, cx);
-                self.ask(ask::Asked::Name, None, window, cx);
+                self.name_line(key, window, cx);
             }
             "more" if self.pick_more(&pos, cx) => {}
             _ => {
@@ -488,11 +488,11 @@ impl WordPane {
         }
     }
 
-    /// The name of the drawing chosen, for the card that asks.
-    pub(super) fn name_here(&self) -> String {
-        let Some((pos, o)) = objects::object_selection(&self.session) else { return String::new() };
-        let nth = everything(&self.session).iter().position(|a| *a == pos).map_or(1, |i| i + 1);
-        self.called(o, nth)
+    /// A drawing is called this from now on.
+    pub(super) fn thing_named(&mut self, key: &str, name: &str, cx: &mut Context<Self>) {
+        if let Ok(pos) = serde_json::from_str::<Pos>(key) {
+            self.run_to("object.name", json!({"pos": pos, "name": name}), Some(View::Stays), cx);
+        }
     }
 
     /// Where the drawings chosen beside the first stand, for their frames.

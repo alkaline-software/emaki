@@ -3730,12 +3730,12 @@ impl Workbench {
         // The field itself, made once: one row has it. Its icon is the
         // one the name typed so far would get.
         let typed = self.tree_input.read(cx).value().to_string();
-        let mut field = prompt.is_some().then(|| self.name_field("tree-field", &self.tree_input, 12.5, t("Name"), |this, window, cx| this.close_file_prompt(window, cx), cx).into_any_element());
+        let mut field = prompt.is_some().then(|| self.name_field("tree-field", &self.tree_input, t("Name"), |this, window, cx| this.close_file_prompt(window, cx), cx).flex_1().text_size(px(12.5)));
         let pad = |depth: usize| px(8. + 12. * (depth + 1) as f32);
         let chevron = |open: bool| Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).with_size(px(10.)).text_color(theme.muted_foreground);
         // The row a name is typed in: the row's own shape, with the
         // field where the name stands. Its clicks are its own.
-        let edit_row = |depth: usize, dir: bool, open: bool, field: AnyElement| {
+        let edit_row = |depth: usize, dir: bool, open: bool, field: Stateful<Div>| {
             h_flex()
                 .id("tree-edit")
                 .h(TREE_ROW_H)
@@ -3919,6 +3919,18 @@ impl Workbench {
             }
             held.into_any_element()
         });
+        // What git says of a row: its name's ink, and at the row's right,
+        // as VS Code has it, a file's letter, a dot on a folder holding a
+        // change, and nothing on what is ignored.
+        let git_said = |node: &Node| {
+            let mark = status.as_ref().and_then(|st| st.mark(&node.path, node.dir));
+            let tint = mark.map(|m| git_color(m.state, dark));
+            let badge = mark.filter(|m| m.state != git::State::Ignored).zip(tint).map(|(m, tint)| match m.state.letter() {
+                Some(letter) if !m.folder => div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(tint).child(letter).into_any_element(),
+                _ => div().w(px(12.)).flex_shrink_0().flex().justify_center().child(div().size(px(5.)).rounded_full().bg(tint.opacity(0.8))).into_any_element(),
+            });
+            (tint.unwrap_or(theme.foreground), badge)
+        };
         for (ix, row) in rows.into_iter().enumerate() {
             // The row a name is typed in is drawn wherever it is: a field that
             // is not drawn has lost the keyboard.
@@ -3943,7 +3955,13 @@ impl Workbench {
                 }
                 Row::Node(node, depth, open) if matches!(&prompt, Some(FilePrompt::Rename(p)) if *p == node.path) => {
                     if let Some(field) = field.take() {
-                        list = put(list, &mut ghosts, Some(node.path.clone()), air, edit_row(depth, node.dir, open, field).into_any_element());
+                        // All but the name is as it was: the row's light,
+                        // the name's ink and git's letter after it.
+                        let (ink, badge) = git_said(&node);
+                        let (above, below) = (ix > 0 && lit[ix - 1], lit.get(ix + 1).copied().unwrap_or(false));
+                        let row = edit_row(depth, node.dir, open, field.text_color(ink)).children(badge);
+                        let row = if lit[ix] { div().relative().flex_shrink_0().child(crate::look::row_plate(6., (above, below)).bg(theme.primary.opacity(0.12))).child(row) } else { div().flex_shrink_0().child(row) };
+                        list = put(list, &mut ghosts, Some(node.path.clone()), air, row.into_any_element());
                     }
                 }
                 Row::More(n, depth) => {
@@ -3952,16 +3970,7 @@ impl Workbench {
                 Row::Node(node, depth, open) => {
                     let chosen = lit[ix];
                     let (above, below) = (ix > 0 && lit[ix - 1], lit.get(ix + 1).copied().unwrap_or(false));
-                    let mark = status.as_ref().and_then(|st| st.mark(&node.path, node.dir));
-                    let tint = mark.map(|m| git_color(m.state, dark));
-                    let ink = tint.unwrap_or(theme.foreground);
-                    // At the row's right, as VS Code has it: a file's
-                    // letter, a dot on a folder holding a change, and
-                    // nothing on what is ignored.
-                    let badge = mark.filter(|m| m.state != git::State::Ignored).zip(tint).map(|(m, tint)| match m.state.letter() {
-                        Some(letter) if !m.folder => div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(tint).child(letter).into_any_element(),
-                        _ => div().w(px(12.)).flex_shrink_0().flex().justify_center().child(div().size(px(5.)).rounded_full().bg(tint.opacity(0.8))).into_any_element(),
-                    });
+                    let (ink, badge) = git_said(&node);
                     let (click, menu, over) = (node.clone(), node.clone(), node.clone());
                     let icon = tree_icon(&node, open, &theme);
                     // Files dragged in: the folder they would go into is

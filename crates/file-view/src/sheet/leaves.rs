@@ -130,9 +130,27 @@ type Key = ((u64, u64, usize), u32);
 pub(super) struct Paging {
     had: RefCell<Option<(Key, Option<Rc<Leaves>>)>>,
     /// What is written at the top or the foot of a leaf.
-    pub writing: Option<(End, Entity<TextareaState>, Subscription)>,
+    pub writing: Option<crate::naming::Written<End>>,
+    /// How what is written is set, by the codes the file has before it: the words have the look, and nobody has to see them.
+    look: String,
     /// A margin dragged, in points of the paper.
     dragged: Option<(Margin, f64)>,
+}
+
+/// How much of a header is codes of how the rest is set, from its beginning: a face, a size, a color, bold and its like.
+fn looks(words: &str) -> usize {
+    let mut at = 0;
+    while let Some(rest) = words[at..].strip_prefix('&') {
+        let long = match rest.chars().next() {
+            Some('"') => match rest[1..].find('"') { Some(end) => end + 2, None => break },
+            Some('K') if rest.len() >= 7 && rest.as_bytes()[1..7].iter().all(|b| b.is_ascii_hexdigit() || matches!(b, b'+' | b'-')) => 7,
+            Some('B' | 'I' | 'U' | 'E' | 'S' | 'X' | 'Y') => 1,
+            Some(c) if c.is_ascii_digit() => rest.bytes().take(3).take_while(u8::is_ascii_digit).count(),
+            _ => break,
+        };
+        at += 1 + long;
+    }
+    at
 }
 
 /// A workbook with the widths the window has, by which the paper is parted too.
@@ -208,7 +226,7 @@ impl SheetPane {
     }
 
     /// The sheet seen another way, with the first cell in sight where it was.
-    pub(crate) fn seen_as(&mut self, cmd: &str, cx: &mut Context<Self>) {
+    pub(super) fn seen_as(&mut self, cmd: &str, cx: &mut Context<Self>) {
         let first = |me: &Self| {
             let geo = me.geo();
             [false, true].map(|col| geo.line_at(col, me.place_under(&geo, col, me.span(&geo, col).0 + 1.).0))
@@ -230,6 +248,15 @@ impl SheetPane {
 
     // -- written where it stands
 
+    /// To the header of the first page, in the view that has the pages, as Excel's own tool goes.
+    pub(super) fn write_heads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.paging() {
+            self.seen_as("view.pageLayout", cx);
+        }
+        self.at.set((0., 0.));
+        self.write_end(End { leaf: (0, 0), foot: false, third: 1 }, window, cx);
+    }
+
     pub(super) fn write_end(&mut self, e: End, window: &mut Window, cx: &mut Context<Self>) {
         self.end_done(false, window, cx);
         let geo = self.geo();
@@ -238,35 +265,32 @@ impl SheetPane {
             return self.say(t("This sheet is protected."), cx);
         }
         let words = print::codes_to_fields(&self.thirds_of(&l, e)[e.third]);
-        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
-        field.update(cx, |s, cx| {
-            let end = words.len();
-            s.set_value(words, window, cx);
-            s.focus(window, cx);
-            s.set_selected_range(end..end, cx);
-        });
-        let sub = cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Blur if window.is_window_active() => this.end_done(false, window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        });
+        let (look, words) = words.split_at(looks(&words));
+        self.leaf.look = look.into();
+        let written = crate::naming::Written::lines(e, words, false, Self::end_over, window, cx);
         self.choose_object(None, cx);
-        self.leaf.writing = Some((e, field, sub));
+        self.leaf.writing = Some(written);
         self.follow();
         self.pages.follow(tools::Tab::Here, Some(true));
         cx.notify();
     }
 
+    fn end_over(&mut self, over: crate::naming::Over, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_done(over != crate::naming::Over::Left, window, cx);
+    }
+
     /// What is written is the sheet's. With `back` the keyboard is the grid's again.
     pub(super) fn end_done(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((e, field, _)) = self.leaf.writing.take() else { return };
+        let Some(written) = self.leaf.writing.take() else { return };
+        let e = written.of;
         self.follow();
         if back {
             window.focus(&self.focus_handle(cx), cx);
         }
         let geo = self.geo();
         let Some(l) = self.leaves(&geo) else { return cx.notify() };
-        let words = field.read(cx).value().to_string();
+        let words = written.typed(cx);
+        let words = if words.is_empty() { words } else { format!("{}{words}", std::mem::take(&mut self.leaf.look)) };
         if words != print::codes_to_fields(&self.thirds_of(&l, e)[e.third]) {
             let page = self.kind_of(&l, e.leaf).id();
             let third = ["left", "center", "right"][e.third.min(2)];
@@ -277,8 +301,7 @@ impl SheetPane {
 
     /// A key while one is written. Whether it was taken.
     pub(super) fn end_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((e, ..)) = self.leaf.writing.as_ref() else { return false };
-        let e = *e;
+        let Some(e) = self.leaf.writing.as_ref().map(|w| w.of) else { return false };
         match k.key.as_str() {
             "escape" => self.end_done(true, window, cx),
             // From the left to the right, from the top to the foot.
@@ -293,8 +316,7 @@ impl SheetPane {
     }
 
     fn end_put(&mut self, field: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, f, _)) = &self.leaf.writing else { return };
-        let f = f.clone();
+        let Some(crate::naming::Field::Many(f)) = self.leaf.writing.as_ref().map(|w| w.field.clone()) else { return };
         f.update(cx, |s, cx| {
             s.insert(field, window, cx);
             s.focus(window, cx);
@@ -345,38 +367,14 @@ impl SheetPane {
         }
     }
 
-    pub(super) fn render_end(&self, geo: &Geo, theme: &gpui_component::Theme) -> Option<AnyElement> {
-        let (e, field, _) = self.leaf.writing.as_ref()?;
+    /// What takes the presses and the keys while a header is written: it is painted where it is read (`paint_leaves`).
+    pub(super) fn render_end(&self, geo: &Geo, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let written = self.leaf.writing.as_ref()?;
         let l = self.leaves(geo)?;
-        let [x, y, w, h] = self.end_box(geo, &l, *e);
-        let words = self.letters_of(&l) * geo.k as f32;
-        Some(
-            div()
-                .absolute()
-                .left(px(geo.num_w))
-                .top(px(geo.head_h))
-                .right_0()
-                .bottom_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("sheet-end")
-                        .absolute()
-                        .left(px(x as f32 - 1.))
-                        .top(px(y as f32 - 1.))
-                        .w(px(w as f32 + 2.))
-                        .min_h(px(h as f32 + 2.))
-                        .occlude()
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.primary)
-                        .rounded(px(3.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(Textarea::new(field).with_size(gpui_component::Size::Size(px(words / 0.875))).appearance(false).bordered(false)),
-                )
-                .into_any_element(),
-        )
+        let [x, y, w, h] = self.end_box(geo, &l, written.of).map(|v| px(v as f32));
+        let words = px(self.letters_of(&l) * geo.k as f32);
+        let layer = written.layer(Bounds::new(point(x, y), size(w, h)), words, words * 1.25, Self::end_over, cx);
+        Some(div().absolute().left(px(geo.num_w)).top(px(geo.head_h)).right_0().bottom_0().overflow_hidden().child(layer).into_any_element())
     }
 
     /// How large the letters of a header are: with the sheet's print, or by themselves.
@@ -416,7 +414,10 @@ impl SheetPane {
                     for foot in [false, true] {
                         for (third, part) in print::expand_header_footer(sheet.print.hf(kind, foot), &context).iter().enumerate() {
                             let e = End { leaf: (i, j), foot, third };
-                            if self.leaf.writing.as_ref().is_some_and(|w| w.0 == e) || part.text.trim().is_empty() {
+                            // One being written has its fields by their names, on the lines it is read on.
+                            let written = self.leaf.writing.as_ref().filter(|w| w.of == e);
+                            let text = written.map_or_else(|| part.text.clone(), |w| w.typed(cx));
+                            if written.is_none() && text.trim().is_empty() {
                                 continue;
                             }
                             let [x, y, w, h] = self.end_box(geo, &l, e);
@@ -425,7 +426,12 @@ impl SheetPane {
                             let mut face = font(family.clone());
                             face.weight = if part.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
                             face.style = if part.italic { FontStyle::Italic } else { FontStyle::Normal };
-                            let lines: Vec<&str> = part.text.split('\n').collect();
+                            let lines: Vec<&str> = text.split('\n').collect();
+                            if let Some(written) = written {
+                                written.anew();
+                                window.paint_quad(outline(own.dilate(px(1.)), theme.primary, gpui::BorderStyle::Solid).border_widths(px(1.)).corner_radii(px(3.)));
+                            }
+                            let mut from = 0;
                             let each = tall * 1.25;
                             for (n, line) in lines.iter().enumerate() {
                                 let run = TextRun { len: line.len(), font: face.clone(), color: theme.foreground, background_color: None, underline: None, strikethrough: None };
@@ -437,11 +443,18 @@ impl SheetPane {
                                 };
                                 let y = if foot { own.bottom() - each * (lines.len() - n) as f32 } else { own.top() + each * n as f32 };
                                 let _ = set.paint(point(x, y), each, TextAlign::Left, None, window, cx);
+                                if let Some(written) = written {
+                                    written.put(crate::naming::Row::new(from, line, point(x, y), 0., each.into(), tall.into(), |i| set.x_for_index(i).into()));
+                                }
+                                from += line.len() + 1;
+                            }
+                            if let Some(written) = written {
+                                written.paint(theme.foreground, window, cx);
                             }
                         }
                     }
                     if let (None, Hit::End(e)) = (self.grab, self.hit) {
-                        if e.leaf == (i, j) && self.leaf.writing.as_ref().is_none_or(|w| w.0 != e) {
+                        if e.leaf == (i, j) && self.leaf.writing.as_ref().is_none_or(|w| w.of != e) {
                             window.paint_quad(fill(place(self.end_box(geo, &l, e)), theme.primary.opacity(0.09)).corner_radii(px(3.)));
                         }
                     }
@@ -579,6 +592,14 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    /// A header is written over by its words, whose look stays before them.
+    #[test]
+    fn a_headers_look_is_no_part_of_its_words() {
+        for (words, look) in [("&\"Calibri,Bold\"Northwind", "&\"Calibri,Bold\""), ("&\"-,Bold Italic\"&14&KFF0000Report", "&\"-,Bold Italic\"&14&KFF0000"), ("&B&I2026", "&B&I"), ("&[Page] of &[Pages]", ""), ("Plain", ""), ("&&Sons", ""), ("&\"open", "")] {
+            assert_eq!(&words[..looks(words)], look, "{words}");
+        }
+    }
 
     /// Each leaf has its own lines and no other's, one after the other with nothing between, inside its margins; where a line stands on one is where it is found.
     #[test]

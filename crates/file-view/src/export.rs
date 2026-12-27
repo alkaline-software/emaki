@@ -1277,7 +1277,7 @@ impl Viewer {
         let Some(sheet) = &self.export else { return div().into_any_element() };
         let line = h_flex().relative().w_full().h(px(PAGER)).flex_shrink_0().gap(px(8.)).items_center().justify_center();
         if let Some(why) = &sheet.error {
-            return line.px(px(16.)).child(div().max_w_full().text_size(px(12.)).text_center().line_clamp(2).text_color(theme.danger).child(tf("The file was not made: {why}", &[("why", why)]))).into_any_element();
+            return line.px(px(16.)).child(div().max_w_full().text_size(px(12.)).text_center().line_clamp(2).text_ellipsis().text_color(theme.danger).child(tf("The file was not made: {why}", &[("why", why)]))).into_any_element();
         }
         // A thin line that fills, where the page's number would be.
         if sheet.working() {

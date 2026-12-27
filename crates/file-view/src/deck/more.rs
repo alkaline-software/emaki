@@ -59,24 +59,6 @@ thread_local! {
     static NOTES_OUT: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// The languages words can be read in, a document's too (`word/more.rs`).
-const LANGUAGES: [(&str, &str); 14] = [
-    ("en-US", "English (United States)"),
-    ("en-GB", "English (United Kingdom)"),
-    ("en-AU", "English (Australia)"),
-    ("zh-CN", "简体中文"),
-    ("zh-TW", "繁體中文"),
-    ("ja-JP", "日本語"),
-    ("ko-KR", "한국어"),
-    ("fr-FR", "Français"),
-    ("de-DE", "Deutsch"),
-    ("es-ES", "Español"),
-    ("it-IT", "Italiano"),
-    ("pt-BR", "Português (Brasil)"),
-    ("nl-NL", "Nederlands"),
-    ("ru-RU", "Русский"),
-];
-
 pub(super) fn notes_out() -> bool {
     NOTES_OUT.with(|n| {
         let out = n.get().unwrap_or_else(|| crate::kept().notes.unwrap_or(true));
@@ -260,7 +242,7 @@ impl DeckPane {
 
     /// The languages the words chosen can be read in, or none of them.
     fn drop_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows: Vec<Row> = LANGUAGES.iter().map(|(key, words)| Row::new(*key, *words)).collect();
+        let mut rows: Vec<Row> = crate::proof::TAGS.iter().map(|(key, words)| Row::new(*key, t(words))).collect();
         rows.push(Row::new("off", t("Do Not Check Spelling or Grammar")));
         self.drop("deck-language", Card::List(List { rows, chosen: self.spoken(), width: 230., entry: crate::office_ui::Entry::Filter }), window, cx);
     }

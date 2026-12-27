@@ -235,6 +235,26 @@ pub fn blank(text: &mut String, range: Range<usize>) {
     text.replace_range(range, &with);
 }
 
+/// The languages a document's own words can be said to be in, each by one short
+/// name wherever it is named: in the foot, in the tools' lists and in the
+/// settings. A country is its letters.
+pub const TAGS: [(&str, &str); 14] = [
+    ("en-US", phrase("English (US)")),
+    ("en-GB", phrase("English (UK)")),
+    ("en-AU", phrase("English (AU)")),
+    ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
+    ("ja-JP", "日本語"),
+    ("ko-KR", "한국어"),
+    ("fr-FR", phrase("French")),
+    ("de-DE", phrase("German")),
+    ("es-ES", phrase("Spanish")),
+    ("it-IT", "Italiano"),
+    ("pt-BR", "Português (BR)"),
+    ("nl-NL", "Nederlands"),
+    ("ru-RU", "Русский"),
+];
+
 /// The language a run says it is in, as the check has it: the settings' own
 /// where it says nothing, or is of East Asia, whose Latin words are the
 /// writer's other language. None for one there is no check of.

@@ -282,12 +282,6 @@ impl SheetPane {
         }
     }
 
-    /// The ways a workbook's sheet is seen, for the foot.
-    pub(crate) fn foot_ways(&self) -> Vec<crate::viewer::Press> {
-        let Some(now) = self.data.book().map(|b| b.sheet().view) else { return Vec::new() };
-        WAYS.map(|(words, id, of, icon)| crate::viewer::Press { id, icon, words, on: now == of }).to_vec()
-    }
-
     /// How the sheet is seen: as cells, or by its pages.
     pub(super) fn views(&self) -> Vec<crate::menu::Entry> {
         use crate::menu::Entry;

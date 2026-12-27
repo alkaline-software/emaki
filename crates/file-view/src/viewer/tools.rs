@@ -121,13 +121,14 @@ impl Viewer {
         let left = first + file_w.unwrap_or(0.);
         let dress = dressed(left, cx);
         let (names, tools) = of.update(cx, |v, cx| (ribbon::names(v, whole, aside, (left, right), dress, cx), ribbon::tools(v, whole, aside, cx)));
+        let layers = crate::look::layers(&theme);
         let ends = h_flex().gap(px(TOOL_GAP)).when_some(beside, |d, b| d.child(b).when(!apart, |d| d.child(crate::office_ui::divider(&theme)))).children(file);
         v_flex()
             .w_full()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(h_flex().relative().w_full().h(px(ribbon::names_h())).px(px(SHEET_MARGIN)).justify_between().items_center().border_b_1().border_color(theme.border).child(ends).children(find).child(div().absolute().top_0().left(px(SHEET_MARGIN)).h_full().child(names)))
-            .child(div().w_full().px(px(SHEET_MARGIN)).child(tools))
+            .child(h_flex().relative().w_full().h(px(ribbon::names_h())).px(px(SHEET_MARGIN)).justify_between().items_center().bg(layers.chrome).border_b_1().border_color(theme.border).child(ends).children(find).child(div().absolute().top_0().left(px(SHEET_MARGIN)).h_full().child(names)))
+            .child(div().w_full().px(px(SHEET_MARGIN)).bg(layers.tools).child(tools))
             .into_any_element()
     }
 
@@ -202,7 +203,8 @@ impl Viewer {
         };
         // Off the tools it is the page's margin: a press there leaves the
         // keyboard where it is.
-        Some(div().w_full().flex_shrink_0().px(px(SHEET_MARGIN)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row).into_any_element())
+        let ground = crate::look::layers(cx.theme()).chrome;
+        Some(div().w_full().flex_shrink_0().px(px(SHEET_MARGIN)).bg(ground).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row).into_any_element())
     }
 
     /// How a text is written, by its encoding and its line breaks, for one
@@ -217,7 +219,7 @@ impl Viewer {
     /// The button that says it, and drops the menu that changes it
     /// (`pane/written.rs`): `share` of the way from its icon to its words.
     pub(super) fn render_written(&self, pane: &Entity<Pane>, said: SharedString, wide: f32, share: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let (pane, anchors) = (pane.clone(), self.written_at.clone());
         let part = |there: f32| h_flex().absolute().inset_0().justify_center().opacity((2. * there - 1.).max(0.));
         let hint = SharedString::from(format!("{} · {said}", t("Encoding and Line Breaks")));

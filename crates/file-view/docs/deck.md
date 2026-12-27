@@ -43,6 +43,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/faces.rs` | faces for Chinese, Japanese and Korean letters |
 | `deck/keep.rs`, `deck/xml.rs` | the file: a save changes in it only what was changed |
 | `deck/chart.rs` | a chart changed in the part its file has, and the workbook its numbers are in |
+| `deck/titles.rs` | a chart's titles written over on the slide |
 | `deck/show.rs` | the show and the speaker's window |
 | `office_ui.rs` | the parts every Office strip shares; it knows no deck |
 
@@ -114,6 +115,7 @@ What PowerPoint has there and this does not: a sound recorded onto a slide, Ink 
 - **How subtitles look is the system's setting for captions** (`sys::caption_look`), which holds for every caption on the Mac; the row for it opens the system's pane. Where they stand and the languages are kept for every deck (`host::Subtitles`), as PowerPoint keeps them with itself.
 - **A new deck is written plain and then written over** (`plain_of` in `deck.rs`): comments and things of other programs go into the engine's file by `keep.rs`, as into any.
 - **A probe never records.** `media::ask` puts up the system's question; the Record page's tools are not pressed by a script.
+- **A chart's titles are written over on the slide** (`deck/titles.rs`): two presses on one, or one where its chart is chosen already, or its tool, which makes one where there is none. The slide is drawn from a copy of the deck with the words in it. Where they stand is worked out as `deckcraft-render`'s `chart.rs` does it, which says it to nobody: a change there is made here too, and `a_title_is_found_where_it_is_drawn` holds the two together.
 
 ## As PowerPoint has it
 

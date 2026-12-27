@@ -170,7 +170,7 @@ impl SheetPane {
         let b = self.cell_box(&self.geo(), e.at.0, e.at.1);
         let hand = self.hand(e.at.0, e.at.1, &self.geo(), cx.theme(), window);
         let run = TextRun { len: words.len(), font: hand.font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        let x = p.x - self.frame.get().left() - b.left() - hand.left;
+        let x = p.x - self.frame.get().left() - b.left() - hand.stand(&words, b.size, self.geo().k as f32, window).left;
         let caret = window.text_system().shape_line(words.into(), hand.words, &[run], None).closest_index_for_x(x);
         self.field.update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
     }
@@ -402,6 +402,9 @@ impl SheetPane {
         }
         if self.leaf.writing.is_some() {
             return self.end_key(k, window, cx);
+        }
+        if self.titled.is_some() {
+            return false;
         }
         if self.inside.is_some() {
             // They are the shape's words.

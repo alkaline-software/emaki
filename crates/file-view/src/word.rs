@@ -81,6 +81,7 @@ mod scale;
 mod several;
 mod shapes;
 mod things;
+mod titles;
 mod split;
 mod shown;
 mod side;
@@ -225,6 +226,10 @@ pub struct WordPane {
     zoomed: Option<Scale>,
     /// What is being asked for in a card of fields.
     asked: Option<crate::asking::Card<ask::Asked>>,
+    /// A chart's title being written over on its page.
+    titles: titles::Titles,
+    /// Which recipient shows, being written over in its tool.
+    mail_at: Option<crate::naming::Naming<&'static str>>,
     /// The comment whose words the caret is in.
     said: Option<comments::Said>,
     /// The pages of tools, and what the caret was in when they were last
@@ -425,6 +430,8 @@ impl WordPane {
             find,
             zoomed: None,
             asked: None,
+            titles: Default::default(),
+            mail_at: None,
             said: None,
             pages: crate::ribbon::Kept::new(tools::Tab::Home),
             was_here: None,
@@ -509,7 +516,7 @@ impl WordPane {
     }
 
     pub fn dirty(&self) -> bool {
-        self.session.dirty
+        self.session.dirty || self.titles.new
     }
 
     /// Whether a save over the file would lose something: it has more in it
@@ -576,6 +583,8 @@ impl WordPane {
     /// Written to its file, which is of a kind that is written. What went
     /// wrong, when something did.
     pub fn save(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.keep_title(cx);
+        self.keep_comment(cx);
         if self.left_out {
             return Err(t("Some of what is in this file is not shown here and would be lost.").into());
         }
@@ -604,6 +613,8 @@ impl WordPane {
         if self.left_out && to == self.path {
             return Err(t("Some of what is in this file is not shown here and would be lost.").into());
         }
+        self.keep_title(cx);
+        self.keep_comment(cx);
         let was = (std::mem::replace(&mut self.path, to.to_path_buf()), self.session.path.replace(to.to_path_buf()), std::mem::take(&mut self.left_out));
         let saved = self.save(cx);
         if saved.is_err() {
@@ -891,7 +902,7 @@ impl WordPane {
         let (x, y) = self.straight(page, x, y);
         self.diagram_press(page, x, y, e.click_count, window, cx);
         self.session.close_typing();
-        if self.pen_press(page, x, y, cx) {
+        if self.pen_press(page, x, y, cx) || self.title_pressed(page, x, y, e, window, cx) {
             return;
         }
         if e.click_count == 1 && !e.modifiers.modified() && self.bar_at(page, x, y) {
@@ -1268,7 +1279,7 @@ impl WordPane {
 
     /// The pictures of the pages in view, drawn where the document or
     /// the width is no longer what they were drawn for.
-    fn draw_pages(&mut self, layout: &DocLayout, scale: &Scale, seen: Option<&ghost::Seen>, window: &mut Window, cx: &mut Context<Self>) {
+    fn draw_pages(&mut self, layout: &DocLayout, scale: &Scale, seen: Option<(&wordcraft_doc::Document, u64)>, window: &mut Window, cx: &mut Context<Self>) {
         let room = self.room.get();
         if (room - self.width_at.0).abs() > 0.5 {
             self.width_at = (room, Instant::now());
@@ -1281,7 +1292,7 @@ impl WordPane {
         let still = self.width_at.1.elapsed() >= STILL;
         let of = std::ptr::from_ref(layout) as usize;
         let other = std::mem::replace(&mut self.drawn_of, of) != of;
-        let rev = seen.map_or(self.session.rev(), |s| s.rev);
+        let rev = seen.map_or(self.session.rev(), |s| s.1);
         // Laid out anew at the same revision, none of the pictures says what it is of.
         if other {
             self.drawn.values_mut().filter(|d| d.rev == rev).for_each(|d| d.rev = !rev);
@@ -1299,7 +1310,7 @@ impl WordPane {
                 cx.drop_image(old, Some(window));
             }
         }
-        let doc = seen.map_or(&self.session.doc, |s| &s.doc);
+        let doc = seen.map_or(&self.session.doc, |s| s.0);
         // Those in view; the ones above and below are drawn ahead, off the main thread: a page takes as long as a frame has.
         for ix in (0..tops.len()).filter(|ix| near(*ix, 0.)) {
             let page = &layout.pages[ix];
@@ -1446,7 +1457,9 @@ impl Render for WordPane {
         // The document's own pages, and those that are seen, which have the words nobody took on them.
         let (real, seen) = (layout, self.seen());
         let layout = seen.as_ref().map_or(real.clone(), |s| s.layout.clone());
-        self.draw_pages(&layout, &scale, seen.as_deref(), window, cx);
+        // And with a chart's title as it is typed, while one is.
+        let titled = self.titled(cx);
+        self.draw_pages(&layout, &scale, titled.as_ref().map(|(doc, rev)| (&**doc, *rev)).or(seen.as_ref().map(|s| (&s.doc, s.rev))), window, cx);
         let blink = self.blink.caret(focused, window);
         // Every place the find has found, and the one it stands on, which is the one looked for and has no choice's color over its own.
         let mut found = self.found_rects(&real, self.in_view(&real, &scale), cx);
@@ -1540,6 +1553,7 @@ impl Render for WordPane {
                                 let line = if down { Bounds::new(bounds.origin + point(px(at * zoom), px(0.)), size(px(1.), bounds.size.height)) } else { Bounds::new(bounds.origin + point(px(0.), px(at * zoom)), size(bounds.size.width, px(1.))) };
                                 window.paint_quad(fill(line, accent.opacity(0.6)));
                             }
+                            entity.update(cx, |this, cx| this.paint_title(ix, bounds.origin, zoom, window, cx));
                             if let Some((x, top, tall, blink)) = &caret {
                                 // A point wide at any zoom, and as tall as the letter before it, as Word's is.
                                 let spot = Bounds::new(bounds.origin + point(px(x * zoom - 0.5), px(top * zoom)), size(px(1.), px(tall * zoom)));
@@ -1560,6 +1574,7 @@ impl Render for WordPane {
                     let at = Bounds::new(point(px(r.x * zoom), px(r.y * zoom)), size(px(r.w * zoom), px(r.h * zoom)));
                     crate::links::label(SharedString::from(format!("word-link-{}-{}", r.x, r.y)), at, words.clone())
                 }))
+                .children(self.render_title(ix, zoom, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.press(e, window, cx)))
         });
         let pages: Vec<_> = pages.collect();
@@ -1644,7 +1659,10 @@ impl Render for WordPane {
             .on_action(cx.listener(|this, _: &AlignCenter, window, cx| this.key_runs("para.align", json!({"value": "center"}), window, cx)))
             .on_action(cx.listener(|this, _: &AlignRight, window, cx| this.key_runs("para.align", json!({"value": "right"}), window, cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| this.drag(e, window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                this.lift(e.position, cx);
+                this.title_let_go(e.position, window, cx);
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
             .children(ruler)
             .child(

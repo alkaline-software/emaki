@@ -1,15 +1,19 @@
 //! The foot of the window, under the sheet: what a file says of itself and how
-//! it is seen. At the left the place in it (its page, or the caret's line), its
-//! words, and the language its spelling is checked in; at the right how a text
-//! is written, the ways a document is seen, and how large. Each kind has what
-//! it needs there and no more: a deck the notes, the comments and its slide
-//! show, a workbook its sheets and the figures of what is chosen
-//! (`sheet/strip.rs`), a document its layouts.
+//! large it is. What two kinds of file both have stands at one place in both:
+//! the place in it (its page, or the caret's line) and the language its
+//! spelling is checked in at the left, its words in the window's middle, how a
+//! text is written and the zoom at the right. A deck has its notes, its
+//! comments and its show before the zoom, a workbook its sheets and the figures
+//! of what is chosen (`sheet/strip.rs`). The other ways a document, a sheet or
+//! a deck can be seen are on its page of looking (View): in the foot they were
+//! four buttons that hardly anyone pressed.
 //!
 //! In a narrow window nothing is lost: each kind of thing goes into one button
 //! that drops all of it (`Form`, `TEXTS`, `BOOKS`), one after another.
 
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
+
+use std::sync::Arc;
 
 use super::*;
 use crate::i18n::{phrase, tf, thousands};
@@ -35,35 +39,20 @@ pub(crate) const BUTTON: f32 = 22.;
 const ICON: f32 = 13.;
 /// One that drops what others stood there for: its icon and an arrow.
 pub(crate) const FOLDED: f32 = 34.;
+/// Round the number of the page, and what of it is the caret's.
+const BOX: f32 = 5.;
+const CARET: f32 = 2.;
 /// A pause in the typing before its words are counted again.
+const PDF_AFTER: std::time::Duration = std::time::Duration::from_millis(800);
 const COUNT_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The menus it drops.
 pub(super) const ZOOM: &str = "foot-zoom";
 pub(super) const LANGUAGE: &str = "foot-language";
-pub(super) const WAYS: &str = "foot-ways";
 pub(super) const SAID: &str = "foot-said";
 
 /// The sizes offered, in percent.
 const SIZES: [u16; 9] = [50, 75, 90, 100, 125, 150, 200, 300, 400];
-
-/// The languages a document's own words can be said to be in.
-const TAGS: [(&str, &str); 14] = [
-    ("en-US", "English (United States)"),
-    ("en-GB", "English (United Kingdom)"),
-    ("en-AU", "English (Australia)"),
-    ("zh-CN", "简体中文"),
-    ("zh-TW", "繁體中文"),
-    ("ja-JP", "日本語"),
-    ("ko-KR", "한국어"),
-    ("fr-FR", "Français"),
-    ("de-DE", "Deutsch"),
-    ("es-ES", "Español"),
-    ("it-IT", "Italiano"),
-    ("pt-BR", "Português (Brasil)"),
-    ("nl-NL", "Nederlands"),
-    ("ru-RU", "Русский"),
-];
 
 /// How much of each kind of thing stands there by itself. What does not is one
 /// press away, in the button of its kind.
@@ -71,8 +60,6 @@ const TAGS: [(&str, &str); 14] = [
 pub(crate) struct Form {
     /// The names beside the icons: the language's, the encoding's, the notes'.
     pub names: bool,
-    /// Each way of seeing the file a button of its own.
-    pub ways: bool,
     /// The zoom's two buttons.
     pub steps: bool,
     /// The count of words, in words.
@@ -85,28 +72,26 @@ pub(crate) struct Form {
     pub tabs: bool,
 }
 
-const WHOLE: Form = Form { names: true, ways: true, steps: true, count: true, size: true, figures: 2, tabs: true };
+const WHOLE: Form = Form { names: true, steps: true, count: true, size: true, figures: 2, tabs: true };
 
 /// What gives way, one after another.
-const TEXTS: [Form; 6] = {
+const TEXTS: [Form; 5] = {
     let a = Form { names: false, ..WHOLE };
-    let b = Form { ways: false, ..a };
-    let c = Form { steps: false, ..b };
-    let d = Form { count: false, ..c };
-    [WHOLE, a, b, c, d, Form { size: false, ..d }]
+    let b = Form { steps: false, ..a };
+    let c = Form { count: false, ..b };
+    [WHOLE, a, b, c, Form { size: false, ..c }]
 };
-const BOOKS: [Form; 8] = {
+const BOOKS: [Form; 7] = {
     let a = Form { figures: 1, ..WHOLE };
-    let b = Form { ways: false, ..a };
-    let c = Form { steps: false, ..b };
-    let d = Form { names: false, ..c };
-    let e = Form { figures: 0, ..d };
-    let f = Form { size: false, ..e };
-    [WHOLE, a, b, c, d, e, f, Form { tabs: false, ..f }]
+    let b = Form { steps: false, ..a };
+    let c = Form { names: false, ..b };
+    let d = Form { figures: 0, ..c };
+    let e = Form { size: false, ..d };
+    [WHOLE, a, b, c, d, e, Form { tabs: false, ..e }]
 };
 
-/// A button of one kind of file's: a way it is seen, or a part of it that is
-/// out or away.
+/// A button of one kind of file's: a part of it that is out or away, or what is
+/// done with it.
 #[derive(Clone, Copy)]
 pub(crate) struct Press {
     pub id: &'static str,
@@ -210,6 +195,16 @@ fn button(id: &'static str, icon: &'static str, words: String, theme: &gpui_comp
 /// The inside of a button that drops what others stood there for.
 pub(crate) fn folded(d: Stateful<Div>, icon: &'static str) -> Stateful<Div> {
     d.w(px(FOLDED)).justify_center().gap(px(3.)).child(Icon::default().path(icon).with_size(px(ICON))).child(Icon::default().path("icons/chevron-up.svg").with_size(px(9.)))
+}
+
+fn so_many(n: usize) -> SharedString {
+    tf(if n == 1 { phrase("{n} word") } else { phrase("{n} words") }, &[("n", &thousands(n))]).into()
+}
+
+/// Where a thing so wide begins: in the middle of `whole`, or as near to it as
+/// what is taken at the left and the right leaves.
+fn middle(whole: f32, wide: f32, left: f32, right: f32) -> f32 {
+    ((whole - wide) / 2.).min(whole - right - wide).max(left).round()
 }
 
 /// The bottom corner of a control in a corner `round` of what the foot stands
@@ -330,10 +325,15 @@ impl Viewer {
             }
             return Some(said.into());
         }
-        if !p.has_words() {
+        if let Some(deck) = p.deck().map(|d| d.read(cx)).filter(|d| d.which_page().all > 0) {
+            return Some(so_many(deck.words_said()));
+        }
+        // A PDF is counted anew where it is another file than it was.
+        let pdf = p.reader.as_ref().and_then(|r| r.read(cx).to_count());
+        if pdf.is_none() && !p.has_words() && !p.reads_words() {
             return None;
         }
-        let of = (pane.entity_id(), p.typed());
+        let of = (pane.entity_id(), pdf.as_ref().map_or_else(|| p.typed(), |doc| Arc::as_ptr(doc) as usize as u64));
         if self.foot.tally.of != Some(of) {
             let first = self.foot.tally.of.is_none_or(|(id, _)| id != of.0);
             if first {
@@ -346,16 +346,28 @@ impl Viewer {
                 }
                 // Taken once the typing rests: a long text copied at every key
                 // was most of what this cost.
-                let Ok(Some(text)) = this.update(cx, |this, cx| this.pane.as_ref().filter(|p| p.entity_id() == of.0).and_then(|p| p.read(cx).text(cx))) else { return };
-                let n = cx.background_executor().spawn(async move { wordcraft_doc::count_words(&text) }).await;
+                let n = match pdf {
+                    // Every page of it is read, so what is looked at goes first.
+                    Some(doc) => {
+                        cx.background_executor().timer(PDF_AFTER).await;
+                        let had = Arc::downgrade(&doc);
+                        cx.background_executor().spawn_with_priority(gpui::Priority::Low, async move {
+                            drop(doc);
+                            crate::reader::count_words(&had)
+                        }).await
+                    }
+                    None => {
+                        let Ok(Some(text)) = this.update(cx, |this, cx| this.pane.as_ref().filter(|p| p.entity_id() == of.0).and_then(|p| p.read(cx).to_count(cx))) else { return };
+                        Some(cx.background_executor().spawn(async move { wordcraft_doc::count_words(&text()) }).await)
+                    }
+                };
                 let _ = this.update(cx, |this, cx| {
-                    this.foot.tally.words = Some(n);
+                    this.foot.tally.words = n;
                     cx.notify();
                 });
             }));
         }
-        let n = self.foot.tally.words?;
-        Some(tf(if n == 1 { phrase("{n} word") } else { phrase("{n} words") }, &[("n", &thousands(n))]).into())
+        self.foot.tally.words.map(so_many)
     }
 
     /// The language the words are checked in, and whether they are: the
@@ -369,36 +381,21 @@ impl Viewer {
         if let Some(own) = p.word_here().map(|w| w.read(cx).tagged()).or_else(|| p.deck().map(|d| d.read(cx).tagged())) {
             let Some(asked) = asked.filter(|_| own.as_deref() != Some("off")) else { return Some(off()) };
             let Some(tag) = own else { return Some((named(asked), true)) };
-            let name = TAGS.iter().find(|(key, _)| *key == tag).map_or_else(|| crate::proof::spoken(Some(&tag), asked).map_or_else(|| tag.clone().into(), named), |(_, name)| (*name).into());
+            let name = crate::proof::TAGS.iter().find(|(key, _)| *key == tag).map_or_else(|| crate::proof::spoken(Some(&tag), asked).map_or_else(|| tag.clone().into(), named), |(_, name)| t(name).into());
             return Some((name, crate::proof::spoken(Some(&tag), asked).is_some()));
         }
         (p.grid().is_some() || p.has_words()).then(|| asked.map_or_else(off, |key| (named(key), true)))
     }
 
-    /// The parts of the file that are out or away, and the ways it is seen.
-    fn presses(&self, cx: &App) -> (Vec<Press>, Vec<Press>) {
-        let Some(pane) = &self.pane else { return Default::default() };
-        let p = pane.read(cx);
-        if let Some(word) = p.word_here() {
-            return (Vec::new(), word.read(cx).foot_ways());
-        }
-        if let Some(deck) = p.deck() {
-            return deck.read(cx).foot_presses();
-        }
-        (Vec::new(), p.grid().map(|g| g.read(cx).foot_ways()).unwrap_or_default())
+    /// The parts of the file that are out or away, and its show.
+    fn presses(&self, cx: &App) -> Vec<Press> {
+        self.pane.as_ref().and_then(|p| p.read(cx).deck()).map(|d| d.read(cx).foot_presses()).unwrap_or_default()
     }
 
     fn pressed(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.pane.clone() else { return };
-        let p = pane.read(cx);
-        if let Some(word) = p.word_here() {
-            word.update(cx, |w, cx| w.foot_press(id, cx));
-        } else if let Some(deck) = p.deck().cloned() {
-            let under = self.foot.at.borrow().get(id).copied();
-            deck.update(cx, |d, cx| d.foot_press(id, under, window, cx));
-        } else if let Some(grid) = p.grid().cloned() {
-            grid.update(cx, |s, cx| s.seen_as(id, cx));
-        }
+        let Some(deck) = self.pane.as_ref().and_then(|p| p.read(cx).deck().cloned()) else { return };
+        let under = self.foot.at.borrow().get(id).copied();
+        deck.update(cx, |d, cx| d.foot_press(id, under, window, cx));
         cx.notify();
     }
 
@@ -410,7 +407,7 @@ impl Viewer {
             self.foot.field = None;
             return None;
         }
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let room = whole - 2. * ENDS;
         // A file that is not open has no page to be on, and is of no size.
         let at = self.place(cx);
@@ -418,7 +415,7 @@ impl Viewer {
         let shown = self.shown(cx).filter(|_| open);
         let language = self.language(cx).filter(|_| open);
         let grid = self.pane.as_ref().and_then(|p| p.read(cx).grid().cloned());
-        let (parts, ways) = if open { self.presses(cx) } else { Default::default() };
+        let parts = if open { self.presses(cx) } else { Vec::new() };
         let corners = crate::page().corners;
         self.foot.ends = (corner(corners.bottom_left), corner(corners.bottom_right));
         let ends = self.foot.ends;
@@ -428,17 +425,16 @@ impl Viewer {
         let right_w = |f: &Form, cx: &App| {
             let named: f32 = parts.iter().map(|p| language_w(t(p.words), is(f.names), cx) + APART).sum();
             let coded = written.as_ref().map_or(0., |(_, wide)| if f.names { *wide } else { BUTTON } + APART);
-            let ways = if ways.is_empty() { 0. } else { APART + if f.ways { BUTTON * ways.len() as f32 } else { FOLDED } };
-            named + coded + ways + shown.map_or(0., |s| APART + how_w(&s, is(f.size), cx) + 2. * BUTTON * is(f.steps))
+            named + coded + shown.map_or(0., |s| APART + how_w(&s, is(f.size), cx) + 2. * BUTTON * is(f.steps))
         };
-        let (left, form) = if let Some(grid) = grid {
+        let (left, counted, form) = if let Some(grid) = grid {
             let told = language.is_some();
             let beside = |f: &Form, cx: &App| right_w(f, cx) + if told { BUTTON + APART } else { 0. };
             // Its sheets are gone through once a frame: a workbook has hundreds.
             let sheets = grid.read(cx).sheets(cx);
             let form = BOOKS.into_iter().find(|f| beside(f, cx) + grid.read(cx).foot_w(f, &sheets, room, cx) <= room).unwrap_or(BOOKS[BOOKS.len() - 1]);
             let inside = (room - beside(&form, cx)).max(0.);
-            (div().flex_shrink_0().w(px(inside)).child(grid.update(cx, |s, cx| s.foot(&form, sheets, inside, ends.0, cx))).into_any_element(), form)
+            (div().flex_shrink_0().w(px(inside)).child(grid.update(cx, |s, cx| s.foot(&form, sheets, inside, ends.0, cx))).into_any_element(), None, form)
         } else {
             let place = at.filter(|_| open).map(|at| self.place_piece(at, cx)).or_else(|| self.line_piece(cx));
             let words = self.words_here(cx);
@@ -452,27 +448,34 @@ impl Viewer {
             let form = TEXTS.into_iter().find(|f| took(f) <= room).unwrap_or(TEXTS[TEXTS.len() - 1]);
             let (names, count) = (chosen("foot:names", form.names), chosen("foot:count", form.count));
             let mut left: Vec<Piece> = place.into_iter().collect();
-            left.extend(words.map(|said| self.words_piece(said, count, cx)));
+            let words = words.map(|said| self.words_piece(said, count, cx));
             left.extend(language.clone().map(|(words, on)| self.language_piece(words, on, names, cx)));
             left.extend(note.map(|(icon, said)| self.note_piece(icon, said, names, cx)));
+            // The count stands in the window's middle, where it is in every kind
+            // of file, or as near to it as what is beside it leaves.
+            let before = left.iter().map(|p| p.wide + APART).sum::<f32>();
+            let counted = words.map(|p| {
+                let at = middle(whole, p.wide, ENDS + before, right_w(&form, cx) + ENDS);
+                div().absolute().top(px((FOOT_H - 1. - CONTROL_H) / 2.)).left(px(at)).child(p.el)
+            });
             let left = left.into_iter().enumerate().map(|(n, p)| if n == 0 { p.el.rounded_bl(px(ends.0)) } else { p.el });
-            (h_flex().min_w_0().gap(px(APART)).children(left).into_any_element(), form)
+            (h_flex().min_w_0().gap(px(APART)).children(left).into_any_element(), counted, form)
         };
         self.foot.form = Some(form);
         let books = self.pane.as_ref().is_some_and(|p| p.read(cx).grid().is_some());
-        let (names, spread, steps, size) = (chosen("foot:names", form.names), chosen("foot:ways", form.ways), chosen("foot:steps", form.steps), chosen("foot:size", form.size));
+        let (names, steps, size) = (chosen("foot:names", form.names), chosen("foot:steps", form.steps), chosen("foot:size", form.size));
         let coded = written.and_then(|(said, wide)| {
             let pane = self.pane.clone()?;
             Some(self.render_written(&pane, said, BUTTON + (wide - BUTTON) * names, names, cx))
         });
         let said = language.filter(|_| books).map(|(words, on)| self.language_piece(words, on, 0., cx).el);
         let parts: Vec<_> = parts.into_iter().map(|p| self.part_piece(p, names, cx)).collect();
-        let ways = (!ways.is_empty()).then(|| self.ways_pieces(ways, spread, cx));
         let zoom = shown.map(|s| self.zoom_piece(&s, steps, size, cx));
-        let right = h_flex().flex_shrink_0().gap(px(APART)).children(said).children(parts).children(coded).children(ways).children(zoom);
+        let right = h_flex().flex_shrink_0().gap(px(APART)).children(said).children(parts).children(coded).children(zoom);
         Some(
             h_flex()
                 .id("foot")
+                .relative()
                 .w_full()
                 .h(px(FOOT_H))
                 .flex_shrink_0()
@@ -480,6 +483,9 @@ impl Viewer {
                 .gap(px(APART))
                 .items_center()
                 .justify_between()
+                .bg(crate::look::layers(&theme).chrome)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
                 .border_t_1()
                 .border_color(theme.border)
                 .text_size(px(WORDS))
@@ -490,6 +496,7 @@ impl Viewer {
                     cx.stop_propagation()
                 })
                 .child(left)
+                .children(counted)
                 .child(right)
                 .into_any_element(),
         )
@@ -498,15 +505,15 @@ impl Viewer {
     /// The page showing, in a box its number is typed in, and how many there
     /// are. The whole of it takes the press.
     fn place_piece(&self, at: PageAt, cx: &mut Context<Self>) -> Piece {
-        let theme = cx.theme().clone();
-        let digits = measure(&"0".repeat(at.all.max(10).to_string().len()), WORDS, FontWeight::NORMAL, cx);
+        let theme = crate::look::on_chrome(cx.theme());
+        let digits = measure(&"0".repeat(at.all.to_string().len()), WORDS, FontWeight::NORMAL, cx);
         let of = format!("/ {}", at.all);
-        // The field keeps some room after its caret: with less, the number's
-        // first figure went out of sight as the next was typed.
-        let (boxed, rest) = (digits + 20., wide(&of, cx) + 5.);
+        // As much room round the number as the control has round the other: the
+        // caret is in it when the number is written, and nothing moves.
+        let (boxed, rest) = (digits + 2. * BOX, wide(&of, cx) + BOX);
         let inside = match &self.foot.field {
-            Some((field, _)) => Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(WORDS / 0.875))).into_any_element(),
-            None => div().child(at.here.to_string()).into_any_element(),
+            Some((field, _)) => Input::new(field).in_place().text_center().into_any_element(),
+            None => div().w_full().text_center().child(at.here.to_string()).into_any_element(),
         };
         let typing = self.foot.field.is_some();
         let words = SharedString::from(crate::shortcuts::keyed(t("Go to Page"), "pdf-go"));
@@ -519,17 +526,17 @@ impl Viewer {
                 div()
                     .w(px(boxed))
                     .h(px(CONTROL_H - 2.))
-                    .px(px(5.))
+                    .px(px(BOX - CARET))
+                    .line_height(px(CONTROL_H - 2.))
                     .flex()
                     .items_center()
-                    .justify_center()
                     .rounded(px(ROUND - 1.))
                     .rounded_bl(px(self.foot.ends.0 - 1.))
                     .bg(theme.foreground.opacity(if typing { 0.1 } else { 0.05 }))
                     .text_color(theme.foreground)
                     .child(inside),
             )
-            .child(div().pl(px(5.)).child(of))
+            .child(div().pl(px(BOX)).child(of))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.page_typed(false, window, cx)))
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
@@ -600,7 +607,7 @@ impl Viewer {
     fn line_piece(&self, cx: &mut Context<Self>) -> Option<Piece> {
         let pane = self.pane.clone()?;
         let (line, column) = pane.read(cx).caret_at(cx)?;
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let said = tf("Ln {line}, Col {column}", &[("line", &thousands(line)), ("column", &thousands(column))]);
         // As wide as the longest it grows to in a while, so what is after it
         // stands still as the caret goes.
@@ -622,7 +629,7 @@ impl Viewer {
     /// How many words, `share` of the way from a sign to the words. A Word
     /// document's drops the rest of what is counted, and a sign what it stands for.
     fn words_piece(&self, said: SharedString, share: f32, cx: &mut Context<Self>) -> Piece {
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let word = self.pane.as_ref().and_then(|p| p.read(cx).word_here());
         let at = self.foot.at.clone();
         let wide = BUTTON + (wide(&said, cx) + 2. * PAD - BUTTON) * share;
@@ -653,7 +660,7 @@ impl Viewer {
     /// What there is to know of the file or of its slide: a sign, and its words
     /// beside it or dropped from it.
     fn note_piece(&self, icon: &'static str, said: &'static str, share: f32, cx: &mut Context<Self>) -> Piece {
-        let (theme, name, at) = (cx.theme().clone(), SharedString::from(t(said)), self.foot.at.clone());
+        let (theme, name, at) = (crate::look::on_chrome(cx.theme()), SharedString::from(t(said)), self.foot.at.clone());
         let (wide, hint, note) = (language_w(&name, share, cx), name.clone(), name.clone());
         let el = control(SAID, share < 1., &theme)
             .w(px(wide))
@@ -679,7 +686,7 @@ impl Viewer {
     /// A part of the file that is out or away, lit while it is out: PowerPoint's
     /// own button for the notes never says which.
     fn part_piece(&self, p: Press, share: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (theme, name) = (cx.theme().clone(), SharedString::from(t(p.words)));
+        let (theme, name) = (crate::look::on_chrome(cx.theme()), SharedString::from(t(p.words)));
         let hint = name.clone();
         self.held(p, &theme, cx)
             .w(px(language_w(&name, share, cx)))
@@ -706,44 +713,10 @@ impl Viewer {
             }))
     }
 
-    /// The ways the file is seen: `share` of the way from one button that drops
-    /// them to a button for each.
-    fn ways_pieces(&self, ways: Vec<Press>, share: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let now = ways.iter().find(|w| w.on).or(ways.first()).copied();
-        let one = now.filter(|_| share < 1.).and_then(|now| {
-            let hint = SharedString::from(t(now.words));
-            let el = folded(control(WAYS, true, &theme), now.icon)
-                .child(anchor(&self.foot.at, WAYS))
-                .managed_tooltip(move |window, cx| tip(hint.clone(), window, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.drop_ways(cx);
-                }));
-            part(1. - share, Piece { wide: FOLDED, el })
-        });
-        let each: Vec<_> = ways
-            .into_iter()
-            .filter_map(|p| {
-                let words = SharedString::from(t(p.words));
-                let el = self.held(p, &theme, cx).w(px(BUTTON)).justify_center().managed_tooltip(move |window, cx| tip(words.clone(), window, cx)).child(Icon::default().path(p.icon).with_size(px(ICON)));
-                part(share, Piece { wide: BUTTON, el })
-            })
-            .collect();
-        h_flex().flex_shrink_0().children(one).children(each).into_any_element()
-    }
-
-    fn drop_ways(&mut self, cx: &mut Context<Self>) {
-        let Some(under) = self.foot.at.borrow().get(WAYS).copied() else { return };
-        let rows = self.presses(cx).1.into_iter().map(|p| Entry::Choice { id: p.id.into(), icon: p.icon, label: t(p.words).into(), picture: false, chosen: p.on }).collect();
-        self.menus.show_under(WAYS, under, rows);
-        cx.notify();
-    }
-
     /// The language the words are checked in, `share` of the way from its icon
     /// to its name with it.
     fn language_piece(&self, name: SharedString, on: bool, share: f32, cx: &mut Context<Self>) -> Piece {
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let wide = language_w(&name, share, cx);
         let ink = if on { theme.muted_foreground } else { theme.muted_foreground.opacity(0.6) };
         let hint = SharedString::from(if on { format!("{} · {name}", t("Spelling and Grammar")) } else { format!("{} · {}", t("Spelling and Grammar"), t("Not Checked")) });
@@ -776,7 +749,7 @@ impl Viewer {
         match own {
             Some(tag) => {
                 let now = tag.or_else(|| on.map(str::to_string));
-                rows.extend(TAGS.iter().map(|(key, name)| row(format!("tag:{key}"), "icons/language.svg", (*name).into(), now.as_deref() == Some(*key))));
+                rows.extend(crate::proof::TAGS.iter().map(|(key, name)| row(format!("tag:{key}"), "icons/language.svg", t(name).into(), now.as_deref() == Some(*key))));
             }
             None => rows.extend(file_core::check::LANGUAGES.iter().map(|(key, name)| row(format!("in:{key}"), "icons/language.svg", t(name).into(), on == Some(*key)))),
         }
@@ -813,7 +786,7 @@ impl Viewer {
     /// there are, or has a text's words as they were. By itself it has the
     /// other two in what it drops.
     fn zoom_piece(&self, shown: &SizeNow, steps: f32, named: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = crate::look::on_chrome(cx.theme());
         let step = |id: &'static str, icon: &'static str, words: &'static str, key: &'static str, closer: bool, cx: &mut Context<Self>| {
             let el = button(id, icon, crate::shortcuts::keyed(t(words), key), &theme).on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
@@ -884,9 +857,6 @@ impl Viewer {
         if what == LANGUAGE {
             return self.language_pick(id, window, cx);
         }
-        if what == WAYS {
-            return self.pressed(id, window, cx);
-        }
         let to = match id {
             "in" | "out" => return self.zoom(Some(id == "in"), cx),
             "again" => return self.zoom(None, cx),
@@ -917,15 +887,21 @@ fn language_w(name: &str, share: f32, cx: &App) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, BOOKS, TAGS, TEXTS};
+    use super::{middle, Form, BOOKS, TEXTS};
+    use crate::proof::TAGS;
     use core::prelude::v1::test;
 
     #[test]
     fn what_gives_way_goes_one_after_another() {
-        let kept = |f: &Form| [f.names, f.ways, f.steps, f.count, f.size, f.tabs].into_iter().filter(|on| *on).count() + f.figures as usize;
+        let kept = |f: &Form| [f.names, f.steps, f.count, f.size, f.tabs].into_iter().filter(|on| *on).count() + f.figures as usize;
         for all in [&TEXTS[..], &BOOKS[..]] {
             assert!(all.windows(2).all(|w| kept(&w[0]) == kept(&w[1]) + 1));
         }
+    }
+
+    #[test]
+    fn the_count_is_in_the_middle_while_there_is_room() {
+        assert_eq!((middle(900., 80., 200., 150.), middle(400., 80., 200., 60.), middle(400., 80., 100., 170.)), (410., 200., 150.));
     }
 
     #[test]

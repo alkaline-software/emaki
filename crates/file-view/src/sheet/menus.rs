@@ -24,8 +24,6 @@ pub(super) enum AskFor {
     Split,
     /// Put them together with this between.
     Join,
-    /// A sheet's name.
-    Rename(usize),
 }
 
 /// How much of the room rows and columns that stay in view may take.
@@ -458,7 +456,7 @@ impl SheetPane {
             let here = self.data.book().map(|b| b.ix()).unwrap_or(0);
             self.places.insert(here, (self.sel.clone(), self.at.get()));
             match what.as_str() {
-                "rename" => return self.open_ask(AskFor::Rename(ix), window, cx),
+                "rename" => return self.name_tab(ix, window, cx),
                 "twice" => {
                     self.run("sheet.move", json!({"sheet": ix, "to": ix + 1, "copy": true}), cx);
                 }
@@ -676,7 +674,6 @@ impl SheetPane {
         let words = match kind {
             AskFor::Split => ",".to_string(),
             AskFor::Join => " ".to_string(),
-            AskFor::Rename(ix) => self.data.book().and_then(|b| b.wb().sheet(ix)).map(|s| s.name.clone()).unwrap_or_default(),
         };
         self.ask = Some(Ask { kind, at: self.menu_at, born: Instant::now() });
         self.ask_field.update(cx, |s, cx| {
@@ -693,11 +690,6 @@ impl SheetPane {
         let words = self.ask_field.read(cx).value().to_string();
         window.focus(&self.focus_handle(cx), cx);
         match ask.kind {
-            AskFor::Rename(ix) => {
-                if !words.trim().is_empty() {
-                    self.run("sheet.rename", json!({"sheet": ix, "name": words.trim()}), cx);
-                }
-            }
             AskFor::Split if !words.is_empty() => self.split(&words, cx),
             AskFor::Join => self.join(&words, cx),
             AskFor::Split => {}
@@ -760,7 +752,6 @@ impl SheetPane {
         let label = match ask.kind {
             AskFor::Split => t("Split at"),
             AskFor::Join => t("Join with"),
-            AskFor::Rename(_) => t("Name"),
         };
         let (amount, moving) = crate::widgets::run(ask.born, crate::widgets::MENU_IN);
         if moving {
@@ -778,7 +769,7 @@ impl SheetPane {
             .opacity(amount)
             .text_size(px(12.))
             .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(label))
-            .child(div().w(px(if matches!(ask.kind, AskFor::Rename(_)) { 180. } else { 84. })).child(Input::new(&self.ask_field).small().focus_bordered(false)));
+            .child(div().w(px(84.)).child(Input::new(&self.ask_field).small().focus_bordered(false)));
         Some(self.floating("sheet-ask", ask.at, card.into_any_element(), cx))
     }
 

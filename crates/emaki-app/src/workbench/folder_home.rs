@@ -227,6 +227,7 @@ impl Workbench {
             vec![first.into_any_element(), self.folder_home_do(format!("home-delete-{key}"), "icons/trash.svg", t("Delete"), cx, move |this, _, cx| this.manage_ask_of(ManageDo::Delete, vec![two.clone()], true, cx)).into_any_element()]
         };
         let (open_key, menu_key) = (key.clone(), key.clone());
+        let name_ink = if r.archived { theme.muted_foreground } else { theme.foreground };
         self.folder_home_line(format!("home-{key}"), chosen, cx)
             .cursor_pointer()
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -243,12 +244,12 @@ impl Workbench {
             .map(|d| {
                 if naming {
                     // The name is written here, in the row.
-                    self.rename_drawn.set(true);
-                    d.child(self.name_field("home-name", &self.rename_input, 14., t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                    d.child(self.name_field("home-name", &self.rename_input, t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).flex_1().text_size(px(14.)).text_color(name_ink).when(self.unnamed(r), |d| d.italic()).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 } else {
-                    d.child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(if r.archived { theme.muted_foreground } else { theme.foreground }).when(self.unnamed(r), |d| d.italic()).child(r.title.clone())).children(self.rename_mark(r, "home", cx))
+                    d.child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(name_ink).when(self.unnamed(r), |d| d.italic()).child(r.title.clone()))
                 }
             })
+            .children(self.rename_mark(r, "home", cx))
             .when_some(dot, |d, (column, color)| {
                 d.child(
                     div()

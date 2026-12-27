@@ -155,6 +155,17 @@ impl DeckPane {
         self.list_scroll.set_offset(point(px(0.), px(-to.max(0.))));
     }
 
+    /// A section's head brought into the list's sight: one out of it is not drawn.
+    pub(super) fn head_in_view(&mut self, n: usize) {
+        let row = self.thumb(self.list_w()).1 + GAP;
+        let Some(top) = self.list_rows(PAD, row, GAP).heads.get(n).copied() else { return };
+        let (seen, tall) = (-f32::from(self.list_scroll.offset().y), f32::from(self.list_scroll.bounds().size.height));
+        let foot = top + super::sections::HEAD;
+        if top < seen || foot > seen + tall {
+            self.list_scroll.set_offset(point(px(0.), px(-(if top < seen { top } else { foot - tall }).max(0.))));
+        }
+    }
+
     /// The slide showing where a place jumped to stands (`sight.rs`): it was gone to from another by the find, a number, a link or an undo. Where it is the one that showed, nothing moves.
     pub(super) fn list_jump(&mut self, from: usize) {
         if self.slide() == from {

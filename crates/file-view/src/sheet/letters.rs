@@ -111,6 +111,13 @@ impl Turned<'_> {
         (line.up + line.down) as f32
     }
 
+    /// Its line's upper left corner, turned as it is, with its middle at a point.
+    pub fn corner(&self, middle: Point<Pixels>) -> Point<Pixels> {
+        let (sin, cos) = self.turn.sin_cos();
+        let (x, y) = (-self.long() / 2., -self.tall() / 2.);
+        middle + point(px(x * cos - y * sin), px(x * sin + y * cos))
+    }
+
     /// How much room it takes, turned as it is.
     pub fn room(&self) -> Size<Pixels> {
         let line = self.set();

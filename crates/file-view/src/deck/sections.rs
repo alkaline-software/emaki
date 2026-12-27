@@ -2,9 +2,9 @@
 
 use gpui_component::{Icon, Sizable as _};
 
-use super::tools::Asked;
 use super::*;
 use crate::menu::Entry;
+use crate::naming::{Naming, Over};
 use crate::ribbon::{menu, Tool};
 use crate::widgets::Lights as _;
 
@@ -151,13 +151,13 @@ impl DeckPane {
     }
 
     /// One of those chosen. Whether it was one.
-    pub(super) fn section_act(&mut self, what: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn section_act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = id.strip_prefix("section:") else { return false };
         let (act, n) = id.split_once(':').map_or((id, 0), |(a, n)| (a, n.parse().unwrap_or(0)));
         let all = self.deck().map_or(0, |d| d.sections.len());
         match act {
-            "add" => self.ask_near(Asked::Section(None), what, window, cx),
-            "name" => self.ask_near(Asked::Section(Some(n)), what, window, cx),
+            "add" => self.add_section(window, cx),
+            "name" => self.name_section(n, window, cx),
             "gone" => self.section_run("section.remove", json!({ "index": n }), cx),
             "slides" => self.section_run("section.remove", json!({"index": n, "slides": true}), cx),
             "none" => self.section_run("section.removeAll", json!({}), cx),
@@ -180,32 +180,51 @@ impl DeckPane {
         }, cx);
     }
 
-    pub(super) fn section_answered(&mut self, which: Option<usize>, name: String, cx: &mut Context<Self>) {
-        let name = if name.is_empty() { t("Untitled Section").to_string() } else { name };
-        match which {
-            Some(n) => {
-                let was = self.is_folded(n);
-                self.section_run("section.rename", json!({"index": n, "name": name}), cx);
-                self.fold(n, was, cx);
-            }
-            None => {
-                // The slides before the first section made are in one of their own, named in the person's language.
-                let (at, first) = (self.first_chosen(), self.deck().is_some_and(|d| d.sections.is_empty()));
-                self.section_run("section.add", json!({"at": at, "name": name}), cx);
-                if first && at > 0 {
-                    let _ = self.session.edit(|deck, _| {
-                        if let Some(s) = deck.sections.first_mut() {
-                            s.name = t("Default Section").into();
-                        }
-                        Ok(())
-                    });
+    /// A section from the first slide chosen on, its name written in its head
+    /// as it is made.
+    fn add_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The slides before the first section made are in one of their own, named in the person's language.
+        let (at, first) = (self.first_chosen(), self.deck().is_some_and(|d| d.sections.is_empty()));
+        self.section_run("section.add", json!({"at": at, "name": t("Untitled Section")}), cx);
+        if first && at > 0 {
+            let _ = self.session.edit(|deck, _| {
+                if let Some(s) = deck.sections.first_mut() {
+                    s.name = t("Default Section").into();
                 }
-            }
+                Ok(())
+            });
+        }
+        if let Some(n) = self.deck().and_then(|d| of_slides(d).get(at).copied()) {
+            self.name_section(n, window, cx);
         }
     }
 
-    pub(super) fn section_name(&self, which: Option<usize>) -> String {
-        which.and_then(|n| self.deck()?.sections.get(n).map(|s| s.name.clone())).unwrap_or_else(|| t("Untitled Section").into())
+    /// A section's name written in its head, which is brought into sight.
+    fn name_section(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.deck().and_then(|d| d.sections.get(n)).map(|s| s.name.clone()) else { return };
+        if self.way != super::view::Way::Sorter && (self.outlined || !self.side_out()) {
+            self.outlined = false;
+            self.beside.turn(Beside::Pages);
+            cx.notify();
+        }
+        self.head_in_view(n);
+        self.part_named = Some(Naming::begin(n, &name, Self::section_named, window, cx));
+        cx.notify();
+    }
+
+    fn section_named(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.part_named.take() else { return };
+        let (name, n) = (naming.typed(cx).trim().to_string(), naming.of);
+        let had = self.deck().and_then(|d| d.sections.get(n)).map(|s| s.name.clone());
+        if over != Over::Undone && !name.is_empty() && had.is_some_and(|had| had != name) {
+            let was = self.is_folded(n);
+            self.section_run("section.rename", json!({"index": n, "name": name}), cx);
+            self.fold(n, was, cx);
+        }
+        if over != Over::Left {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     /// The first of the slides chosen.
@@ -252,7 +271,10 @@ impl DeckPane {
             .lights(format!("deck-section-{n}"), theme.foreground.opacity(0.07))
             .text_size(px(11.5))
             .child(Icon::default().path(if folded { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }).with_size(px(12.)).text_color(theme.muted_foreground))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+            .child(match self.part_named.as_ref().filter(|p| p.of == n) {
+                Some(naming) => div().flex_1().min_w_0().flex().font_weight(FontWeight::MEDIUM).child(naming.draw(false, Self::section_named, cx)),
+                None => div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name),
+            })
             .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(count.to_string()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 window.prevent_default();

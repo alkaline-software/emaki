@@ -53,7 +53,7 @@ pub(crate) fn shades(on: bool) -> impl FnMut([f32; 4]) -> AlphaColor<Srgb> {
 /// small print are.
 fn neutral(gray: u8, alpha: u8) -> [u8; 4] {
     let g = u32::from(gray);
-    let ink = [216, 219, 222];
+    let ink = [219; 3];
     let [r, g, b] = std::array::from_fn(|i| {
         let reach = ink[i] - u32::from(crate::NIGHT_PAPER[i]);
         (ink[i] - (g * (765 + g) * reach + 130_050) / 260_100) as u8

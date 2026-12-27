@@ -9,7 +9,6 @@ pub enum Asked {
     Link,
     Comment,
     Reply(u32),
-    EditComment(u32),
     /// A source to cite, or the one of the document's there is at a place
     /// to change.
     Source(Option<usize>),
@@ -36,7 +35,6 @@ pub enum Asked {
     Edges,
     Crop,
     Angle,
-    ChartTitle,
     /// The chart's names and numbers, with this many rows of them.
     ChartData(usize),
     /// The words behind the page, their face and their size.
@@ -47,8 +45,6 @@ pub enum Asked {
     FrameAir,
     /// Into how many columns and rows a cell goes.
     Split,
-    /// What the drawing chosen is called.
-    Name,
     /// The document's own title, in its properties.
     DocTitle,
     /// A citation for the table of authorities, of a category.
@@ -96,7 +92,6 @@ impl WordPane {
             Asked::Link => vec![("https://", self.link_here().unwrap_or_default())],
             Asked::Comment => blank(&[phrase("Comment")]),
             Asked::Reply(_) => blank(&[phrase("Reply")]),
-            Asked::EditComment(id) => vec![(phrase("Comment"), self.comment_text(*id))],
             Asked::Caption(_) => blank(&[phrase("Caption")]),
             Asked::Alt => vec![(phrase("Alt Text"), self.alt_here())],
             Asked::Source(at) => {
@@ -150,7 +145,6 @@ impl WordPane {
                 [phrase("Header"), phrase("Footer")].into_iter().zip(of).map(|(w, v)| (w, points(v / CM))).collect()
             }
             Asked::Crop => [phrase("Left"), phrase("Top"), phrase("Right"), phrase("Bottom")].into_iter().zip(self.crop_here()).map(|(w, v)| (w, points(v * 100.))).collect(),
-            Asked::ChartTitle => vec![(phrase("Chart Title"), wordcraft_engine::cmd::chart::selected_chart(&self.session).and_then(|c| c.title.clone()).unwrap_or_default())],
             Asked::ChartData(_) => Vec::new(),
             Asked::Envelope(_) => vec![(phrase("Delivery Address"), self.letter_address()), (phrase("Return Address"), String::new())],
             Asked::Labels(_) => vec![(phrase("Address"), self.letter_address())],
@@ -164,7 +158,6 @@ impl WordPane {
             Asked::Compared(mail::For::Rule("IF"), _) => blank(&[phrase("Compare to"), phrase("Insert this text"), phrase("Otherwise insert this text")]),
             Asked::Compared(..) => blank(&[phrase("Compare to")]),
             Asked::Person(_) => Vec::new(),
-            Asked::Name => vec![(phrase("Name"), self.name_here())],
             Asked::DocTitle => vec![(phrase("Title"), self.session.doc.core.title.clone())],
             Asked::Split => vec![(phrase("Number of Columns"), "2".into()), (phrase("Number of Rows"), "1".into())],
             Asked::Watermark => {
@@ -204,7 +197,7 @@ impl WordPane {
             }
             _ => {}
         }
-        let comment = matches!(what, Asked::Comment | Asked::Reply(_) | Asked::EditComment(_));
+        let comment = matches!(what, Asked::Comment | Asked::Reply(_));
         asking::open(self, what, fields, dress, spot, window, cx);
         if let Some(card) = self.asked.as_ref().filter(|_| comment) {
             card.suggests(crate::suggest::Field::new(cx.weak_entity(), Self::near_comment), cx);
@@ -252,9 +245,6 @@ impl Asks for WordPane {
             }
             Asked::Reply(id) if !one.is_empty() => {
                 self.comment(&one, Some(id), cx);
-            }
-            Asked::EditComment(id) if !one.is_empty() => {
-                self.run("review.editComment", json!({"id": id, "text": one}), cx);
             }
             Asked::Caption(label) => {
                 // A table's stands over it, a figure's under.
@@ -393,9 +383,6 @@ impl Asks for WordPane {
                     self.run("picture.crop", json!({"left": part(l), "top": part(top), "right": part(r), "bottom": part(b)}), cx);
                 }
             }
-            Asked::ChartTitle => {
-                self.run("chart.title", json!({ "text": if one.is_empty() { Value::Null } else { json!(one) } }), cx);
-            }
             Asked::ChartData(_) => {
                 let names = asking::named(&typed[0]);
                 let rows: Vec<Value> = typed[1..].iter().filter_map(|t| asking::series(t)).collect();
@@ -427,11 +414,6 @@ impl Asks for WordPane {
                 let from = usize::from(!matches!(is, merge::Is::Blank | merge::Is::Filled));
                 let get = |i: usize| typed.get(i).cloned().unwrap_or_default();
                 self.run("mailings.rules", json!({"rule": rule, "field": self.mail_field, "is": is.sign(), "value": if from == 1 { get(0) } else { String::new() }, "then": get(from), "else": get(from + 1)}), cx);
-            }
-            Asked::Name if !one.is_empty() => {
-                if let Some((pos, _)) = wordcraft_engine::cmd::objects::object_selection(&self.session) {
-                    self.run_to("object.name", json!({"pos": pos, "name": one}), Some(View::Stays), cx);
-                }
             }
             Asked::DocTitle => {
                 self.run_to("file.properties", json!({ "title": one }), Some(View::Stays), cx);

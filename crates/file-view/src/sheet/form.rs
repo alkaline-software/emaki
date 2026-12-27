@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::menu::Entry;
+use crate::naming::CARET;
+use gpui_component::input::Enter;
 use crate::office_ui::{drop_button, strip_button, Lit};
 use crate::widgets::Lights as _;
 use crate::widgets::{choice_pill, float_shadow, press_round, run, swallow_click, Press, MENU_IN};
@@ -52,21 +54,30 @@ pub(super) struct Line {
     /// What a press of the whole line does, and two of them, where it is a thing of a list; and whether that is chosen.
     pub press: Option<(&'static str, &'static str)>,
     pub lit: bool,
+    /// Its words can be written over where they stand: what two presses on them do, the key the card holds them by while they are, and what stands after them and is no part of them.
+    pub writes: Option<(&'static str, &'static str, SharedString)>,
+}
+
+impl Line {
+    pub(super) fn written(mut self, act: &'static str, key: &'static str, after: impl Into<SharedString>) -> Line {
+        self.writes = Some((act, key, after.into()));
+        self
+    }
 }
 
 pub(super) fn line(words: impl Into<SharedString>, parts: Vec<Part>) -> Line {
-    Line { words: words.into(), parts, off: false, press: None, lit: false }
+    Line { words: words.into(), parts, off: false, press: None, lit: false, writes: None }
 }
 
 /// A thing of a list: its name, which is pressed, and small buttons after it.
 pub(super) fn thing(words: impl Into<SharedString>, press: (&'static str, &'static str), lit: bool, parts: Vec<Part>) -> Line {
-    Line { words: words.into(), parts, off: false, press: Some(press), lit }
+    Line { words: words.into(), parts, off: false, press: Some(press), lit, writes: None }
 }
 
 /// The room about a formula being worked out, at its sides and over it, and how tall a line of it is.
 const WORKED: (f32, f32, f32) = (9., 6., 18.);
 
-/// The key a card says it by that one of its fields is written in for a while: Escape puts it back, and the card stays.
+/// The key a card says it by that one of its names is written over for a while: Escape puts it back, and the card stays.
 pub(super) const WRITING: &str = "writing";
 
 pub(super) fn field(key: &'static str) -> Part {
@@ -118,6 +129,13 @@ pub(super) struct Form<T> {
     /// How far its lines are scrolled, by the wheel and as they are shown: a line that begins there is a whole one.
     along: (Cell<f32>, Cell<f32>),
     pub under: &'static str,
+}
+
+impl<T> Form<T> {
+    /// Whether a line's words are being written over.
+    fn writes(&self, l: &Line) -> bool {
+        l.writes.as_ref().is_some_and(|w| self.fields.contains_key(w.1))
+    }
 }
 
 /// A key made as a card is built (a line of a list), kept for good: there are as many as the longest list had lines.
@@ -209,7 +227,7 @@ impl SheetPane {
 
     fn form_set(&mut self, plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut f) = self.form.take() else { return };
-        let keys: Vec<&'static str> = plan.lines.iter().flat_map(|l| &l.parts).filter_map(|p| if let Part::Field { key, .. } = p { Some(*key) } else { None }).collect();
+        let keys: Vec<&'static str> = plan.lines.iter().flat_map(|l| &l.parts).filter_map(|p| if let Part::Field { key, .. } = p { Some(*key) } else { None }).chain(plan.lines.iter().filter_map(|l| l.writes.as_ref().map(|w| w.1).filter(|k| plan.held.contains_key(k)))).collect();
         f.fields.retain(|k, _| keys.contains(k));
         for key in keys {
             let value = plan.held.get(key).cloned().unwrap_or_default();
@@ -236,8 +254,9 @@ impl SheetPane {
     /// The first field has the keyboard, or the card where it has none.
     fn form_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.form.as_ref() else { return };
+        let named = f.lines.iter().find_map(|l| f.fields.get(l.writes.as_ref()?.1)).cloned();
         let first = f.lines.iter().filter(|l| !l.off).flat_map(|l| &l.parts).find_map(|p| if let Part::Field { key, .. } = p { f.fields.get(key) } else { None }).cloned();
-        match first {
+        match named.or(first) {
             Some(first) => first.update(cx, |s, cx| {
                 s.focus(window, cx);
                 s.select_all(window, cx);
@@ -361,6 +380,34 @@ impl SheetPane {
 
     pub(super) fn form_scroller(&self) -> Option<ScrollHandle> {
         self.form.as_ref().map(|f| f.rows.clone())
+    }
+
+    /// A line's words, or the field in their place while they are written. With `room` they have no more of it than they take.
+    fn form_words(&self, f: &Form<dialogs::Topic>, l: &Line, cx: &mut Context<Self>) -> AnyElement {
+        let Some((act, key, after)) = l.writes.clone() else { return l.words.clone().into_any_element() };
+        let Some(field) = f.fields.get(key) else {
+            let words = SharedString::from(format!("{}{after}", l.words));
+            return match l.press {
+                Some(_) => words.into_any_element(),
+                None => div()
+                    .id(act)
+                    .truncate()
+                    .child(words)
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        if e.click_count() == 2 {
+                            swallow_click(window, cx);
+                            this.form_act(act, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            };
+        };
+        let own = div().flex_1().min_w_0().mr(px(-CARET)).cursor_text()
+            // Return is done with the name, and the card stays.
+            .on_action(|_: &Enter, _, _| {})
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(Input::new(field).in_place());
+        h_flex().w_full().child(own).when(!after.is_empty(), |d| d.child(div().flex_shrink_0().child(after))).into_any_element()
     }
 
     fn form_part(&self, f: &Form<dialogs::Topic>, p: &Part, off: bool, wide: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -557,7 +604,7 @@ impl SheetPane {
                         .when(l.lit, |d| d.bg(theme.primary.opacity(0.14)))
                         .lights(once, if l.lit { theme.primary.opacity(0.22) } else { theme.foreground.opacity(0.06) })
                         .cursor_pointer()
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).opacity(if l.off { 0.5 } else { 1. }).child(l.words.clone()))
+                        .child(div().flex_1().min_w_0().when(!f.writes(l), |d| d.truncate()).text_size(px(12.5)).text_color(theme.foreground).opacity(if l.off { 0.5 } else { 1. }).child(self.form_words(f, l, cx)))
                         .children(l.parts.iter().map(|p| self.form_part(f, p, false, 0., cx)))
                         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                             swallow_click(window, cx);
@@ -574,7 +621,7 @@ impl SheetPane {
                     .gap(px(8.))
                     .items_center()
                     .when(!lone, |d| {
-                        d.child(div().map(|d| if switched { d.flex_1().min_w_0() } else { d.w(px(named)).flex_shrink_0() }).truncate().text_size(px(12.)).text_color(theme.muted_foreground).opacity(if l.off { 0.5 } else { 1. }).child(l.words.clone()))
+                        d.child(div().map(|d| if switched { d.flex_1().min_w_0() } else { d.w(px(named)).flex_shrink_0() }).when(!f.writes(l), |d| d.truncate()).text_size(px(12.)).text_color(theme.muted_foreground).opacity(if l.off { 0.5 } else { 1. }).child(self.form_words(f, l, cx)))
                     })
                     .children(l.parts.iter().map(|p| self.form_part(f, p, l.off, each, cx)))
                     .into_any_element()
@@ -695,6 +742,10 @@ impl SheetPane {
             .child(feet);
         let sheet = press_round("sheet-form-off", room, self.refer_room(window), cx.listener(|this, _, window, cx| {
             if this.menus.open.is_none() {
+                // A name left for something else keeps what was written.
+                if this.form_held(cx).get(WRITING).is_some_and(|w| !w.is_empty()) {
+                    this.form_act("done", window, cx);
+                }
                 this.form_close(window, cx);
             }
         }));

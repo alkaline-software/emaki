@@ -318,39 +318,26 @@ impl DeckPane {
         crate::viewer::SizeNow { fit: self.fit, percent: self.percent(), fits: Some(phrase("Fit Slide")), wide: true, whole: None }
     }
 
-    /// What the foot has of a deck, as PowerPoint's: the notes and the
-    /// comments, and the ways it is seen, the show among them.
-    pub(crate) fn foot_presses(&self) -> (Vec<Press>, Vec<Press>) {
-        if self.slide_now().is_none() {
-            return Default::default();
+    /// What the foot has of a deck: the notes, the comments and the show.
+    pub(crate) fn foot_presses(&self) -> Vec<Press> {
+        // A layout has none of them.
+        if self.slide_now().is_none() || self.mastering() {
+            return Vec::new();
         }
         let press = |id, icon, words, on| Press { id, icon, words, on };
-        let normal = self.way == Way::Slide && !self.mastering();
-        let parts = vec![press("foot-notes", "icons/notes.svg", phrase("Notes"), normal && super::more::notes_out()), press("foot-comments", "icons/message.svg", phrase("Comments"), false)];
-        let ways = vec![
-            press("foot-normal", "icons/presentation.svg", phrase("Normal|view"), normal),
-            press("foot-sorter", "icons/layout-grid.svg", phrase("Slide Sorter"), self.way == Way::Sorter),
-            press("foot-reading", "icons/book-open.svg", phrase("Reading View"), false),
+        vec![
+            press("foot-notes", "icons/notes.svg", phrase("Notes"), self.way == Way::Slide && super::more::notes_out()),
+            press("foot-comments", "icons/message.svg", phrase("Comments"), false),
             press("foot-show", "icons/play.svg", phrase("Slide Show"), false),
-        ];
-        // A layout has no notes and no comments.
-        (if self.mastering() { Vec::new() } else { parts }, ways)
+        ]
     }
 
     /// One of them pressed, `under` where it stands.
     pub(crate) fn foot_press(&mut self, id: &str, under: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        let normal = |this: &mut Self, cx: &mut Context<Self>| {
-            if this.mastering() {
-                this.master_close(cx);
-            }
-            if this.way != Way::Slide {
-                this.way_turn(Way::Slide, cx);
-            }
-        };
         match id {
             // Seen another way there are none to be out: the press has the slide again, and them.
             "foot-notes" if self.way != Way::Slide => {
-                normal(self, cx);
+                self.way_turn(Way::Slide, cx);
                 super::more::notes_turn(true, cx);
             }
             "foot-notes" => super::more::notes_turn(!super::more::notes_out(), cx),
@@ -364,16 +351,37 @@ impl DeckPane {
                 }
                 self.menus.show_under("deck-foot-comments", under, rows);
             }
-            "foot-normal" => normal(self, cx),
-            "foot-sorter" if self.way != Way::Sorter => {
-                normal(self, cx);
-                self.way_turn(Way::Sorter, cx);
-            }
-            "foot-reading" => self.present_as(true, false, true, super::show::For::Seeing, None, window, cx),
             "foot-show" => self.present(true, false, window, cx),
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The words on all its slides, those of tables and groups among them and
+    /// the notes not. A slide's are counted once for as long as it is as it was.
+    pub(crate) fn words_said(&self) -> usize {
+        fn body(text: &deckcraft_model::text::TextBody) -> usize {
+            wordcraft_doc::count_words(&text.text())
+        }
+        fn all(shapes: &[Shape]) -> usize {
+            let own = |s: &Shape| match &s.kind {
+                ShapeKind::Group { children, .. } => all(children),
+                ShapeKind::Table(t) => t.rows.iter().flat_map(|r| &r.cells).map(|c| body(&c.text)).sum(),
+                _ => 0,
+            };
+            shapes.iter().map(|s| s.text.as_ref().map_or(0, body) + own(s)).sum()
+        }
+        let Some(deck) = self.deck() else { return 0 };
+        let mut had = self.counted.borrow_mut();
+        let was = std::mem::take(&mut *had);
+        let mut sum = 0;
+        for slide in &deck.slides {
+            let key = Arc::as_ptr(slide);
+            let n = was.get(&key).map_or_else(|| all(&slide.shapes), |(_, n)| *n);
+            sum += n;
+            had.insert(key, (slide.clone(), n));
+        }
+        sum
     }
 
     /// What the foot says of the slide, or of the file, and its sign.

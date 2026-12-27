@@ -5,6 +5,7 @@
 use gpui_component::Icon;
 
 use super::*;
+use crate::naming::{Naming, Over};
 use crate::office_ui::{strip_button, Lit};
 use crate::widgets::{swallow_click, Glide, Lights as _, FOLD_ANIM};
 
@@ -22,11 +23,13 @@ pub(super) struct Tray {
     had: Option<Lists>,
     out: Glide,
     scroll: ScrollHandle,
+    /// The line whose name is being written over, by its key.
+    named: Option<Naming<SharedString>>,
 }
 
 impl Default for Tray {
     fn default() -> Self {
-        Tray { on: None, had: None, out: Glide::rest(0., FOLD_ANIM), scroll: ScrollHandle::new() }
+        Tray { on: None, had: None, out: Glide::rest(0., FOLD_ANIM), scroll: ScrollHandle::new(), named: None }
     }
 }
 
@@ -84,6 +87,7 @@ impl WordPane {
         if on.is_some() {
             self.tray.scroll.set_offset(point(px(0.), px(0.)));
         }
+        self.tray.named = None;
         self.tray.had = on.clone().or(self.tray.on.take());
         self.tray.out.head(f32::from(on.is_some()));
         self.tray.on = on;
@@ -148,6 +152,31 @@ impl WordPane {
         Some(there.into_any_element())
     }
 
+    /// The name of a line written over where it stands.
+    pub(super) fn name_line(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(words) = self.things_listed().into_iter().find_map(|h| match h {
+            Held::Line(l) if l.key == *key => Some(l.words),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.tray.named = Some(Naming::begin(key.to_string().into(), &words, Self::line_named, window, cx));
+        cx.notify();
+    }
+
+    fn line_named(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.tray.named.take() else { return };
+        if over != Over::Left {
+            window.focus(&self.focus, cx);
+        }
+        let name = naming.typed(cx).trim().to_string();
+        let was = self.things_listed().into_iter().any(|h| matches!(h, Held::Line(l) if l.key == naming.of && l.words.as_ref() == name));
+        if over != Over::Undone && !name.is_empty() && !was {
+            self.thing_named(&naming.of, &name, cx);
+        }
+        cx.notify();
+    }
+
     fn tray_line(&self, ix: usize, line: Line, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let light = format!("word-tray-{}", line.key);
         let (key, double) = (line.key.clone(), line.key.clone());
@@ -173,7 +202,10 @@ impl WordPane {
             .cursor_pointer()
             .child(crate::look::row_plate(7., (false, false)).lights_or(light, line.on, theme.foreground.opacity(0.06), theme.primary.opacity(0.12)))
             .child(Icon::default().path(line.icon).with_size(px(15.)).text_color(if line.on { theme.link } else { theme.muted_foreground }))
-            .child(v_flex().flex_1().min_w_0().child(div().truncate().text_size(px(12.5)).text_color(ink).child(line.words)).when(!line.under.is_empty(), |d| d.child(div().text_size(px(11.5)).line_height(px(15.)).text_color(theme.muted_foreground).child(line.under))))
+            .child(v_flex().flex_1().min_w_0().child(match self.tray.named.as_ref().filter(|n| n.of == line.key) {
+                Some(naming) => div().flex().text_size(px(12.5)).text_color(ink).child(naming.draw(false, Self::line_named, cx)),
+                None => div().truncate().text_size(px(12.5)).text_color(ink).child(line.words),
+            }).when(!line.under.is_empty(), |d| d.child(div().text_size(px(11.5)).line_height(px(15.)).text_color(theme.muted_foreground).child(line.under))))
             .children(acts)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 swallow_click(window, cx);

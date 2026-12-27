@@ -393,7 +393,7 @@ impl Viewer {
         let under = heads.as_ref().and_then(|h| pane.read(cx).head_at(h, cx));
         // Not read yet is not the same as none: nothing is said until it is.
         let none = heads.as_ref().is_some_and(|h| h.is_empty());
-        let ground = crate::look::sheet_ground(&theme).blend(theme.muted.opacity(0.25));
+        let ground = crate::look::layers(&theme).tools;
         let nothing = none.then(|| crate::empty::nothing_in(&self.heads_fig, t("Headings go here…").into(), 1., ground, &theme, cx.entity_id()));
         let list = div().relative().size_full().children(nothing).child(self.heads.draw_heads(under, h, cx)).into_any_element();
         if let Some(list) = self.heads.scroller() {
@@ -488,7 +488,7 @@ impl Viewer {
         }
         // After the file, which says how large it is as it is drawn.
         let foot = self.render_foot(w, cx);
-        let ground = pane.read(cx).stands_on(cx);
+        let ground = pane.read(cx).desk(sheet_w, cx).unwrap_or_else(|| pane.read(cx).stands_on(cx));
         // The sheet's own corners, where the product rounds them: those its
         // tools and its foot leave it.
         let mut c = crate::page().corners;
@@ -557,7 +557,7 @@ impl Viewer {
                     }
                 }
                 acts::FILE => this.file_pick(&id, window, cx),
-                foot::ZOOM | foot::LANGUAGE | foot::WAYS => this.foot_pick(what, &id, window, cx),
+                foot::ZOOM | foot::LANGUAGE => this.foot_pick(what, &id, window, cx),
                 what if what.starts_with("export-") => this.pick_export(what, &id, window, cx),
                 // Under a tool of the file's row.
                 what => {

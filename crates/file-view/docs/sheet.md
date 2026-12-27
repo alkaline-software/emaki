@@ -127,6 +127,10 @@ Each page holds what Excel for Mac's tab of the same name holds, as far as the e
 - **Many values go in at once** (`BookData::put_plain`): one command for each cell took more than half a minute for a Replace All over a large sheet.
 - **What an input method is composing opens the cell** (`SheetPane::composed`). It is said by no change of the field, which is only drawn anew, and taken back it leaves the cell as it was.
 - **A drag is followed off the grid** by a listener of the window's own (`drawing` in `sheet/paint.rs`): an element hears the pointer only while it is over it, and a choice dragged to the foot stopped there.
+- **What is written stands where it was read** (`Hand::stand` in `sheet/paint.rs`): a cell opened with what it shows keeps its side, its line and its breaks, and grows from the side its words are at. A formula begins at the left, and so does what is typed over a cell that names no side. Several lines written by hand in the middle or at the right are at the left while they are written: the toolkit's field has one side for all of them.
+- **Merged cells are the first of them for a press**, whichever part of them it is on: the others hold nothing, and one was opened and written in under the words of the first.
+- **A shape's words, a control's, a header's and a chart's titles are painted by what paints them when they are read**, while they are written too (`naming::Written`, `docs/viewer.md`). A header's codes of face and size are kept beside what is written (`looks` in `leaves.rs`).
+- **A name in a card's list is written over in its line** (`Line::written` in `sheet/form.rs`): in the Selection Pane, the Name Manager, the scenarios and the custom views, by a second press on it. The card stays, and whatever else is pressed in it takes the name along.
 
 ## As Excel has it
 

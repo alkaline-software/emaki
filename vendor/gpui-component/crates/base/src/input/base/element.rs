@@ -25,7 +25,7 @@ use crate::{
     Scrollbar, ScrollbarPlacement, Side,
     input::{
         RopeExt as _,
-        blink_cursor::{CARET, CURSOR_WIDTH},
+        blink_cursor::{CARET, CHOSEN, CURSOR_WIDTH},
         display_map::{FontSpan, LineLayout, WINDOWED_LINE_MIN_BYTES},
         long_lines::window_columns,
     },
@@ -1759,7 +1759,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 if (selection_changed || reveal_on_resize) && !is_selected_all {
                     if selection_changed {
                         let safety_margin = match last_layout.text_align {
-                            TextAlign::Left => RIGHT_MARGIN,
+                            TextAlign::Left => state.right_margin(),
                             TextAlign::Right => px(0.),
                             TextAlign::Center => CURSOR_WIDTH,
                         };
@@ -1838,7 +1838,23 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
     ) -> Option<Path> {
-        let corners = Self::layout_range_corners(&range, last_layout)?;
+        Self::layout_lit_range(range, last_layout, bounds, px(0.))
+    }
+
+    /// The same, `inset` in from the top and the foot of its line.
+    fn layout_lit_range(
+        range: Range<usize>,
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+        inset: Pixels,
+    ) -> Option<Path> {
+        let mut corners = Self::layout_range_corners(&range, last_layout)?;
+        for c in corners.iter_mut().filter(|_| inset > px(0.)) {
+            c.top_left.y += inset;
+            c.top_right.y += inset;
+            c.bottom_left.y -= inset;
+            c.bottom_right.y -= inset;
+        }
         let points = frame_outline_points(&corners);
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
         let mut builder = gpui::PathBuilder::fill();
@@ -2044,10 +2060,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         &self,
         last_layout: &LastLayout,
         bounds: &mut Bounds<Pixels>,
+        text_size: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Path> {
         let state = self.state.read(cx);
+        // A field of one line lights its letters and not the line's room, which
+        // may be more than what the field stands in. (Studio.)
+        let inset = if state.is_single_line() { ((last_layout.line_height - text_size * CHOSEN) / 2.).max(px(0.)) } else { px(0.) };
         if !state.has_selection_focus(window, cx) {
             return vec![];
         }
@@ -2101,20 +2121,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .take_while(|s| s.range().start < range.end)
                 {
                     if start < span.range().start {
-                        paths.extend(Self::layout_match_range(
+                        paths.extend(Self::layout_lit_range(
                             start..span.range().start,
                             last_layout,
                             bounds,
+                            inset,
                         ));
                     }
                     start = span.range().end.max(start);
                 }
             }
             if start < range.end {
-                paths.extend(Self::layout_match_range(
+                paths.extend(Self::layout_lit_range(
                     start..range.end,
                     last_layout,
                     bounds,
+                    inset,
                 ));
             }
         }
@@ -2288,7 +2310,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// The width the text wraps at in a text column `text_width` wide; `None`
     /// when it doesn't wrap.
     fn wrap_width(state: &InputBaseState<M>, text_width: Pixels) -> Option<Pixels> {
-        (state.is_multi_line() && state.soft_wrap).then(|| text_width - RIGHT_MARGIN)
+        (state.is_multi_line() && state.soft_wrap).then(|| text_width - state.right_margin())
     }
 
     /// Layout shaped lines for whitespace indicators (space and tab).
@@ -4306,6 +4328,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        self.state.update(cx, |state, cx| state.stand_in(window, cx));
         // A new font re-wraps the text at the same width: an auto-growing
         // field takes the new row count now, before its height is laid out,
         // rather than from a later frame (a notify raised during paint is
@@ -4324,7 +4347,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         }
 
         let state = self.state.read(cx);
-        let line_height = window.line_height();
+        let line_height = state.line_height_in(window);
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -4475,7 +4498,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             .map(|l| l.wrapping_indent != wrapping_indent)
             .unwrap_or(true);
 
-        let line_height = window.line_height();
+        let line_height = self.state.read(cx).line_height_in(window);
         let viewport_height = bounds.size.height;
         self.state.update(cx, |state, cx| {
             state.wrap_for_frame(
@@ -4492,7 +4515,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         });
 
         let token_elements = self.measure_tokens(
-            (text_width - RIGHT_MARGIN).max(px(1.)),
+            (text_width - self.state.read(cx).right_margin()).max(px(1.)),
             line_height,
             bounds.size.height,
             window,
@@ -4711,7 +4734,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         // a native text view's natural alignment does; a field and a code
         // editor keep one alignment for the whole.
         for line in &mut lines {
-            line.align = if state.is_single_line() || state.is_code_editor() {
+            line.align = if state.is_single_line() || state.is_code_editor() || state.in_place {
                 state.text_align
             } else {
                 line.start_align()
@@ -4834,9 +4857,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 f64::from(f32::from(bounds.size.height)),
             )
         };
+        let right_margin = self.state.read(cx).right_margin();
         let mut scroll_size = size(
-            if longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width {
-                longest_line_width + reserved_width + RIGHT_MARGIN
+            if longest_line_width + reserved_width + right_margin > bounds.size.width {
+                longest_line_width + reserved_width + right_margin
             } else {
                 longest_line_width
             },
@@ -4938,7 +4962,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     window,
                 );
                 for line in &mut lines {
-                    line.align = if state.is_single_line() || state.is_code_editor() {
+                    line.align = if state.is_single_line() || state.is_code_editor() || state.in_place {
                         state.text_align
                     } else {
                         line.start_align()
@@ -5010,7 +5034,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let selection_paths = if on_match {
             Vec::new()
         } else {
-            self.layout_selections(&last_layout, &mut bounds, window, cx)
+            self.layout_selections(&last_layout, &mut bounds, text_size, window, cx)
         };
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
@@ -5269,7 +5293,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         }
 
         // Paint multi line text
-        let line_height = window.line_height();
+        let line_height = self.state.read(cx).line_height_in(window);
         let origin = bounds.origin;
 
         let active_line_color = editor_style
@@ -8166,7 +8190,7 @@ mod tests {
                 let state = editor.read(cx);
                 let layout = state.last_layout.clone().unwrap();
                 let mut bounds = state.input_bounds;
-                TextElement::new(editor.clone()).layout_selections(&layout, &mut bounds, window, cx)
+                TextElement::new(editor.clone()).layout_selections(&layout, &mut bounds, px(14.), window, cx)
             };
             let focused_paths = selection_paths(window, cx).len();
             assert!(focused_paths > 0);

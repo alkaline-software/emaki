@@ -38,6 +38,8 @@ pub struct Textarea {
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
     /// (Studio addition.)
     flush: bool,
+    /// See `Input::in_place`. (Studio addition.)
+    in_place: bool,
 }
 
 impl Textarea {
@@ -89,6 +91,7 @@ impl Textarea {
             paste_handler: None,
             secondary_click: None,
             flush: false,
+            in_place: false,
             token_renderer: None,
             token_click_listener: None,
             token_hover_listener: None,
@@ -176,6 +179,14 @@ impl Textarea {
 }
 
 impl Textarea {
+    /// As `Input::in_place`, for words of more than one line: they break where
+    /// they broke, in a holder two points wider than the words had. Its height
+    /// is its rows' (`auto_grow`). (Studio addition.)
+    pub fn in_place(mut self) -> Self {
+        (self.in_place, self.flush, self.appearance, self.bordered) = (true, true, false, false);
+        self
+    }
+
     /// As `Input::flush`. (Studio addition.)
     pub fn flush(mut self, flush: bool) -> Self {
         self.flush = flush;
@@ -227,6 +238,7 @@ impl Textarea {
             .role(self.role)
             .with_size(self.size)
             .flush(self.flush)
+            .placed(self.in_place)
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.aria_label, |this, label| this.aria_label(label))

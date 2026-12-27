@@ -80,9 +80,8 @@ pub enum Asked {
     ColumnSize,
     Size,
     Alt,
-    ChartTitle,
-    AxisTitles,
     ChartData,
+    /// Where the tool that says it is folded to its icon.
     TableName,
     TableCells,
     /// A note of the older kind, with nobody's answer under it.
@@ -90,8 +89,6 @@ pub enum Asked {
     UsualWidth,
     /// Numbers that go on by a step.
     Series,
-    /// What is printed at the top and the foot of every page.
-    Ends,
     Margins,
     Terms,
     Forecast,
@@ -519,7 +516,7 @@ impl SheetPane {
             ]),
             named(Hue::Text, vec![
                 does("sheet-words-box", "icons/square-letter-a.svg", phrase("Text Box"), "insert.textBox", json!({"text": ""})),
-                call("sheet-head-foot", "icons/app-window.svg", phrase("Header & Footer…"), |this: &mut Self, w, cx| this.ask_for(Asked::Ends, "sheet-head-foot", w, cx)).lit(!b.sheet().print.header.is_empty() || !b.sheet().print.footer.is_empty()),
+                call("sheet-head-foot", "icons/app-window.svg", phrase("Header & Footer"), Self::write_heads).lit(!b.sheet().print.header.is_empty() || !b.sheet().print.footer.is_empty()),
                 call("sheet-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols),
                 call("sheet-word-art", "icons/letter-a.svg", phrase("WordArt"), Self::drop_word_art),
                 call("sheet-equation", crate::parts::equation::INSERT.0, crate::parts::equation::INSERT.1, Self::equation_new),
@@ -761,9 +758,9 @@ impl SheetPane {
         let colors = |key: &str, words: &'static str| row("chart.changeColors", json!({"chart": o.id, "palette": key}), "icons/palette.svg", t(words));
         let axes = !matches!(c.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel);
         let on = |cmd: &str, key: &str, on: bool, icon: &'static str, words: &'static str| row_on(cmd, json!({"chart": o.id, key: !on}), icon, t(words), on);
-        let mut parts = vec![one("ask:chart-title", "icons/heading.svg", phrase("Chart Title…"))];
+        let mut parts = vec![one("title:chart", "icons/heading.svg", phrase("Chart Title"))];
         if axes {
-            parts.push(one("ask:chart-axes", "icons/arrow-ramp-right-2.svg", phrase("Axis Titles…")));
+            parts.extend([one("title:across", "icons/arrow-right.svg", phrase("Horizontal Axis Title")), one("title:up", "icons/arrow-up.svg", phrase("Vertical Axis Title"))]);
         }
         parts.push(on("chart.set", "dataLabels", c.data_labels, "icons/tag.svg", phrase("Data Labels")));
         if axes {
@@ -835,7 +832,7 @@ impl SheetPane {
                 part("sheet-table-cols", "icons/layout-columns.svg", phrase("Banded Columns"), "table.bandedColumns", x.banded_cols),
             ]),
             named(Hue::Lay, vec![
-                call("sheet-table-name", "icons/tag.svg", phrase("Table Name"), |this: &mut Self, w, cx| this.ask_for(Asked::TableName, "sheet-table-name", w, cx)).face(Face::Words(x.name.clone(), 104.)),
+                call("sheet-table-name", "icons/tag.svg", phrase("Table Name"), Self::name_table).face(Face::Words(x.name.clone(), 104.)),
                 call("sheet-table-cells", "icons/dimensions.svg", phrase("Resize Table"), |this: &mut Self, w, cx| this.ask_for(Asked::TableCells, "sheet-table-cells", w, cx)),
             ]),
             named(Hue::Plain, vec![
@@ -845,6 +842,31 @@ impl SheetPane {
                 call("sheet-table-slicer", "icons/view-list.svg", phrase("Insert Slicer"), |this: &mut Self, w, cx| this.open_form(Topic::of("slicers"), "sheet-table-slicer", w, cx)),
             ]),
         ]
+    }
+
+    /// The table's name written over in the tool that says it.
+    fn name_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.table_here().map(|x| x.name.clone()) else { return };
+        if self.data.book().is_some_and(|b| b.sheet().is_protected()) {
+            return self.say(t("This sheet is protected."), cx);
+        }
+        if !crate::office_ui::says("sheet-table-name") {
+            return self.ask_for(Asked::TableName, "sheet-table-name", window, cx);
+        }
+        self.table_named = Some(crate::naming::Naming::begin("sheet-table-name", &name, Self::table_done, window, cx));
+        cx.notify();
+    }
+
+    fn table_done(&mut self, over: crate::naming::Over, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.table_named.take() else { return };
+        if over != crate::naming::Over::Left {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        let name = naming.typed(cx).trim().to_string();
+        if over != crate::naming::Over::Undone && !name.is_empty() && self.table_here().is_some_and(|x| x.name != name) {
+            self.run("table.rename", json!({ "name": name }), cx);
+        }
+        cx.notify();
     }
 
     fn picture_page(&self) -> Vec<Set<Self>> {
@@ -1316,11 +1338,6 @@ impl SheetPane {
                 vec![(t("Width").into(), neat(b[2] as f64 / CM)), (t("Height").into(), neat(b[3] as f64 / CM))]
             }
             Asked::Alt => one(t("Alt Text"), self.object.and_then(|o| s.images.iter().find(|i| i.id == o.id)).map(|i| i.alt.clone()).unwrap_or_default()),
-            Asked::ChartTitle => one(t("Chart Title"), self.object.and_then(|o| self.chart_of(o)).and_then(|c| c.title.clone()).unwrap_or_default()),
-            Asked::AxisTitles => {
-                let Some(c) = self.object.and_then(|o| self.chart_of(o)) else { return };
-                vec![(t("Horizontal Axis").into(), c.x_title.clone().unwrap_or_default()), (t("Vertical Axis").into(), c.y_title.clone().unwrap_or_default())]
-            }
             Asked::ChartData => one(t("Cells"), self.object.and_then(|o| self.chart_of(o)).and_then(|c| c.source.clone()).unwrap_or_default()),
             Asked::TableName => one(t("Name"), self.table_here().map(|x| x.name.clone()).unwrap_or_default()),
             Asked::TableCells => one(t("Cells"), self.table_here().map(|x| x.range.a1()).unwrap_or_default()),
@@ -1333,7 +1350,7 @@ impl SheetPane {
         match what {
             Asked::Size | Asked::Margins => dress.unit = "cm",
             Asked::RowSize | Asked::ColumnSize => dress.unit = "pt",
-            Asked::Comment | Asked::Reply | Asked::Note | Asked::Offers | Asked::Ends => dress.wide = 300.,
+            Asked::Comment | Asked::Reply | Asked::Note | Asked::Offers => dress.wide = 300.,
             _ => {}
         }
         let comment = !self.shut && matches!(what, Asked::Comment | Asked::Reply);
@@ -1428,6 +1445,12 @@ impl SheetPane {
             self.drop_kind(at, window, cx);
             return true;
         }
+        if let Some(title) = id.strip_prefix("title:").and_then(crate::naming::chart::Title::of) {
+            if let Some(o) = self.object {
+                self.write_title(o, title, window, cx);
+            }
+            return true;
+        }
         if let Some(id) = id.strip_prefix("more:") {
             return self.more_of(what, id, window, cx);
         }
@@ -1471,8 +1494,6 @@ impl SheetPane {
             "formula-true" => Asked::Stand("formula"),
             "time" => Asked::Between("time"),
             "test" => Asked::Between("custom"),
-            "chart-title" => Asked::ChartTitle,
-            "chart-axes" => Asked::AxisTitles,
             "pivot-source" => Asked::PivotSource,
             _ => return false,
         };
@@ -1683,24 +1704,10 @@ impl Asks for SheetPane {
                 });
                 return self.after(cx);
             }
-            Asked::ChartTitle => ("chart.set", json!({"chart": chart, "title": one})),
-            Asked::AxisTitles => {
-                let Some(id) = chart else { return };
-                self.mind();
-                let Some(b) = self.data.book_mut() else { return };
-                let ix = b.ix();
-                b.change("Axis Titles", |wb| {
-                    let Some(c) = wb.sheets.get_mut(ix).map(Arc::make_mut).and_then(|s| s.charts.iter_mut().find(|c| c.id == id)) else { return false };
-                    (c.x_title, c.y_title) = (Some(one).filter(|w| !w.is_empty()), Some(two).filter(|w| !w.is_empty()));
-                    true
-                });
-                return self.after(cx);
-            }
             Asked::ChartData if one.is_empty() => return,
             Asked::ChartData => ("chart.selectData", json!({"chart": chart, "range": one})),
-            Asked::TableName if one.is_empty() => return,
+            Asked::TableName | Asked::TableCells if one.is_empty() => return,
             Asked::TableName => ("table.rename", json!({ "name": one })),
-            Asked::TableCells if one.is_empty() => return,
             Asked::TableCells => ("table.resize", json!({ "range": one })),
             // Answered above.
             _ => return,
@@ -1844,6 +1851,12 @@ impl Ribbon for SheetPane {
     }
     fn anchors(&self) -> &crate::widgets::Anchors {
         &self.anchors
+    }
+    fn written(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.picker.read(cx).writes(id) {
+            return Some(div().flex_1().into_any_element());
+        }
+        self.table_named.as_ref().filter(|n| n.of == id).map(|n| n.draw(false, Self::table_done, cx))
     }
     fn writes(&self) -> bool {
         // A book of a kind that is only read is saved as another file.

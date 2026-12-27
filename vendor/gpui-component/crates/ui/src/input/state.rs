@@ -162,6 +162,12 @@ impl TextInputState {
             .update(cx, |state, cx| state.set_text_align(align, cx)))
     }
 
+    /// (Studio addition.)
+    pub(crate) fn set_in_place(&self, in_place: bool, cx: &mut App) {
+        dispatch!(self, |state| state
+            .update(cx, |state, cx| state.set_in_place(in_place, cx)))
+    }
+
     pub(crate) fn set_disabled(&self, disabled: bool, cx: &mut App) {
         dispatch!(self, |state| state
             .update(cx, |state, cx| state.set_disabled(disabled, cx)))

@@ -638,7 +638,7 @@ impl Panel {
             .h_full()
             .border_r_1()
             .border_color(theme.border)
-            .bg(theme.muted.opacity(0.25))
+            .bg(crate::look::layers(&theme).tools)
             .children(head)
             .child(lists)
             // Its edge, pulled to another width.

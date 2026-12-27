@@ -402,6 +402,27 @@ impl Web {
         self.mtime = mtime;
     }
 
+    /// The page as it stands, scrolled and written in, put in another window:
+    /// out of sight until the pane there says where it goes.
+    pub fn move_to(&mut self, window: &Window) {
+        #[cfg(target_os = "macos")]
+        if let Some(home) = crate::sys::ns_view(window) {
+            use wry::WebViewExtMacOS as _;
+            home.addSubview(&self.view.webview());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use wry::WebViewExtWindows as _;
+            if let Some(RawWindowHandle::Win32(home)) = HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
+                let _ = self.view.reparent(home.hwnd.get());
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = window;
+        self.placed.set(None);
+    }
+
     /// What puts it where the pane has its room, to be called as the
     /// pane is laid out: in that same frame, so it does not trail the
     /// pane by one.
@@ -499,7 +520,7 @@ impl Web {
         self.shot = true;
         #[cfg(target_os = "macos")]
         if let Some(at) = self.placed.get() {
-            self.still = window_part(window, at);
+            self.still = window_part(window, at, 1.);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = window;
@@ -584,8 +605,10 @@ impl Web {
 /// sRGB in gpui's order of bytes (blue, green, red, alpha). The window
 /// server's picture is in the display's colors; read as sRGB, the page
 /// came out warmer than it was.
+/// `small` is how large the picture is to be, for one that is looked at
+/// smaller than what it is of: 1 for each of the screen's pixels.
 #[cfg(target_os = "macos")]
-fn window_part(window: &Window, at: Bounds<Pixels>) -> Option<(Arc<gpui::RenderImage>, Bounds<Pixels>)> {
+pub fn window_part(window: &Window, at: Bounds<Pixels>, small: f64) -> Option<(Arc<gpui::RenderImage>, Bounds<Pixels>)> {
     use std::ffi::{c_char, c_void};
 
     use objc2_app_kit::NSView;
@@ -611,6 +634,7 @@ fn window_part(window: &Window, at: Bounds<Pixels>) -> Option<(Arc<gpui::RenderI
         fn CGDisplayBounds(display: u32) -> Rect;
         fn CGColorSpaceCreateWithName(name: *const c_void) -> *mut c_void;
         fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+        fn CGContextSetInterpolationQuality(context: *mut c_void, quality: i32);
         fn CGContextDrawImage(context: *mut c_void, rect: Rect, image: *mut c_void);
         fn CFRelease(obj: *mut c_void);
     }
@@ -638,17 +662,22 @@ fn window_part(window: &Window, at: Bounds<Pixels>) -> Option<(Arc<gpui::RenderI
         if place.w < 1. || place.h < 1. {
             return None;
         }
-        let part = capture(place, 1 << 3, number as u32, 1);
+        // This window (1 << 3) without its frame (1). A small picture is taken
+        // a pixel to the point (1 << 4), a quarter of the work.
+        let (how, small) = if small < 0.5 { (1 | 1 << 4, small * window.scale_factor() as f64) } else { (1, small) };
+        let part = capture(place, 1 << 3, number as u32, how);
         if part.is_null() {
             return None;
         }
-        let (w, h) = (CGImageGetWidth(part), CGImageGetHeight(part));
+        let part_of = |n: usize| ((n as f64 * small).round() as usize).max(1);
+        let (w, h) = (part_of(CGImageGetWidth(part)), part_of(CGImageGetHeight(part)));
         let mut bgra = vec![0u8; w * h * 4];
         let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         // Alpha first, premultiplied, the pixel's 32 bits little-endian:
         // blue, green, red, alpha in memory.
         let context = if space.is_null() { std::ptr::null_mut() } else { CGBitmapContextCreate(bgra.as_mut_ptr().cast(), w, h, 8, w * 4, space, 2 | 2 << 12) };
         if !context.is_null() {
+            CGContextSetInterpolationQuality(context, 3);
             CGContextDrawImage(context, Rect { x: 0., y: 0., w: w as f64, h: h as f64 }, part);
             CFRelease(context);
         }

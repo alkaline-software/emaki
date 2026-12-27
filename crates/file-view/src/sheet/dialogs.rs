@@ -6,7 +6,7 @@ use gridcraft_model::{CfOperator, ErrorStyle, PrintComments, PrintErrors, Valida
 use serde_json::{json, Value};
 
 use super::data::a1;
-use super::form::{field, flag, key_of, line, pick, pick_of, switch, Dot, Held, Line, Part, Plan};
+use super::form::{field, flag, key_of, line, pick, pick_of, switch, Dot, Held, Line, Part, Plan, WRITING};
 use super::*;
 use crate::asking::number;
 use crate::i18n::phrase;
@@ -134,7 +134,48 @@ fn whole(all: [&str; 3]) -> String {
     ["&L", "&C", "&R"].iter().zip(all).filter(|(_, w)| !w.is_empty()).map(|(s, w)| format!("{s}{w}")).collect()
 }
 
+/// A custom view given another name in what the workbook keeps of it: it is the same view, by the number it has.
+fn view_called(wb: &mut gridcraft_model::Workbook, was: &str, to: &str) -> bool {
+    let said = |name: &str| format!(" name=\"{}\"", name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"));
+    let Some(kept) = wb.preserved.as_mut().map(Arc::make_mut) else { return false };
+    let Some(e) = kept.elements.iter_mut().find(|e| e.xml.contains("<customWorkbookView ") && e.xml.contains(&said(was))) else { return false };
+    e.xml = e.xml.replacen(&said(was), &said(to), 1);
+    true
+}
+
+/// The name of a list being written over, by its place there, and what is written.
+pub(super) fn written_in(h: &Held, of: &str) -> Option<(usize, String)> {
+    let i = said(h, WRITING).parse::<usize>().ok()?;
+    Some((i, h.get(format!("{of} {i}").as_str())?.trim().to_string()))
+}
+
+/// The card with none of its names written over any more.
+pub(super) fn unwritten(h: &Held) -> Held {
+    let mut h = h.clone();
+    let i = h.insert(WRITING, String::new()).unwrap_or_default();
+    h.retain(|k, _| i.is_empty() || !["name", "view", "scene"].iter().any(|of| *k == format!("{of} {i}")));
+    h
+}
+
+/// And with the one at a place.
+pub(super) fn writes(h: &Held, i: usize) -> Then {
+    let mut h = unwritten(h);
+    h.insert(WRITING, i.to_string());
+    Then::Again(h)
+}
+
 impl SheetPane {
+    /// A view kept in the workbook is called something else, and is the same view.
+    fn rename_view(&mut self, was: &str, to: &str, cx: &mut Context<Self>) {
+        self.mind();
+        let Some(b) = self.data.book_mut() else { return };
+        if gridcraft_xlsx::asides::views(b.wb()).iter().any(|v| v != was && v.to_lowercase() == to.to_lowercase()) {
+            return self.say(t("This could not be done."), cx);
+        }
+        b.change("Rename", |wb| view_called(wb, was, to));
+        self.after(cx);
+    }
+
     /// Several commands as one step.
     pub(super) fn run_all(&mut self, all: Vec<(&'static str, Value)>, cx: &mut Context<Self>) -> bool {
         self.mind();
@@ -548,13 +589,20 @@ impl SheetPane {
                 .wide(420., 140.)
             }
             "views" => {
-                let mut lines: Vec<Line> = gridcraft_xlsx::asides::views(b.wb())
+                let writing = or(WRITING, String::new());
+                let mut had = vec![("name", or("name", String::new())), (WRITING, writing.clone())];
+                let all = gridcraft_xlsx::asides::views(b.wb());
+                if let Some((i, n)) = writing.parse::<usize>().ok().and_then(|i| Some((i, all.get(i)?))) {
+                    let k = key_of(format!("view {i}"));
+                    had.push((k, or(k, n.clone())));
+                }
+                let mut lines: Vec<Line> = all
                     .into_iter()
                     .enumerate()
-                    .map(|(i, n)| line(n, vec![Part::Button { act: key_of(format!("show {i}")), icon: "icons/eye.svg", words: phrase("Show"), live: true }, Part::Button { act: key_of(format!("out {i}")), icon: "icons/trash.svg", words: phrase("Delete"), live: true }]))
+                    .map(|(i, n)| line(n, vec![Part::Button { act: key_of(format!("show {i}")), icon: "icons/eye.svg", words: phrase("Show"), live: true }, Part::Button { act: key_of(format!("out {i}")), icon: "icons/trash.svg", words: phrase("Delete"), live: true }]).written(key_of(format!("write {i}")), key_of(format!("view {i}")), ""))
                     .collect();
                 lines.push(line(t("Name"), vec![field("name")]));
-                Plan::new(phrase("Add"), vec![("name", or("name", String::new()))], lines).wide(400., 90.)
+                Plan::new(phrase("Add"), had, lines).wide(400., 90.)
             }
             "sheets-in" => {
                 let (_, all) = self.bringing.as_ref()?;
@@ -562,20 +610,25 @@ impl SheetPane {
                 Plan::new(phrase("Import"), keys.iter().map(|k| (*k, or(k, flag(true)))).collect(), all.iter().zip(&keys).map(|(n, k)| line(n.clone(), vec![switch(k)])).collect())
             }
             "names" => {
-                let mut lines = vec![];
+                let (mut lines, writing) = (vec![], or(WRITING, String::new()));
+                let mut had = vec![(WRITING, writing.clone())];
                 for (i, n) in b.wb().names.iter().enumerate().filter(|(_, n)| !n.hidden && !n.name.starts_with("_xl") && !n.name.starts_with("_sc_")).take(300) {
                     let scope = n.scope.and_then(|x| b.wb().sheet(x)).map(|s| format!(" ({})", s.name)).unwrap_or_default();
+                    let k = key_of(format!("name {i}"));
+                    if writing == i.to_string() {
+                        had.push((k, or(k, n.name.clone())));
+                    }
                     lines.push(line(
-                        format!("{}{scope}", n.name),
+                        n.name.clone(),
                         vec![
                             Part::Said(format!("={}", n.formula.trim_start_matches('=')).into()),
                             Part::Button { act: key_of(format!("go {i}")), icon: "icons/arrow-right.svg", words: phrase("Go To"), live: true },
                             Part::Button { act: key_of(format!("edit {i}")), icon: "icons/pencil-simple.svg", words: phrase("Edit…"), live: true },
                             Part::Button { act: key_of(format!("out {i}")), icon: "icons/trash.svg", words: phrase("Delete"), live: true },
                         ],
-                    ));
+                    ).written(key_of(format!("write {i}")), k, scope));
                 }
-                Plan::new(phrase("Close"), vec![], lines).foot("new", "icons/plus.svg", phrase("New…")).wide(520., 150.)
+                Plan::new(phrase("Close"), had, lines).foot("new", "icons/plus.svg", phrase("New…")).wide(520., 150.)
             }
             "name" => {
                 let had = (!topic.words.is_empty()).then(|| b.wb().names.get(topic.at)).flatten();
@@ -827,11 +880,29 @@ impl SheetPane {
             }
             "names-from" => run(self, "formulas.createFromSelection", json!({"top": is(h, "top"), "left": is(h, "left"), "bottom": is(h, "bottom"), "right": is(h, "right")}), cx),
             "names" => {
-                let Some((what, i)) = act.split_once(' ').and_then(|(w, i)| Some((w, i.parse::<usize>().ok()?))) else {
+                let told = |me: &Self, i: usize| me.data.book().and_then(|b| b.wb().names.get(i).map(|n| (n.clone(), n.scope.and_then(|x| b.wb().sheet(x)).map_or("Workbook".to_string(), |s| s.name.clone()))));
+                // The one pressed on is known by its name, since another written over may put them in another order.
+                let mut on = act.split_once(' ').and_then(|(w, i)| Some((w, told(self, i.parse().ok()?)?)));
+                // A name being written is taken with whatever is pressed.
+                if let Some((i, to)) = written_in(h, "name") {
+                    if let Some((n, scope)) = told(self, i).filter(|(n, _)| !to.is_empty() && n.name != to) {
+                        let done = self.run("formulas.defineName", json!({"name": to, "oldName": n.name, "refersTo": format!("={}", n.formula.trim_start_matches('=')), "comment": n.comment, "scope": scope, "oldScope": scope}), cx).is_some();
+                        if let Some((_, (on, _))) = on.as_mut().filter(|(_, (on, _))| done && on.name == n.name && on.scope == n.scope) {
+                            on.name = to;
+                        }
+                    }
+                    if act == "done" {
+                        return Then::Again(unwritten(h));
+                    }
+                }
+                let h = &unwritten(h);
+                let Some((what, (n, scope))) = on else {
                     return if act == "new" { Then::On(Topic::of("name")) } else { Then::Close };
                 };
-                let Some((name, scope)) = self.data.book().and_then(|b| b.wb().names.get(i).map(|n| (n.name.clone(), n.scope.and_then(|x| b.wb().sheet(x)).map_or("Workbook".to_string(), |s| s.name.clone())))) else { return Then::Stay };
+                let Some(i) = self.data.book().and_then(|b| b.wb().names.iter().position(|x| x.name == n.name && x.scope == n.scope)) else { return Then::Stay };
+                let name = n.name;
                 match what {
+                    "write" => writes(h, i),
                     "edit" => Then::On(Topic { kind: "name", at: i, words: name }),
                     "go" => {
                         crate::ribbon::Ribbon::command(self, "edit.goTo", json!({ "reference": name }), cx);
@@ -870,6 +941,16 @@ impl SheetPane {
                 Then::On(Topic::of("edit-ranges"))
             }
             "views" => {
+                if let Some((i, to)) = written_in(h, "view") {
+                    let was = self.data.book().and_then(|b| gridcraft_xlsx::asides::views(b.wb()).get(i).cloned());
+                    if let Some(was) = was.filter(|was| !to.is_empty() && *was != to) {
+                        self.rename_view(&was, &to, cx);
+                    }
+                    if act == "done" {
+                        return Then::Again(unwritten(h));
+                    }
+                }
+                let h = &unwritten(h);
                 let Some((what, i)) = act.split_once(' ').and_then(|(w, i)| Some((w, i.parse::<usize>().ok()?))) else {
                     if !is(h, "name") {
                         return Then::Stay;
@@ -878,6 +959,9 @@ impl SheetPane {
                     return Then::On(Topic::of("views"));
                 };
                 let Some(name) = self.data.book().and_then(|b| gridcraft_xlsx::asides::views(b.wb()).get(i).cloned()) else { return Then::Stay };
+                if what == "write" {
+                    return writes(h, i);
+                }
                 if what == "out" {
                     self.run("view.dropView", json!({"name": name}), cx);
                     return Then::On(Topic::of("views"));
@@ -1025,7 +1109,9 @@ fn shown_formula(f: &str, kind: ValidationKind) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{thirds, whole};
+    use core::prelude::v1::test;
+
+    use super::*;
 
     #[test]
     fn the_ends_of_a_page_are_three_parts_and_one_again() {
@@ -1034,5 +1120,31 @@ mod tests {
             assert_eq!(whole([&p[0], &p[1], &p[2]]), all);
         }
         assert_eq!(thirds("Plain")[1], "Plain");
+    }
+
+    #[test]
+    fn a_view_of_another_name_is_the_same_view() {
+        let mut wb = gridcraft_model::Workbook::new();
+        Arc::make_mut(&mut wb.sheets[0]).show_gridlines = false;
+        gridcraft_xlsx::asides::save_view(&mut wb, "Wide & \"long\"", None);
+        gridcraft_xlsx::asides::save_view(&mut wb, "Other", None);
+        assert!(view_called(&mut wb, "Wide & \"long\"", "Mine <1>"));
+        assert_eq!(gridcraft_xlsx::asides::views(&wb).iter().filter(|v| *v == "Mine <1>").count(), 1);
+        assert!(!view_called(&mut wb, "Wide & \"long\"", "x"));
+        Arc::make_mut(&mut wb.sheets[0]).show_gridlines = true;
+        assert!(gridcraft_xlsx::asides::show_view(&mut wb, "Mine <1>") && !wb.sheets[0].show_gridlines);
+    }
+
+    /// A name written over is told by its place, and no other field of the card goes with it.
+    #[test]
+    fn one_name_of_a_list_is_written_at_a_time() {
+        let mut h = Held::from([("name", "New".to_string()), (WRITING, "3".into())]);
+        h.insert(key_of("view 3".into()), " Wide ".into());
+        assert_eq!(written_in(&h, "view"), Some((3, "Wide".into())));
+        assert_eq!(written_in(&h, "scene"), None);
+        let done = unwritten(&h);
+        assert_eq!((done.get("name").map(String::as_str), done.contains_key("view 3"), written_in(&done, "view")), (Some("New"), false, None));
+        let Then::Again(on) = writes(&h, 1) else { panic!() };
+        assert_eq!((said(&on, WRITING), on.contains_key("view 3")), ("1", false));
     }
 }

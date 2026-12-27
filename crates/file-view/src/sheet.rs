@@ -23,7 +23,7 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use cursors::Cursor;
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gridcraft_model::LineIndex;
@@ -423,7 +423,10 @@ pub struct SheetPane {
     /// A picture whose edges are being cut.
     cutting: Option<objects::Object>,
     /// A shape being written in.
-    inside: Option<(objects::Object, Entity<TextareaState>, Subscription)>,
+    inside: Option<crate::naming::Written<objects::Object>>,
+    /// A title of a chart being written over where it is drawn, and the one a press may begin to be: let go where it was, the second press on a title is for its words.
+    titled: Option<crate::naming::Written<(objects::Object, crate::naming::chart::Title)>>,
+    title_down: Option<(objects::Object, crate::naming::chart::Title, Point<Pixels>)>,
     /// The cell whose note is out, or was last.
     noted: Cell<Option<(u32, u32)>>,
     pages: crate::ribbon::Kept<tools::Tab>,
@@ -454,6 +457,8 @@ pub struct SheetPane {
     /// Where the marks are drawn, for the pointer: the cell, the letters' room and their bytes.
     under: RefCell<Vec<((u32, u32), Bounds<Pixels>, std::ops::Range<usize>)>>,
     naming: bool,
+    /// Whether what is written goes on in a new line at its side.
+    wraps: bool,
     side: side::Side,
     find: find::FindBar,
     figures: RefCell<Option<(Sel, (u64, u64, usize), Option<strip::Sums>)>>,
@@ -470,6 +475,10 @@ pub struct SheetPane {
     anchors: Anchors,
     /// Where the sheets at the foot are scrolled to.
     tabs_at: ScrollHandle,
+    /// The one whose name is written on its tab.
+    tab_named: Option<crate::naming::Naming<usize>>,
+    /// And a table's, in its tool.
+    table_named: Option<crate::naming::Naming<&'static str>>,
     /// The sheet they were last brought to, and in how much room.
     tabs_for: Cell<(usize, f32)>,
     /// The strip's groups that went to its More menu, short of room.
@@ -595,7 +604,8 @@ impl SheetPane {
             }),
             // Heard for every window: another's keys are its own.
             cx.intercept_keystrokes(move |e, window, cx| {
-                if window.window_handle() == here && me.update(cx, |s, cx| s.key(&e.keystroke, window, cx)).unwrap_or(false) {
+                let ours = me.upgrade().is_some_and(|s| s.read(cx).here == window.window_handle());
+                if ours && me.update(cx, |s, cx| s.key(&e.keystroke, window, cx)).unwrap_or(false) {
                     cx.stop_propagation();
                 }
             }),
@@ -657,6 +667,8 @@ impl SheetPane {
             cutting: None,
             carried: None,
             inside: None,
+            titled: None,
+            title_down: None,
             noted: Default::default(),
             pages: crate::ribbon::Kept::new(first),
             was_here: None,
@@ -670,6 +682,7 @@ impl SheetPane {
             proofed: Default::default(),
             under: Default::default(),
             naming: false,
+            wraps: false,
             side,
             find,
             figures: Default::default(),
@@ -681,6 +694,8 @@ impl SheetPane {
             bringing: None,
             anchors: Default::default(),
             tabs_at: Default::default(),
+            tab_named: None,
+            table_named: None,
             tabs_for: Cell::new((usize::MAX, 0.)),
             motion: Motion::default(),
             form: None,
@@ -722,6 +737,17 @@ impl SheetPane {
         } else if let Some(d) = self.data.text() {
             self.sel = Sel::at(d.head.min(d.rows().saturating_sub(1)), 0);
         }
+    }
+
+    /// The table goes to another window (`Pane::move_to`): a cell being
+    /// written is written, as at a press outside it, and the keys are heard
+    /// there.
+    pub(crate) fn move_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            self.commit(None, window, cx);
+        }
+        self.here = window.window_handle();
+        cx.notify();
     }
 
     /// The file as the disk now has it, in place of what is here. The place
@@ -830,7 +856,7 @@ impl SheetPane {
     /// Whether anything is not in its file: a change, or words still being
     /// written in a cell or a shape.
     pub fn dirty(&self, cx: &App) -> bool {
-        self.data.dirty() || self.typed(cx).is_some() || self.inside.as_ref().is_some_and(|(o, field, _)| self.shape_of(*o).is_some_and(|s| s.text != field.read(cx).value().as_ref()))
+        self.data.dirty() || self.typed(cx).is_some() || self.title_new(cx) || self.inside.as_ref().is_some_and(|w| self.shape_of(w.of).is_some_and(|s| s.text != w.typed(cx)))
     }
 
     /// The words of the open cell where they are not what it holds.
@@ -844,6 +870,7 @@ impl SheetPane {
     /// False where the workbook refuses it: it stays open, and why is said.
     pub fn finish(&mut self, cx: &mut Context<Self>) -> bool {
         self.keep_words(cx);
+        self.keep_title(cx);
         let open = self.edit.is_some();
         if !self.enter(cx) {
             return false;
@@ -1692,6 +1719,11 @@ impl SheetPane {
             Hit::Edge(r, c) if e.modifiers.shift || add || e.click_count >= 2 => Hit::Cell(r, c),
             hit => hit,
         };
+        // Merged cells are the first of them: the others hold nothing.
+        let hit = match hit {
+            Hit::Cell(r, c) => self.data.book().and_then(|b| b.sheet().merge_at(gridcraft_core::CellRef::new(r, c))).map_or(hit, |m| Hit::Cell(m.start.row, m.start.col)),
+            hit => hit,
+        };
         if self.edit.is_some() {
             // Any part of a cell names it, and a column's or a row's name all of it. With ⇧ the block goes on from where it began.
             let to = match hit {
@@ -1732,6 +1764,8 @@ impl SheetPane {
                     return self.choose_beside(it, cx);
                 }
             }
+            // On a title of a chart that is chosen it is the title's, and two are at once.
+            let title = self.title_at(it, e.position, window, cx).filter(|_| hand.is_none() && (self.object == Some(it) || e.click_count >= 2));
             if !self.chosen_objects().contains(&it) {
                 self.choose_object(Some(it), cx);
             } else if self.object != Some(it) {
@@ -1750,10 +1784,14 @@ impl SheetPane {
             if hand.is_none() && self.thing_pressed(it, e.position, e.click_count, window, cx) {
                 return;
             }
+            if let Some(title) = title.filter(|_| e.click_count >= 2) {
+                return self.write_title(it, title, window, cx);
+            }
             if e.click_count >= 2 && hand.is_none() {
                 let part = self.part_at(it, e.position).unwrap_or(it);
                 return self.write_in(part, window, cx);
             }
+            self.title_down = title.map(|title| (it, title, e.position));
             if let Some(was) = self.place_of(&self.geo(), it) {
                 self.grab = Some(Grab::Object { it, from: (e.position.x.into(), e.position.y.into()), was, hand });
             }
@@ -2076,7 +2114,13 @@ impl SheetPane {
                     self.extend(by.0, by.1, cx);
                 }
             }
-            Grab::Object { .. } => self.put_down(cx),
+            Grab::Object { .. } => {
+                self.put_down(cx);
+                let at = window.mouse_position();
+                if let Some((o, title, _)) = self.title_down.take().filter(|(_, _, from)| crate::links::stayed(*from, at)) {
+                    self.write_title(o, title, window, cx);
+                }
+            }
             Grab::Span { .. } => self.span_done(cx),
             Grab::Knob { .. } => self.control_done(),
             Grab::Draw { .. } => self.draw_done(window, cx),
@@ -2354,9 +2398,10 @@ impl Render for SheetPane {
             .children(self.refer_edge(&geo, &theme))
             .children(self.link_label())
             .children(field)
-            .children(self.render_inside(&geo, &theme))
+            .children(self.render_inside(&geo, cx))
+            .children(self.render_title(&geo, window, cx))
             .children(self.render_note(&geo, &theme))
-            .children(self.render_end(&geo, &theme))
+            .children(self.render_end(&geo, cx))
             .children(bars)
             .children(looked)
             .children(self.render_find(&theme, cx));
@@ -2379,43 +2424,58 @@ impl Render for SheetPane {
 const EDGE: Pixels = px(2.);
 
 impl SheetPane {
+    /// What is written goes on in a new line at its side where the cell's words do, and in the bar while it is tall.
+    pub(super) fn field_wraps(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.wraps, on) != on {
+            self.field.update(cx, |s, cx| s.set_soft_wrap(on, window, cx));
+        }
+    }
+
     /// The field, over the cell it writes in: unseen while nothing is being
     /// written, so an input method's window opens by the cell. In the bar
     /// it stands there (`render_bar`).
-    fn render_field(&self, geo: &Geo, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.edit.as_ref().is_some_and(|e| e.place == Place::Bar) || geo.n.0 == 0 {
+    fn render_field(&mut self, geo: &Geo, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.edit.as_ref().is_some_and(|e| e.place == Place::Bar) {
+            self.field_wraps(self.bar_tall, window, cx);
+            return None;
+        }
+        if geo.n.0 == 0 {
             return None;
         }
         let (r, c) = self.edit.as_ref().map_or(self.sel.active, |e| e.at);
         let b = self.cell_box(geo, r, c);
         let open = self.edit.is_some();
         // Its words stand where the cell's do, in the cell's own face, and it
-        // is as wide as they are, up to the edge of the view.
+        // is as wide as they are, up to the edge of the view: at the side they
+        // are at, or both where they are in the middle.
         let hand = self.hand(r, c, geo, theme, window);
         let words = self.written_seen(cx);
+        let stand = hand.stand(&words, b.size, geo.k as f32, window);
+        self.field_wraps(open && stand.wraps, window, cx);
+        let after = crate::naming::AFTER + hand.words;
+        let from = (stand.left - hand.left).min(px(0.)).max((px(geo.num_w) - b.left()).min(px(0.)));
         let most = (self.frame.get().right() - self.frame.get().left() - b.left()).max(b.size.width);
-        let wide = (hand.width(&words, window) + hand.left * 2. + hand.words).max(b.size.width).min(most);
-        let top = hand.top(b.size.height, words.split('\n').count());
-        let from = (self.span(geo, true).0 as f32, self.span(geo, false).0 as f32);
-        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + from.0) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + from.1);
+        let end = if stand.wraps { b.size.width } else { (stand.left + stand.wide + hand.left + hand.words).max(b.size.width).min(most) };
+        let room = if stand.wraps { stand.wide + crate::naming::AFTER } else { (stand.wide + after).min(most - stand.left.max(from) + crate::naming::AFTER) };
+        let (left, wide) = (b.left() + from, end - from);
+        let gone = (self.span(geo, true).0 as f32, self.span(geo, false).0 as f32);
+        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + gone.0) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + gone.1);
         Some(
             div()
                 .id("sheet-field")
                 .absolute()
-                .left(b.left() - if open { EDGE } else { px(0.) })
+                .left(left - if open { EDGE } else { px(0.) })
                 .top(b.top() - if open { EDGE } else { px(0.) })
                 .when(!open, |d| d.w(b.size.width).h(b.size.height).overflow_hidden().opacity(0.))
                 .when(open, |d| {
                     d.w(wide + EDGE * 2. - px(1.)).min_h(b.size.height + EDGE * 2. - px(1.)).occlude().bg(hand.ground).border(EDGE).border_color(theme.primary).rounded(px(3.)).shadow(crate::widgets::float_shadow(theme))
                 })
                 .when(hidden && open, |d| d.opacity(0.))
-                .text_color(hand.ink)
                 .font(hand.font)
                 // A right click in the words being written is the field's,
                 // and leaves the cell being written in.
                 .when(open, |d| d.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()))
-                // The input's own room (8 and 2) is within the cell's.
-                .child(div().ml(hand.left - px(8.)).mt(top - px(2.)).child(Textarea::new(&self.field).with_size(gpui_component::Size::Size(hand.words / 0.875)).appearance(false).bordered(false).line_height(hand.tall).on_secondary_click(self.field_ask(cx))))
+                .child(div().ml(stand.left.max(from) - from).mt(stand.top).w(room).child(crate::naming::lines(&self.field, hand.words, stand.line, hand.ink).on_secondary_click(self.field_ask(cx))))
                 .into_any_element(),
         )
     }

@@ -369,7 +369,7 @@ impl WordPane {
                 show.tools.extend([
                     call("word-mail-first", "icons/rewind.svg", phrase("First Record"), |this: &mut Self, _, cx| this.go_record(0, cx)).live(some),
                     call("word-mail-back", "icons/arrow-left.svg", phrase("Previous Record"), |this: &mut Self, _, cx| this.go_record(this.session.merge.record.saturating_sub(1), cx)).live(some && at > 1),
-                    call("word-mail-at", "icons/hash.svg", phrase("Find Recipient"), |this: &mut Self, w, cx| this.ask(ask::Asked::Recipient, Some("word-mail-at"), w, cx)).face(Face::Words(if some { format!("{at} / {all}") } else { "–".into() }, 76.)).live(some),
+                    call("word-mail-at", "icons/hash.svg", phrase("Find Recipient"), Self::seek_recipient).face(Face::Words(if some { format!("{at} / {all}") } else { "–".into() }, 76.)).live(some),
                     call("word-mail-on", "icons/arrow-right.svg", phrase("Next Record"), |this: &mut Self, _, cx| this.go_record(this.session.merge.record + 1, cx)).live(some && at < all),
                     call("word-mail-last", "icons/player-skip-forward.svg", phrase("Last Record"), |this: &mut Self, _, cx| this.go_record(usize::MAX, cx)).live(some),
                 ]);
@@ -709,6 +709,33 @@ impl WordPane {
     }
 
     /// The next of them, after the one shown, with these words, or the one of this number.
+    /// Which recipient shows, written over where it is said: a number, or some words of the one to find.
+    fn seek_recipient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::office_ui::says("word-mail-at") {
+            return self.ask(ask::Asked::Recipient, Some("word-mail-at"), window, cx);
+        }
+        let now = format!("{} / {}", self.session.merge.record + 1, self.session.merge.rows.len());
+        self.mail_at = Some(crate::naming::Naming::begin("word-mail-at", &now, Self::mail_sought, window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn mail_sought(&mut self, over: crate::naming::Over, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.mail_at.take() else { return };
+        if over != crate::naming::Over::Left {
+            window.focus(&self.focus, cx);
+        }
+        let typed = naming.typed(cx);
+        // As it is said, with how many there are after it.
+        let words = match typed.split_once('/') {
+            Some((n, all)) if [n, all].iter().all(|w| w.trim().parse::<usize>().is_ok()) => n.trim(),
+            _ => typed.trim(),
+        };
+        if over != crate::naming::Over::Undone && !words.is_empty() && words.parse::<usize>().ok() != Some(self.session.merge.record + 1) {
+            self.find_recipient(words, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn find_recipient(&mut self, words: &str, cx: &mut Context<Self>) {
         let (all, at) = (self.session.merge.rows.len(), self.session.merge.record);
         if let Some(n) = words.parse::<usize>().ok().filter(|n| (1..=all).contains(n)) {

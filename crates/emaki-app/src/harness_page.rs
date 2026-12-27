@@ -442,7 +442,9 @@ impl Workbench {
                         // Drawn here and not as the field's own, which is
                         // set once: it follows the command.
                         .when(empty && !hint.is_empty(), |d| d.child(div().absolute().left(px(10.)).right(px(10.)).truncate().text_color(theme.muted_foreground.opacity(0.7)).child(hint)))
-                        .child(Input::new(input).appearance(false).bordered(false).px(px(0.)).on_secondary_click(self.input_menu(input, false, cx))),
+                        // At the hint's size: the field's own is a point
+                        // more, and the words grew with the first letter.
+                        .child(Input::new(input).appearance(false).bordered(false).px(px(0.)).text_size(px(if mono { 12.5 } else { 13. })).on_secondary_click(self.input_menu(input, false, cx))),
                 )
         };
         let ring = if dark { theme.sidebar } else { theme.popover };

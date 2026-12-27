@@ -8063,6 +8063,15 @@
   "de": "CSS und SCSS",
   "es": "CSS y SCSS"
  },
+ "English (AU)": {
+  "zh-Hans": "英语（澳大利亚）",
+  "zh-Hant": "英文（澳洲）",
+  "ja": "英語（豪州）",
+  "ko": "영어(호주)",
+  "fr": "Anglais (Australie)",
+  "de": "Englisch (AU)",
+  "es": "Inglés (Australia)"
+ },
  "English (UK)": {
   "zh-Hans": "英语（英国）",
   "zh-Hant": "英文（英國）",
@@ -9872,14 +9881,14 @@
   "de": "Oben ausrichten",
   "es": "Alinear arriba"
  },
- "Axis Titles…": {
-  "zh-Hans": "坐标轴标题…",
-  "zh-Hant": "座標軸標題…",
-  "ja": "軸ラベル…",
-  "ko": "축 제목…",
-  "fr": "Titres des axes…",
-  "de": "Achsentitel…",
-  "es": "Títulos de los ejes…"
+ "Axis Titles": {
+  "zh-Hans": "坐标轴标题",
+  "zh-Hant": "座標軸標題",
+  "ja": "軸ラベル",
+  "ko": "축 제목",
+  "fr": "Titres des axes",
+  "de": "Achsentitel",
+  "es": "Títulos de los ejes"
  },
  "Between": {
   "zh-Hans": "介于",
@@ -9934,15 +9943,6 @@
   "fr": "Champ calculé…",
   "de": "Berechnetes Feld…",
   "es": "Campo calculado…"
- },
- "Chart Title…": {
-  "zh-Hans": "图表标题…",
-  "zh-Hant": "圖表標題…",
-  "ja": "グラフ タイトル…",
-  "ko": "차트 제목…",
-  "fr": "Titre du graphique…",
-  "de": "Diagrammtitel…",
-  "es": "Título del gráfico…"
  },
  "Color Scales…": {
   "zh-Hans": "色阶…",
@@ -11249,23 +11249,23 @@
   "de": "Einfarbig",
   "es": "Monocromático"
  },
- "Horizontal Axis": {
-  "zh-Hans": "横坐标轴",
-  "zh-Hant": "水平座標軸",
-  "ja": "横軸",
-  "ko": "가로 축",
-  "fr": "Axe horizontal",
-  "de": "Horizontale Achse",
-  "es": "Eje horizontal"
+ "Horizontal Axis Title": {
+  "zh-Hans": "横坐标轴标题",
+  "zh-Hant": "水平座標軸標題",
+  "ja": "横軸ラベル",
+  "ko": "가로 축 제목",
+  "fr": "Titre de l'axe horizontal",
+  "de": "Titel der horizontalen Achse",
+  "es": "Título del eje horizontal"
  },
- "Vertical Axis": {
-  "zh-Hans": "纵坐标轴",
-  "zh-Hant": "垂直座標軸",
-  "ja": "縦軸",
-  "ko": "세로 축",
-  "fr": "Axe vertical",
-  "de": "Vertikale Achse",
-  "es": "Eje vertical"
+ "Vertical Axis Title": {
+  "zh-Hans": "纵坐标轴标题",
+  "zh-Hant": "垂直座標軸標題",
+  "ja": "縦軸ラベル",
+  "ko": "세로 축 제목",
+  "fr": "Titre de l'axe vertical",
+  "de": "Titel der vertikalen Achse",
+  "es": "Título del eje vertical"
  },
  "Line|shape": {
   "zh-Hans": "直线",
@@ -14011,15 +14011,6 @@
   "fr": "Fusionner les colonnes…",
   "de": "Spalten zusammenführen…",
   "es": "Combinar columnas…"
- },
- "Header & Footer…": {
-  "zh-Hans": "页眉和页脚…",
-  "zh-Hant": "頁首及頁尾…",
-  "ja": "ヘッダーとフッター…",
-  "ko": "머리글 및 바닥글…",
-  "fr": "En-tête et pied de page…",
-  "de": "Kopf- und Fußzeile…",
-  "es": "Encabezado y pie de página…"
  },
  "Align Left|objects": {
   "zh-Hans": "左对齐",
@@ -20158,15 +20149,6 @@
   "fr": "Nom de la disposition",
   "de": "Layoutname",
   "es": "Nombre de diseño"
- },
- "Section Name": {
-  "zh-Hans": "节名称",
-  "zh-Hant": "章節名稱",
-  "ja": "セクション名",
-  "ko": "구역 이름",
-  "fr": "Nom de section ",
-  "de": "Abschnittname",
-  "es": "Nombre de sección"
  },
  "Start Time": {
   "zh-Hans": "开始时间",

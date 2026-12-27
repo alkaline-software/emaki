@@ -278,9 +278,9 @@ A row under the pointer takes `row_hover`, in both panels: the theme's muted gra
 
 A right click is the window's own menu (`MenuDo::File`, `file_do`). Add to message puts the path as "@path" at the end of the composer. New file and New folder are on a folder or the panel's empty room, and the empty room's menu has Collapse All Folders.
 
-A name is typed in the tree, in the row it is for (`file_prompt`, `tree_input`, `commit_file_prompt`), as VS Code's explorer has it. Tried and dropped: the sheet a session is renamed in, far from the row.
+A name is typed in the tree, in the row it is for (`file_prompt`, `tree_input`, `commit_file_prompt`), as VS Code's explorer has it. Tried and dropped: a sheet, far from the row.
 
-- A rename's field stands where the name did, with the name selected up to its extension. A new folder's row is the first in its folder and a new file's the first after the folders there, where the sorted list will have them (`Row::Edit`); the folder is opened for it.
+- A rename's field stands where the name did (`docs/window.md`, Menus and rename), with the name selected up to its extension and all else of the row as it was: its light, the name's ink, git's letter. A new folder's row is the first in its folder and a new file's the first after the folders there, where the sorted list will have them (`Row::Edit`); the folder is opened for it.
 - The row's icon is the one the name typed so far would get, at every letter.
 - ↩ makes it and Escape leaves it. Leaving the field for somewhere else keeps a name typed, and the keyboard stays where it went (`file_prompt_blur`); an empty field makes nothing.
 - One name for a rename, a path under the folder for something new, never "..". A name already taken is refused with the field left up after ↩, and dropped with the reason said when the field was left.
@@ -336,6 +336,6 @@ While it runs the mark stays on the entry chosen (`outline_gliding`). A move tha
 - `EMAKI_GO=treecopy:<path>` copies that file or folder, `treepaste` or `treepaste:<path>` pastes into the folder or at that row; `discard:<path>` opens the comparison on a file with the question up, and `discard:yes` answers it. `treefocus` puts the keyboard in the files panel, and `EMAKI_FOCUS_DEBUG=1` prints where it is at every draw.
 - `EMAKI_GO` step `fileoffset` prints where the file's pane is scrolled to and how far it goes, and `fileaged` makes every folder's file away longer than `FILE_KEEP`, so the next return draws it again.
 - `EMAKI_GO=treenew:file:<folder>:<words>` opens the field for a new file in that folder ("." is the session's) with those words typed; `treenew:folder:…` and `treenew:rename:<path>` are the other two, and `treecollapse` closes every folder. Nothing is made: the copy quits with the field up. Use a scratch project all the same.
-- `EMAKI_GO=renaming:side` and `renaming:tab` show the field a session's name is written in, in its row or on its tab, with nothing in it; `EMAKI_KEYS=rename:side` and `rename:tab` are the menu's Rename there, with the name and the keyboard in the field.
+- `EMAKI_GO=renaming:side` and `renaming:tab` show the field a session's name is written in, in its row or on its tab, with nothing in it; `EMAKI_KEYS=rename:side`, `rename:tab` and `rename:page` are the menu's Rename there, with the name and the keyboard in the field.
 - `EMAKI_GO=cell:<row>,<col>` chooses a cell of the table showing (from 0), `cell:to:<row>,<col>` takes the choice to another, `cell:type:<words>` writes in it and goes down a row, `cell:open` opens its field and leaves it up, `cell:undo` is ⌘Z.
 - Code on the file sheet came out in one color, unhighlighted, in a probe; not looked into.

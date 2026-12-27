@@ -6,8 +6,8 @@ use gridcraft_model::{CfRule, CfValueKind, Color, CondFormat, FilterCriterion, S
 use serde_json::json;
 
 use super::data::a1;
-use super::dialogs::{done, figure, is, op_key, parts, said, Then, Topic, OPS, RULE, SUMS};
-use super::form::{field, flag, key_of, line, pick, switch, Dot, Held, Line, Part, Plan};
+use super::dialogs::{done, figure, is, op_key, parts, said, unwritten, writes, written_in, Then, Topic, OPS, RULE, SUMS};
+use super::form::{field, flag, key_of, line, pick, switch, Dot, Held, Line, Part, Plan, WRITING};
 use super::*;
 use crate::i18n::phrase;
 
@@ -162,7 +162,13 @@ impl SheetPane {
         Some(match topic.kind {
             "scenarios" => {
                 let mut lines: Vec<Line> = vec![];
+                let writing = or(WRITING, String::new());
+                let mut had = vec![(WRITING, writing.clone())];
                 for (i, x) in s.scenarios.iter().enumerate() {
+                    let k = key_of(format!("scene {i}"));
+                    if writing == i.to_string() {
+                        had.push((k, or(k, x.name.clone())));
+                    }
                     lines.push(line(
                         x.name.clone(),
                         vec![
@@ -171,9 +177,9 @@ impl SheetPane {
                             Part::Button { act: key_of(format!("edit {i}")), icon: "icons/pencil-simple.svg", words: phrase("Edit…"), live: true },
                             Part::Button { act: key_of(format!("out {i}")), icon: "icons/trash.svg", words: phrase("Delete"), live: true },
                         ],
-                    ));
+                    ).written(key_of(format!("write {i}")), k, ""));
                 }
-                let mut plan = Plan::new(phrase("Close"), vec![], lines).wide(460., 130.);
+                let mut plan = Plan::new(phrase("Close"), had, lines).wide(460., 130.);
                 if !s.scenarios.is_empty() {
                     plan = plan.foot("sum", "icons/insert-table.svg", phrase("Summary…"));
                 }
@@ -617,25 +623,54 @@ impl SheetPane {
         })
     }
 
+    /// A scenario is called something else, where no other is called that.
+    fn rename_scenario(&mut self, i: usize, to: String, cx: &mut Context<Self>) {
+        let Some(all) = self.data.book().map(|b| b.sheet().scenarios.iter().map(|s| s.name.clone()).collect::<Vec<_>>()) else { return };
+        if to.is_empty() || all.get(i).is_none_or(|was| *was == to) {
+            return;
+        }
+        if all.iter().enumerate().any(|(n, name)| n != i && name.eq_ignore_ascii_case(&to)) {
+            return self.say(t("This could not be done."), cx);
+        }
+        self.mind();
+        let Some(b) = self.data.book_mut() else { return };
+        if b.sheet().is_protected() {
+            return self.say(t("This sheet is protected."), cx);
+        }
+        let ix = b.ix();
+        b.change("Rename", |wb| wb.sheets.get_mut(ix).map(Arc::make_mut).and_then(|s| s.scenarios.get_mut(i)).map(|s| s.name = to).is_some());
+        self.after(cx);
+    }
+
     pub(super) fn answer_more(&mut self, topic: &Topic, act: &'static str, h: &Held, _: &mut Window, cx: &mut Context<Self>) -> Option<Then> {
         let nth = act.split_once(' ').and_then(|(w, i)| Some((w, i.parse::<usize>().ok()?)));
         Some(match topic.kind {
-            "scenarios" => match (act, nth) {
-                ("new", _) => Then::On(Topic::of("scenario")),
-                ("sum", _) => Then::On(Topic::of("scenario-sum")),
-                (_, Some((what, i))) => {
-                    let name = self.data.book()?.sheet().scenarios.get(i)?.name.clone();
-                    match what {
-                        "edit" => Then::On(Topic { kind: "scenario", at: i, words: name }),
-                        "show" => done(self.run("data.scenarioShow", json!({ "name": name }), cx).is_some()),
-                        _ => {
-                            self.run("data.scenarioDelete", json!({ "name": name }), cx);
-                            Then::Again(h.clone())
-                        }
+            "scenarios" => {
+                if let Some((i, to)) = written_in(h, "scene") {
+                    self.rename_scenario(i, to, cx);
+                    if act == "done" {
+                        return Some(Then::Again(unwritten(h)));
                     }
                 }
-                _ => Then::Close,
-            },
+                let h = &unwritten(h);
+                match (act, nth) {
+                    ("new", _) => Then::On(Topic::of("scenario")),
+                    ("sum", _) => Then::On(Topic::of("scenario-sum")),
+                    (_, Some((what, i))) => {
+                        let name = self.data.book()?.sheet().scenarios.get(i)?.name.clone();
+                        match what {
+                            "write" => writes(h, i),
+                            "edit" => Then::On(Topic { kind: "scenario", at: i, words: name }),
+                            "show" => done(self.run("data.scenarioShow", json!({ "name": name }), cx).is_some()),
+                            _ => {
+                                self.run("data.scenarioDelete", json!({ "name": name }), cx);
+                                Then::Again(h.clone())
+                            }
+                        }
+                    }
+                    _ => Then::Close,
+                }
+            }
             "scenario" => {
                 if act == "cells" {
                     return Some(Then::Again(h.clone()));

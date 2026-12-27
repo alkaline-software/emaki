@@ -66,6 +66,28 @@ impl Pane {
         self.view.as_ref().is_some_and(|v| v.source.is_some() && matches!(v.body, FileBody::Markdown(_) | FileBody::Code(..))) && crate::spelling::is_checked(&self.path)
     }
 
+    /// Whether it is a page of words that is read as it looks: a web page or a
+    /// notebook.
+    pub(crate) fn reads_words(&self) -> bool {
+        !self.raw && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Html(_) | FileBody::Notebook(_)))
+    }
+
+    /// Its words as they are counted, made where they are counted: a web page's
+    /// without its tags, a notebook's without its code.
+    pub(crate) fn to_count(&self, cx: &App) -> Option<Box<dyn FnOnce() -> String + Send>> {
+        match self.view.as_ref().map(|v| &v.body) {
+            Some(FileBody::Html(page)) if !self.raw => {
+                let page = page.clone();
+                Some(Box::new(move || untagged(&page)))
+            }
+            Some(FileBody::Notebook(cells)) if !self.raw => {
+                let cells = cells.clone();
+                Some(Box::new(move || uncoded(&cells)))
+            }
+            _ => self.text(cx).map(|text| Box::new(move || text) as Box<dyn FnOnce() -> String + Send>),
+        }
+    }
+
     /// Goes up with what is typed, and with each reading of the file.
     pub(crate) fn typed(&self) -> u64 {
         self.typed + ((self.serial as u64) << 32)
@@ -76,5 +98,67 @@ impl Pane {
         let state = self.editor.as_ref().filter(|_| self.writes_here())?.state.read(cx);
         let at = state.cursor_position();
         Some((at.line as usize + 1, at.character as usize + 1))
+    }
+}
+
+/// The words of a web page: what is between its tags, less what a browser does
+/// not show.
+fn untagged(page: &str) -> String {
+    let mut out = String::with_capacity(page.len() / 2);
+    let mut rest = page;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(note) = rest.strip_prefix("<!--") {
+            rest = note.find("-->").map_or("", |end| &note[end + 3..]);
+            continue;
+        }
+        let name: String = rest[1..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        let Some(end) = rest.find('>') else { return out };
+        rest = &rest[end + 1..];
+        if matches!(name.as_str(), "script" | "style" | "head" | "template" | "noscript" | "svg") {
+            let close = format!("</{name}");
+            // ASCII letters alone are made small, so the places stay.
+            rest = rest.to_ascii_lowercase().find(&close).map_or("", |at| &rest[at..]);
+        }
+        // Within a word a tag parts nothing: <b>w</b>ord.
+        if !matches!(name.as_str(), "" | "a" | "b" | "i" | "em" | "strong" | "span" | "sub" | "sup" | "u" | "code" | "small" | "mark") {
+            out.push(' ');
+        }
+    }
+    out.push_str(rest);
+    out.replace("&nbsp;", " ")
+}
+
+/// The words of a notebook's cells: its code and what that gave stand in fences.
+fn uncoded(cells: &str) -> String {
+    let mut out = String::new();
+    let mut fence: Option<&str> = None;
+    for line in cells.lines() {
+        let mark = line.trim_start();
+        let ticks = &mark[..mark.len() - mark.trim_start_matches('`').len()];
+        match fence {
+            Some(open) if ticks.len() >= open.len() && mark == ticks => fence = None,
+            Some(_) => {}
+            None if ticks.len() >= 3 => fence = Some(ticks),
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{uncoded, untagged};
+
+    #[test]
+    fn only_what_is_read_is_counted() {
+        let n = |s: String| wordcraft_doc::count_words(&s);
+        assert_eq!(n(untagged("<html><head><title>No</title></head><body><!-- not this --><h1>Two words</h1><p>and <b>t</b>hree more</p><script>let a = '<b>';</script></body></html>")), 5);
+        assert_eq!(n(untagged("a < b")), 1);
+        assert_eq!(n(uncoded("Two words\n\n```python\nprint(1)\n```\n\nand three more\n````\n```\nx y\n````\nend")), 6);
     }
 }

@@ -291,7 +291,8 @@ pub struct RenderSettings {
 }
 
 /// (Studio addition.) The paper of a page drawn with [`RenderSettings::night`].
-pub const NIGHT_PAPER: [u8; 4] = [0x24, 0x29, 0x2E, 255];
+/// A gray of no hue: it lies in windows of every color. (Darkline's own was blue.)
+pub const NIGHT_PAPER: [u8; 4] = [0x28, 0x28, 0x28, 255];
 
 /// Settings for the output pixmap.
 #[derive(Clone, Copy)]

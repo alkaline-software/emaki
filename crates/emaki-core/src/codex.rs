@@ -779,6 +779,7 @@ impl CodexDriver {
         let mut child = cmd.spawn().map_err(|e| DriverError(format!("could not start codex: {e}")))?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut socket = None;
         #[cfg(unix)]
         let mut reader = None;

@@ -70,7 +70,7 @@ A picture, a file or a card alone on its line is one thing (`figure.rs`, `pane/t
 | `data-card`, a file or a page of the web | a card of its size (`figure/card.rs`), a page read once over the network and kept (`file_core::link_card`) |
 
 - A press selects it, ringed; ⌫ and ⌦ take it out, ⌘C copies its line and a picture's pixels, ↩ opens a line under it, and **what is typed goes on a line under it**, since one letter would take the picture out. ↑ ↓ ← → stop at it (`live/editor/whole.rs`). One at the top of a file just opened is not ringed until the person goes to it (`Editor::fresh`).
-- Its bar comes over its top with the pointer: the name (and a new one where `Notes::renames`), a file's pages, left, center and right, its width against its own, View, and a menu. What has no room is left out from the left. Its edge takes a drag, and the line is written once, as it is let go.
+- Its bar comes over its top with the pointer: the name (and where `Notes::renames` a new one, written over it on the same pixels, the file staying of its kind), a file's pages, left, center and right, its width against its own, View, and a menu. What has no room is left out from the left. Its edge takes a drag, and the line is written once, as it is let go.
 - A line is written back as it was: markdown or the brackets while it is at the left and its own size, else HTML, with the file's place in it.
 - **Its height goes by its line, its file's own measure and the room** (`Facts::tall`), known before it is drawn, so nothing moves as it comes in and one out of sight is not made.
 - A double press, or a press as the text reads, opens a picture over the window (`lightbox.rs`), ← and → going to the text's others; a card opens what it leads to.

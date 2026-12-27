@@ -235,7 +235,7 @@ impl Pane {
     }
 
     /// The figures there are, by their lines.
-    fn figures(&self) -> Vec<(usize, Entity<Figure>)> {
+    pub(super) fn figures(&self) -> Vec<(usize, Entity<Figure>)> {
         let mut all: Vec<_> = self.doc_canvas.iter().flat_map(|c| c.names.figures.values()).map(|k| (k.line, k.figure.clone())).collect();
         all.sort_by_key(|(line, _)| *line);
         all

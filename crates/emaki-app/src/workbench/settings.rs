@@ -763,9 +763,8 @@ impl Workbench {
 
     /// A field words are typed in, the controls' width: on the page's own
     /// ground with an edge, so it reads as a place to type and not as a
-    /// bar; the edge darker under the pointer, and the accent's with a soft
-    /// ring of it while the field has the keyboard. In the focus wrapper
-    /// every own input has.
+    /// bar; the edge darker under the pointer, and the accent's while the
+    /// field has the keyboard. In the focus wrapper every own input has.
     fn text_field(&self, id: &'static str, input: &Entity<InputState>, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         typed_look(id, div().track_focus(&input.read(cx).focus_handle(cx)), &theme)
@@ -1747,13 +1746,12 @@ impl Workbench {
                 .rounded(px(5.))
                 .bg(plate)
                 .cursor_text()
-                .font_family(face.clone())
+                .font_family(face)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(13.))
                 .text_color(theme.foreground)
-                // The field's own room at its sides is none here: in this
-                // width it cut the number.
-                .child(Input::new(input).appearance(false).bordered(false).px_0().font_family(face).text_center())
+                // The number stands where a preset's does, at its size.
+                .child(Input::new(input).in_place().text_center())
                 .into_any_element(),
             None => div().w(px(42.)).text_center().font_family(face).font_weight(FontWeight::MEDIUM).text_size(px(13.)).text_color(theme.foreground).child(size_words(value)).into_any_element(),
         };
@@ -2529,7 +2527,7 @@ impl Workbench {
         };
         // Its name, written in place on a double click (`remote_rename`).
         let name = match self.remote_name.as_ref().filter(|_| self.remote_naming.as_deref() == Some(d.id.as_str())) {
-            Some(input) => self.name_field("remote-name", input, 13., t("Computer name"), Self::remote_rename_cancel, cx).on_click(|_, window, cx| swallow_click(window, cx)).flex_none().w(px(240.)).h(px(24.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).into_any_element(),
+            Some(input) => self.name_field("remote-name", input, t("Computer name"), Self::remote_rename_cancel, cx).on_click(|_, window, cx| swallow_click(window, cx)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).into_any_element(),
             None => {
                 let target = d.id.clone();
                 div()
@@ -4170,9 +4168,10 @@ fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
 /// How a field words are typed in looks, wherever it is (`text_field`, the
 /// fields of a Pi agent's page): a soft ground with no line round it, for the
 /// card it is on has one; a little more of it under the pointer, and the
-/// accent's ring while the field has the keyboard, which says which of
-/// several is written in. The element is the one that tracks the field's
-/// focus.
+/// accent's line while the field has the keyboard, which says which of
+/// several is written in. Nothing goes past its edge: a glow round it
+/// tinted the ground too, which is see-through. The element is the one
+/// that tracks the field's focus.
 pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_component::Theme) -> Stateful<Div> {
     let id: ElementId = id.into();
     let ground = gpui_component::input::ground(theme);
@@ -4184,5 +4183,5 @@ pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_componen
         .child(hover_layer(light(id.clone())))
         .id(id)
         .cursor_text()
-        .focus(move |s| s.border_color(ring).shadow(vec![gpui::BoxShadow { color: ring.opacity(0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
+        .focus(move |s| s.border_color(ring))
 }

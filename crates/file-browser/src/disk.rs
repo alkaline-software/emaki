@@ -55,6 +55,14 @@ pub fn make_folder(path: &str, name: &str) -> Result<String, String> {
     Ok(to.to_string_lossy().to_string())
 }
 
+/// A new folder in `path`, named `name`, or `name 2` and on where that is
+/// taken: its path.
+pub fn make_new(path: &str, name: &str) -> Result<String, String> {
+    let dir = Path::new(path);
+    let free = (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|n| std::fs::symlink_metadata(dir.join(n)).is_err());
+    make_folder(path, &free.unwrap_or_else(|| name.to_string()))
+}
+
 /// The parent of a folder as `list` names it; none at the top.
 pub fn parent(path: &str) -> Option<String> {
     let p = Path::new(path);
@@ -174,6 +182,7 @@ pub fn natural_key(name: &str) -> Vec<(bool, u64, String)> {
 /// What was done, for the words that say so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Made,
     Renamed,
     Moved,
     Copied,
@@ -427,6 +436,11 @@ mod tests {
         let made = make_folder(&at, "gamma").unwrap();
         assert!(std::path::Path::new(&made).is_dir());
         assert!(make_folder(&at, "a/b").is_err());
+        // A new one never takes another's name, nor a file's.
+        std::fs::write(dir.join("gamma 2"), "x").unwrap();
+        assert_eq!(make_new(&at, "gamma").as_deref(), Ok(dir.join("gamma 3").to_string_lossy().as_ref()));
+        std::fs::remove_dir(dir.join("gamma 3")).unwrap();
+        std::fs::remove_file(dir.join("gamma 2")).unwrap();
         let l = list(&at).unwrap();
         let names: Vec<(&str, bool)> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
         assert_eq!(names, vec![("Beta", true), ("gamma", true), ("alpha.txt", false)]);

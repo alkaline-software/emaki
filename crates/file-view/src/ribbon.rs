@@ -38,7 +38,7 @@ use serde_json::Value;
 
 use crate::i18n::t;
 use crate::menu::Entry;
-use crate::office_ui::{button, by_rows, drop_button, fold_button, hairline, hairline_w, icon_w, kinds_button, kinds_w, said_w, step, strip_tool, turn_button, words_size, Lit, Name};
+use crate::office_ui::{button, by_rows, drop_box, fold_button, hairline, hairline_w, icon_w, kinds_button, kinds_w, said_w, step, strip_tool, turn_button, words_size, Lit, Name};
 use crate::widgets::{anchor, chosen, hover_layer, lit, mix, next_frame, swallow_click, tip, turned, Anchors, Glide, Lights as _, FOLD_ANIM, HOVER};
 
 /// How tall the row of names is, its line in it; the tools' is as every
@@ -474,6 +474,10 @@ pub trait Ribbon: Sized + 'static {
     }
     fn anchors(&self) -> &Anchors;
     fn writes(&self) -> bool;
+    /// The field in the place of a control's words, while they are written over there; with nothing in it where the card dropped from it has the field.
+    fn written(&self, _id: &'static str, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
     /// The keyboard goes to the file as a tool is pressed.
     fn ready(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn command(&mut self, cmd: &str, with: Value, cx: &mut Context<Self>);
@@ -629,7 +633,7 @@ fn face<V: Ribbon>(v: &V, tool: &Tool<V>, hue: Hue, share: f32, stands: Option<(
         Face::Words(said, wide) => {
             let shown = id.ends_with("-font").then(|| crate::office_faces::set_in(said)).flatten();
             let (wide, there) = stands.unwrap_or((*wide, 1.));
-            drop_button(id, tool.icon, said.clone(), shown.map_or_else(|| SharedString::from(words), SharedString::from), (wide, there), live, a, theme)
+            drop_box(id, tool.icon, said.clone(), shown.map_or_else(|| SharedString::from(words), SharedString::from), (wide, there), live, v.written(id, cx), a, theme)
         }
     };
     let press = |id: &'static str, d: Stateful<Div>, cx: &mut Context<V>| {
@@ -1268,7 +1272,7 @@ pub fn names<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: 
 }
 
 fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: Dress, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme().clone();
+    let theme = crate::look::on_chrome(cx.theme());
     let all = V::PAGES;
     let count = all.len();
     let kept = v.kept();
@@ -1473,7 +1477,7 @@ fn one_wide<V: Ribbon>(v: &V, share: f32, cx: &App) -> f32 {
 
 /// The name of the page showing, over a menu of them all.
 fn one_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: Dress, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme().clone();
+    let theme = crate::look::on_chrome(cx.theme());
     let share = 1. - chosen(&format!("{}-pages:mark", V::MORE), dress == Dress::Mark);
     let wide = one_wide(v, share, cx);
     let least = ends.0 + APART;

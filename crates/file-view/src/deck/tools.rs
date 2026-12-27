@@ -12,6 +12,7 @@ use super::strip::Look;
 use super::*;
 use crate::asking::{self, number, Asks, Dress};
 use crate::menu::Entry;
+use crate::naming::chart::Title;
 use crate::office_ui::{Card, Cell as Cell2, Cells, Face as Drawn, Lit};
 use crate::ribbon::{call, does, menu, named, row, row_on, set, Do, Face, Hue, Kept as KeptPages, Ribbon, Set, Tool};
 
@@ -59,9 +60,6 @@ pub enum Asked {
     Paragraph,
     Footer,
     Crop,
-    ChartTitle,
-    /// The words along the chart's axes.
-    ChartAxes,
     /// The chart's names and numbers, with this many rows of them.
     ChartData(usize),
     /// The room between a shape's edge and its words.
@@ -80,8 +78,6 @@ pub enum Asked {
     /// The slides a show is of, by their numbers, and one of the deck's own shows, or a new one.
     Range,
     Show(Option<usize>),
-    /// The name of a section, or of a new one.
-    Section(Option<usize>),
     LayoutName,
 }
 
@@ -1051,7 +1047,7 @@ impl DeckPane {
                 .live(turned_data(chart).is_some()),
             ]),
             named(Hue::Look, vec![
-                call("deck-chart-title", "icons/heading.svg", phrase("Chart Title"), |this: &mut Self, w, cx| this.ask(Asked::ChartTitle, "deck-chart-title", w, cx)).lit(chart.title.is_some()),
+                call("deck-chart-title", "icons/heading.svg", phrase("Chart Title"), |this: &mut Self, w, cx| this.title_tool(Title::Chart, w, cx)).lit(chart.title.is_some()),
                 menu(
                     "deck-chart-legend",
                     "icons/list-details.svg",
@@ -1066,7 +1062,7 @@ impl DeckPane {
                 ),
                 does("deck-chart-labels", "icons/tag.svg", phrase("Data Labels"), "chart.options", json!({"dataLabels": !chart.data_labels})).lit(chart.data_labels),
                 does("deck-chart-lines", "icons/border-all.svg", phrase("Gridlines"), "chart.options", json!({"gridlines": !chart.gridlines})).lit(chart.gridlines),
-                call("deck-chart-axes", "icons/arrow-ramp-right-2.svg", phrase("Axis Titles…"), |this: &mut Self, w, cx| this.ask(Asked::ChartAxes, "deck-chart-axes", w, cx)).lit(chart.axis_titles != (None, None)).live(!ready::round(chart.kind)),
+                menu("deck-chart-axes", "icons/arrow-ramp-right-2.svg", phrase("Axis Titles"), vec![Entry::choice("title:across", "icons/arrow-right.svg", t("Horizontal Axis Title")), Entry::choice("title:up", "icons/arrow-up.svg", t("Vertical Axis Title"))]).lit(chart.axis_titles != (None, None)).live(!ready::round(chart.kind)),
                 menu("deck-chart-ready", "icons/layout-dashboard.svg", phrase("Quick Layout"), self.layout_rows()),
                 menu("deck-chart-colors", "icons/palette.svg", phrase("Change Colors"), Self::palette_rows()),
             ]),
@@ -1183,7 +1179,6 @@ impl DeckPane {
             Asked::Reply(_) => one(t("Reply"), String::new()),
             Asked::Range | Asked::Show(_) => self.show_fields(&what),
             Asked::LayoutName => one(t("Layout Name"), self.slide_now().map(|s| s.name.clone()).unwrap_or_default()),
-            Asked::Section(which) => one(t("Section Name"), self.section_name(*which)),
             Asked::Trim => {
                 let Some((_, m)) = self.clip_here() else { return };
                 let at = |ms: u32| crate::media::said(ms as u64, true);
@@ -1202,13 +1197,6 @@ impl DeckPane {
             Asked::Cell => {
                 let (Some((row, column)), Some(ShapeKind::Table(table))) = (self.cell_now(), shape.map(|s| &s.kind)) else { return };
                 vec![(t("Column Width").into(), table.cols.get(column).map(|w| neat(w / CM)).unwrap_or_default()), (t("Row Height").into(), table.rows.get(row).map(|r| neat(r.height / CM)).unwrap_or_default())]
-            }
-            Asked::ChartTitle => one(t("Chart Title"), self.chart_here().and_then(|c| c.title.clone()).unwrap_or_default()),
-            Asked::ChartAxes => {
-                let (across, up) = self.chart_here().map(|c| c.axis_titles.clone()).unwrap_or_default();
-                // In a chart of bars lying down the names go up and the numbers across.
-                let (across, up) = if self.chart_here().is_some_and(|c| c.kind.horizontal()) { (up, across) } else { (across, up) };
-                vec![(t("Horizontal Axis").into(), across.unwrap_or_default()), (t("Vertical Axis").into(), up.unwrap_or_default())]
             }
             Asked::ChartData(rows) => {
                 let Some(c) = self.chart_here() else { return };
@@ -1305,6 +1293,9 @@ impl DeckPane {
         if let Some(n) = id.strip_prefix("bullet-size:").and_then(|n| n.parse::<u32>().ok()) {
             return self.bullet_as(json!({ "size": n }), cx);
         }
+        if let Some(title) = id.strip_prefix("title:").and_then(Title::of) {
+            return self.title_tool(title, window, cx);
+        }
         if let Some(card) = id.strip_prefix("add:") {
             let Some((card, class)) = ADDS.iter().find(|(c, _)| *c == card).copied() else { return };
             self.stand_in(card, what);
@@ -1313,7 +1304,7 @@ impl DeckPane {
         if let Some(n) = id.strip_prefix("ask:reply:").and_then(|n| n.parse().ok()) {
             return self.ask_near(Asked::Reply(n), what, window, cx);
         }
-        if self.section_act(what, id, window, cx) || self.put_act(what, id, cx) || self.photo_act(what, id, window, cx) || self.pen_act(what, id, window, cx) || self.table_effect_act(what, id, window, cx) || self.subtitle_act(what, id, cx) {
+        if self.section_act(id, window, cx) || self.put_act(what, id, cx) || self.photo_act(what, id, window, cx) || self.pen_act(what, id, window, cx) || self.table_effect_act(what, id, window, cx) || self.subtitle_act(what, id, cx) {
             return;
         }
         if let Some(n) = id.strip_prefix("ask:show:").and_then(|n| n.parse().ok()) {
@@ -1605,7 +1596,6 @@ impl Asks for DeckPane {
                 }
             }
             Asked::LayoutName => self.layout_named(one, cx),
-            Asked::Section(which) => self.section_answered(which, one, cx),
             Asked::Range | Asked::Show(_) => self.show_answered(&what, &typed, cx),
             Asked::Trim | Asked::Fade => self.clip_answered(&what, &typed, cx),
             Asked::Comment | Asked::Reply(_) if one.is_empty() => {}
@@ -1635,16 +1625,6 @@ impl Asks for DeckPane {
                 if let Some(h) = at(1).filter(|v| *v > 0.) {
                     self.run("table.rowHeight", json!({"row": row, "height": h * CM}), cx);
                 }
-            }
-            Asked::ChartTitle => {
-                self.run("chart.options", json!({"title": if one.is_empty() { Value::Null } else { json!(one) }}), cx);
-            }
-            Asked::ChartAxes => {
-                let mut typed = typed;
-                if self.chart_here().is_some_and(|c| c.kind.horizontal()) {
-                    typed.reverse();
-                }
-                self.chart_command("axes.said", &json!({ "titles": typed }), cx);
             }
             Asked::ChartData(_) => {
                 let names = if one.is_empty() { Vec::new() } else { asking::named(&one) };
@@ -1750,6 +1730,9 @@ impl Ribbon for DeckPane {
     }
     fn anchors(&self) -> &crate::widgets::Anchors {
         &self.anchors
+    }
+    fn written(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.picker.read(cx).writes(id).then(|| div().flex_1().into_any_element())
     }
     fn writes(&self) -> bool {
         true
@@ -1904,7 +1887,7 @@ mod tests {
             for word in src.split("#[cfg(test)]").next().unwrap().split('"') {
                 let Some((of, name)) = word.split_once('.') else { continue };
                 let one = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
-                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && !["ground.all", "axes.said", "show.readonly", "cutout.open", "table.effect"].contains(&word) {
+                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && !["ground.all", "show.readonly", "cutout.open", "table.effect"].contains(&word) {
                     let said = s.execute(word, &serde_json::json!({})).err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(!said.to_lowercase().contains("unknown command"), "{word}: {said}");
                     seen += 1;

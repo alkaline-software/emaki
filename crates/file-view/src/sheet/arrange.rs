@@ -3,7 +3,7 @@
 use gridcraft_model::{Color, Image, ObjectTag, Recolor, Shape, Sheet, Turned};
 
 use super::dialogs::{done, figure, is, Then, Topic};
-use super::form::{field, flag, key_of, line, switch, Held, Part, Plan};
+use super::form::{flag, key_of, line, switch, Held, Part, Plan};
 use super::more::one;
 use super::objects::{Object, Place4, What};
 use super::*;
@@ -468,11 +468,8 @@ impl SheetPane {
                 for (i, o) in all.iter().rev().enumerate() {
                     let k = key_of(format!("name {}", o.id));
                     let hidden = s.tags.get(&o.id).is_some_and(|t| t.hidden);
-                    // A name is words, and a field while it is written.
                     if writing == o.id.to_string() {
                         had.extend([(k, or(k, self.object_name(*o))), (super::form::WRITING, writing.clone())]);
-                        lines.push(line("", vec![field(k)]));
-                        continue;
                     }
                     let (go, name) = (key_of(format!("go {}", o.id)), key_of(format!("write {}", o.id)));
                     let mut one = super::form::thing(
@@ -487,7 +484,7 @@ impl SheetPane {
                         ],
                     );
                     one.off = hidden;
-                    lines.push(one);
+                    lines.push(one.written(name, k, ""));
                 }
                 Plan::new(phrase("Done"), had, lines).foot("none", "icons/eye-off.svg", phrase("Hide All")).foot("all", "icons/eye.svg", phrase("Show All|objects")).wide(420., 0.)
             }

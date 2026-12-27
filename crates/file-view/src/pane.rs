@@ -546,6 +546,33 @@ impl Pane {
         self.write_now(cx);
     }
 
+    /// The file goes to another window as it is, with what is not saved, its
+    /// undo steps and its place: once it is `behind` in the one it leaves,
+    /// and before the other shows it. What is kept by the window is the new
+    /// one's from here on: its router, the keyboard's comings and goings, and
+    /// the web view of a page, which is moved and not read again. What the
+    /// pane listens to and waits for gpui answers in the window that shows it.
+    pub fn move_to(&mut self, scrollers: Rc<Scrollers>, window: &mut Window, cx: &mut Context<Self>) {
+        for (_, figure) in self.figures() {
+            figure.update(cx, |f, cx| f.move_to(scrollers.clone(), window, cx));
+        }
+        self.scrollers = scrollers;
+        if let Some(canvas) = &self.doc_canvas {
+            canvas.editor.update(cx, |e, cx| e.move_window(cx));
+        }
+        if let Some(ed) = &self.editor {
+            // What it was still coloring was the other window's to end.
+            ed.state.update(cx, |s, cx| s.refresh(cx));
+        }
+        if let Some(grid) = self.grid().cloned() {
+            grid.update(cx, |g, cx| g.move_to(window, cx));
+        }
+        if let Some(web) = self.html_web.as_mut() {
+            web.move_to(window);
+        }
+        cx.notify();
+    }
+
     fn showing(&self) -> bool {
         self.shown && self.view.is_some()
     }
@@ -1610,6 +1637,32 @@ impl Pane {
         own.filter(|_| words).unwrap_or_else(|| crate::look::sheet_ground(cx.theme()))
     }
 
+    /// The desk, for a file whose page does not fill the sheet: pages, a slide,
+    /// a picture, and a text's column where there is room beside it. A product
+    /// that has a sheet of its own for its words keeps it.
+    pub(crate) fn desk(&self, w: f32, cx: &App) -> Option<Hsla> {
+        let there = match self.view.as_ref().map(|v| &v.body)? {
+            FileBody::Word | FileBody::Deck | FileBody::Pdf | FileBody::Picture(..) => true,
+            FileBody::Markdown(_) | FileBody::Notebook(_) => self.page_sides(w).is_some(),
+            _ => false,
+        };
+        there.then(|| crate::look::layers(cx.theme()).desk)
+    }
+
+    /// Where a text's page begins and ends across the sheet, where that is not
+    /// all of it.
+    fn page_sides(&self, w: f32) -> Option<(f32, f32)> {
+        let page = crate::page();
+        let words = !self.raw && !self.looked && matches!(self.view.as_ref()?.body, FileBody::Markdown(_) | FileBody::Notebook(_));
+        if !words || page.ground.is_some() {
+            return None;
+        }
+        let column = Self::column(w);
+        let left = crate::size::left(w, self.beside, column).max(page.sides).round();
+        let (from, to) = (left - crate::size::GUTTER, left + column + crate::size::GUTTER);
+        (from >= crate::size::SIDE && to <= w - crate::size::SIDE).then_some((from, to))
+    }
+
     /// The code editor of the file's text, with its menu and its keys.
     fn written_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
@@ -1690,6 +1743,8 @@ impl Pane {
         let left = crate::size::left(f32::from(w), self.beside, column).max(page.sides).round();
         let (pad_l, pad_r) = if prose { (left, (f32::from(w) - left - column).max(0.)) } else { (pad_x, pad_x) };
         let room = (f32::from(w) - pad_l - pad_r - 1.).max(120.).round();
+        let sides = self.page_sides(f32::from(w));
+        let under = sides.map(|(from, to)| div().absolute().top_0().bottom_0().left(px(from)).w(px(to - from)).bg(self.stands_on(cx)).border_x_1().border_color(theme.border));
         let quiet = |words: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(words);
         let wide = false;
         let markdown = matches!(v.body, FileBody::Markdown(_));
@@ -1930,6 +1985,7 @@ impl Pane {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
+                        .children(under)
                         // The web view is put over this room as the room
                         // is laid out, so it moves in the frame the pane
                         // does.
@@ -1956,7 +2012,14 @@ impl Pane {
                             // an edge with more past it.
                             (None, None) => d
                                     .child(if wide { scroller.items_start().overflow_scroll().child(body) } else { scroller.overflow_y_scroll().child(body) })
-                                    .children([true, false].map(|top| crate::look::edge_fade_in(&self.scroll, self.stands_on(cx), top, page.corners)))
+                                    .children([true, false].map(|top| {
+                                        let fade = crate::look::edge_fade_in(&self.scroll, self.stands_on(cx), top, page.corners);
+                                        // It is the page that fades: the desk beside it is as it is.
+                                        match sides {
+                                            Some((from, to)) => fade.left(px(from + 1.)).right(px(f32::from(w) - to + 1.)),
+                                            None => fade,
+                                        }
+                                    }))
                                     .child(div().absolute().left_0().right_0().top(px(page.bar)).bottom(px(page.bar)).vertical_scrollbar(&self.scroll))
                                     .children(cut),
                         })

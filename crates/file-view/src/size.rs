@@ -22,7 +22,7 @@ use gpui::{Pixels, Point};
 pub const PAGE: f32 = 960.;
 /// A page's margin at each side of its words, where the page has no edge
 /// drawn: a text's column is as wide as the words of a page would be.
-const GUTTER: f32 = 32.;
+pub(crate) const GUTTER: f32 = 32.;
 /// The words of a text, at their widest.
 pub const WORDS: f32 = PAGE - 2. * GUTTER;
 /// The least room at each side of a page.

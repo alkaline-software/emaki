@@ -95,6 +95,7 @@ A black box over words leaves the words in the file. A page redacted is made ane
 - **What is asked for in a frame is touched in that frame** (`Shelf::get`, `Shelf::has`), which is what keeps it on the shelf and on the graphics card.
 - **A picture let go of is dropped from the window too** (`drop_images`), after the frame, or the graphics card keeps it until the app quits.
 - **The engine's panics stay on its threads.** Every call into it is in `catch_unwind`; a page it stops on is bare paper, and is not asked for again.
+- **What is typed on a page stands on the line the file will have it on** (`FOOT` in `reader/over.rs`): the foot of a line in a file is by the letters' size, a window's by their face. In the ink they have, on the page as on a form.
 
 ## Traps
 

@@ -171,11 +171,6 @@ pub(super) fn rule_said(rule: &CfRule) -> String {
     }
 }
 
-/// The two ends of a page, as they are written: what is in the middle.
-fn middle(all: &str) -> String {
-    all.strip_prefix("&C").unwrap_or(all).to_string()
-}
-
 impl SheetPane {
     pub(super) fn home_more(&self) -> Vec<Set<Self>> {
         let Some(b) = self.data.book() else { return Vec::new() };
@@ -1025,7 +1020,6 @@ impl SheetPane {
             Asked::PivotSource => vec![ask(phrase("Cells"), self.pivot_here().map(|p| p.source.clone()).unwrap_or_default())],
             Asked::PivotField => vec![ask(phrase("Name"), String::new()), ask(phrase("Formula"), "=".into())],
             Asked::Series => vec![ask(phrase("Step"), "1".into()), ask(phrase("Stop At"), String::new())],
-            Asked::Ends => vec![ask(phrase("Header"), middle(&s.print.header)), ask(phrase("Footer"), middle(&s.print.footer))],
             Asked::Margins => [phrase("Left"), phrase("Right"), phrase("Top"), phrase("Bottom")].into_iter().zip(s.print.margins).map(|(w, v)| ask(w, super::strip::neat(v as f64 * 2.54))).collect(),
             Asked::Terms => vec![ask(phrase("Cells"), region()), ask(phrase("Criteria Range"), String::new())],
             Asked::Forecast => vec![ask(phrase("Timeline Range"), String::new()), ask(phrase("Values Range"), String::new()), ask(phrase("Periods to Forecast"), "5".into())],
@@ -1050,11 +1044,6 @@ impl SheetPane {
                 }
                 ("edit.fillSeries", with)
             }
-            Asked::Ends => {
-                // What names a side itself is written as it is.
-                let put = |w: &str| if w.is_empty() || ["&L", "&C", "&R"].iter().any(|s| w.starts_with(s)) { w.to_string() } else { format!("&C{w}") };
-                ("pageLayout.headerFooter", json!({"header": put(at(0)), "footer": put(at(1))}))
-            }
             Asked::Margins => {
                 let (Some(l), Some(r), Some(top), Some(b)) = (n(0), n(1), n(2), n(3)) else { return true };
                 ("pageLayout.margins", json!({"left": l / 2.54, "right": r / 2.54, "top": top / 2.54, "bottom": b / 2.54}))
@@ -1076,15 +1065,5 @@ impl SheetPane {
         };
         crate::ribbon::Ribbon::command(self, cmd, with, cx);
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::middle;
-
-    #[test]
-    fn a_header_is_asked_for_without_its_side() {
-        assert_eq!((middle("&CUnits"), middle("&LUnits"), middle("Page &P")), ("Units".into(), "&LUnits".into(), "Page &P".into()));
     }
 }

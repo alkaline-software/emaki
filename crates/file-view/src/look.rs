@@ -39,6 +39,45 @@ pub fn sheet_ground(theme: &Theme) -> gpui::Hsla {
     theme.highlight_theme.style.editor_background.unwrap_or_else(|| gpui::rgb(if theme.mode.is_dark() { SHEET.1 } else { SHEET.0 }).into())
 }
 
+/// The grounds a window's parts stand on, told apart by a shade: what is round
+/// the file (the tabs, the row under them and the foot), what lies between that
+/// and the file (Office's tools, the list of pages beside it), and the desk a
+/// page lies on. The page itself is the lightest of
+/// them by day, and what is written on is what the eye goes to. Each is the
+/// product's page with a little of its ink and a breath of its accent in it, so
+/// they are of one family in any product, any accent and either appearance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layers {
+    pub chrome: gpui::Hsla,
+    pub tools: gpui::Hsla,
+    pub desk: gpui::Hsla,
+}
+
+pub fn layers(theme: &Theme) -> Layers {
+    let dark = theme.mode.is_dark();
+    let shade = |ink: f32, accent: f32| {
+        // By night what is lower is darker, and the tools stand up from it.
+        let ink = if ink < 0. { gpui::black().opacity(-ink) } else { theme.foreground.opacity(ink) };
+        theme.background.blend(ink).blend(theme.primary.opacity(accent))
+    };
+    if dark {
+        Layers { chrome: shade(-0.16, 0.035), tools: shade(0.035, 0.015), desk: shade(-0.32, 0.015) }
+    } else {
+        Layers { chrome: shade(0.012, 0.085), tools: shade(0., 0.012), desk: shade(0.1, 0.) }
+    }
+}
+
+/// The theme for what stands on the chrome: its quiet ink a step nearer the
+/// full one by day, since the ground there is a step darker than the page the
+/// ink was chosen on, and words read at 4.5 to 1 on whatever they stand.
+pub fn on_chrome(theme: &Theme) -> Theme {
+    let mut theme = theme.clone();
+    if !theme.mode.is_dark() {
+        theme.muted_foreground = crate::widgets::mix(theme.muted_foreground, theme.foreground, 0.22);
+    }
+    theme
+}
+
 /// How tall a scroller's edge fade stands.
 pub const FADE_H: f32 = 28.;
 /// How far from the end of a scroll its edge's fade is whole.

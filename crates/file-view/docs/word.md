@@ -13,7 +13,8 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 | `src/word/strip.rs` | the cards the tools drop, and what the foot says: the page, the words, the size and the language |
 | `src/word/parts.rs` | what is not the body's text: headers and footers, links, the contents, equations, pictures and shapes taken by hand |
 | `src/word/ask.rs` | what a tool asks for in a card of fields (`src/asking.rs`, shared): a link, a comment, a source, a caption, measures |
-| `src/word/comments.rs` | a comment's card: reply, edit, resolve, delete |
+| `src/word/titles.rs` | a chart's title written over on its page |
+| `src/word/comments.rs` | a comment's card: reply, edit in its own words, resolve, delete |
 | `src/word/maths.rs` | the cards of structures, symbols and ready-made equations, each drawn small |
 | `src/word/side.rs` | the panel: the headings by their outline level, the pages drawn small |
 | `src/word/find.rs` | find and replace, in the text and in the headers, footers, notes and boxes |
@@ -101,6 +102,7 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 - **The words that ask for a diagram's own are the window's alone** (`things::unasked`), and never on paper.
 - **A text frame is its paragraphs' own** (`frames.rs`, `w:framePr`): paragraphs that follow each other with the same frame are in one. The caret in it shows its edge; a press inside is for the words, on the edge it is carried, on a corner drawn to a size. Carried to another page it goes to the text there when it stands by the text.
 - **A drop cap is made by Word's own measure** (`frames::cap`): its ink from the top of the first line's letters to the foot of the last line. `tests/files/frames` has a file for each kind of frame and where Word put every line of it.
+- **A chart's title, a drawing's name and a comment are written over where they are read** (`word/titles.rs`, `Tray` and `Said`), and nothing is asked in a card. While a title is written the pages are drawn from a copy of the document with it in, laid out as the document is: a chart is as large with a title as without.
 
 ## Beside Word's ribbon
 

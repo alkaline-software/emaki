@@ -62,23 +62,6 @@ const UNDERLINES: [(&str, &str, &str); 9] = [
     ("wave", "wave", phrase("Wave")),
 ];
 
-const LANGUAGES: [(&str, &str); 14] = [
-    ("en-US", "English (United States)"),
-    ("en-GB", "English (United Kingdom)"),
-    ("en-AU", "English (Australia)"),
-    ("zh-CN", "简体中文"),
-    ("zh-TW", "繁體中文"),
-    ("ja-JP", "日本語"),
-    ("ko-KR", "한국어"),
-    ("fr-FR", "Français"),
-    ("de-DE", "Deutsch"),
-    ("es-ES", "Español"),
-    ("it-IT", "Italiano"),
-    ("pt-BR", "Português (Brasil)"),
-    ("nl-NL", "Nederlands"),
-    ("ru-RU", "Русский"),
-];
-
 /// Faces that go together, for the headings and for the words.
 const PAIRS: [(&str, &str); 10] = [
     ("Aptos Display", "Aptos"),
@@ -662,7 +645,7 @@ impl WordPane {
                     let rows = chart::selected_chart(&this.session).map_or(1, |c| c.series.len());
                     this.ask(ask::Asked::ChartData(rows), Some("word-chart-data"), w, cx)
                 }),
-                call("word-chart-title", "icons/heading.svg", phrase("Chart Title"), |this: &mut Self, w, cx| this.ask(ask::Asked::ChartTitle, Some("word-chart-title"), w, cx)).short(phrase("Title")),
+                call("word-chart-title", "icons/heading.svg", phrase("Chart Title"), |this: &mut Self, w, cx| this.title_tool(w, cx)).short(phrase("Title")),
                 menu(
                     "word-chart-legend",
                     "icons/list-details.svg",
@@ -879,7 +862,7 @@ impl WordPane {
     }
 
     pub(super) fn drop_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows: Vec<Row> = LANGUAGES.iter().map(|(key, words)| Row::new(*key, *words)).collect();
+        let mut rows: Vec<Row> = crate::proof::TAGS.iter().map(|(key, words)| Row::new(*key, t(words))).collect();
         rows.push(Row::new("off", t("Do Not Check Spelling or Grammar")));
         let st = format::state(&self.session);
         let chosen = if st["noProof"].as_bool() == Some(true) { Some("off".into()) } else { st["lang"].as_str().map(|l| l.to_string().into()) };

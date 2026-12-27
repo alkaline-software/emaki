@@ -415,7 +415,13 @@ impl SheetPane {
         // One that is chosen is moved, and not pressed.
         let own = super::objects::Object { what: super::objects::What::Control, id: c.id };
         let still = self.controls.making.is_some() || self.chosen_objects().contains(&self.whole_of(own));
-        let written = self.inside.as_ref().is_some_and(|i| i.0 == own);
+        // While its words are written they are painted as they are typed, and the caret among them.
+        let written = self.inside.as_ref().filter(|w| w.of == own);
+        let typed = written.map(|w| {
+            w.anew();
+            Control { words: w.typed(cx), ..c.clone() }
+        });
+        let c = typed.as_ref().unwrap_or(c);
         {
             let rows = if matches!(c.kind, ControlKind::List | ControlKind::Drop) { rows_of(b.wb(), b.ix(), c) } else { vec![] };
             let says = b.wb().control_says(b.ix(), c);
@@ -447,7 +453,6 @@ impl SheetPane {
                             }
                             window.paint_quad(quad);
                         }
-                        Piece::Words { .. } if written => {}
                         Piece::Words { at, text, middle, tone: ink } => {
                             let at = room(*at);
                             let size = letters(c) * k;
@@ -458,8 +463,13 @@ impl SheetPane {
                             };
                             let lines = in_lines(text, f32::from(at.size.width) + past, tall.into(), at.size.height.into(), |line| shape(line, window).width().into());
                             let mut y = if c.kind == ControlKind::Label { at.top() } else { at.center().y - tall * lines.len() as f32 / 2. };
-                            for line in lines {
-                                let line = shape(&line, window);
+                            if let (Some(written), true) = (written, lines.is_empty()) {
+                                let x = if *middle { at.center().x } else { at.left() };
+                                written.put(crate::naming::Row::new(0, "", point(x, at.center().y - tall / 2.), 0., tall.into(), size, |_| 0.));
+                            }
+                            let mut from = 0;
+                            for words in lines {
+                                let line = shape(&words, window);
                                 if c.kind == ControlKind::Group && line.width() > px(0.) {
                                     gap(window, at, line.width());
                                 }
@@ -467,6 +477,15 @@ impl SheetPane {
                                 window.with_content_mask(Some(ContentMask { bounds: Bounds::new(at.origin, gpui::size(at.size.width + px(past), at.size.height)) }), |window| {
                                     let _ = line.paint(point(x, y), tall, TextAlign::Left, None, window, cx);
                                 });
+                                if let Some(written) = written {
+                                    // With the spaces after it, which are typed and not drawn.
+                                    from += c.words[from..].find(&words).unwrap_or(0);
+                                    let end = from + words.len();
+                                    let end = end + c.words[end..].chars().take_while(|c| *c == ' ').count();
+                                    let whole = &c.words[from..end];
+                                    written.put(crate::naming::Row::new(from, whole, point(x, y), 0., tall.into(), size, |i| shape(&whole[..i], window).width().into()));
+                                    from = end + usize::from(c.words[end..].starts_with('\n'));
+                                }
                                 y += tall;
                             }
                         }
@@ -484,6 +503,9 @@ impl SheetPane {
                 }
                 if !still {
                     lit(window);
+                }
+                if let Some(written) = written {
+                    written.paint(theme.foreground, window, cx);
                 }
             });
             self.controls.spots.borrow_mut().extend(knobs.into_iter().map(|(at, knob)| (c.id, knob, room(at).intersect(&seen))));

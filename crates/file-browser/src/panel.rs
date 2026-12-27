@@ -16,6 +16,7 @@
 //! opens where it was left and ⌘Z still takes back what was done in it;
 //! `PanelView` draws it in the window that is open.
 
+mod name;
 mod views;
 
 use std::cell::{Cell, RefCell};
@@ -37,6 +38,7 @@ use crate::disk::{self, Entry, Journal, Listing};
 use crate::widgets::*;
 use crate::words::{count, day, phrase, speak, t, tf};
 use crate::{cloud, Ask, Chosen, Computer, Host, Kept, Pictures, Remote, Want};
+use name::Name;
 use views::View;
 
 actions!(file_panel, [NewFolder]);
@@ -213,8 +215,11 @@ pub struct Browser {
     search: Option<Entity<InputState>>,
     /// The folder the search was cleared for.
     searched_in: String,
-    naming: Option<Entity<InputState>>,
+    naming: Option<Name>,
     naming_failed: Option<String>,
+    /// The folder so named is being made: Return sent it off, and the field
+    /// left right after does not send it again.
+    making: bool,
     focus: Option<FocusHandle>,
     scroll: ScrollHandle,
     typed: (String, Option<Instant>),
@@ -249,7 +254,11 @@ pub struct Browser {
     menu: Option<(Point<Pixels>, Vec<String>)>,
     menu_was: Option<(Point<Pixels>, Vec<String>)>,
     /// A row's name being written, in a field where it stands.
-    renaming: Option<(String, Entity<InputState>)>,
+    renaming: Option<(String, Name)>,
+    /// How tall a name being written under an icon came out.
+    name_tall: Rc<Cell<f32>>,
+    /// A folder just made, whose name is written over once its row is there.
+    rename_after: Option<String>,
     /// What was just done, or why it was not, at the foot for a moment.
     note: Option<(SharedString, bool, Instant)>,
     /// The folders read again after a change, and the rows that came
@@ -360,6 +369,7 @@ impl Browser {
             searched_in: Default::default(),
             naming: Default::default(),
             naming_failed: Default::default(),
+            making: Default::default(),
             focus: Default::default(),
             scroll: Default::default(),
             typed: Default::default(),
@@ -378,6 +388,8 @@ impl Browser {
             menu: Default::default(),
             menu_was: Default::default(),
             renaming: Default::default(),
+            name_tall: Default::default(),
+            rename_after: Default::default(),
             note: Default::default(),
             reload_serial: Default::default(),
             rows_coming: Default::default(),
@@ -464,6 +476,15 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div().h(px(30.)).max_w(px(240.)).px(px(10.)).flex().items_center().rounded(px(8.)).bg(theme.muted).border_1().border_color(theme.border).text_size(px(12.5)).text_color(theme.foreground).truncate().opacity(0.9).child(self.0.clone())
+    }
+}
+
+/// Where a path is once `from` is `to`: it itself, and what is under it.
+fn carried(path: &str, from: &str, to: &str) -> String {
+    match path.strip_prefix(from) {
+        Some("") => to.to_string(),
+        Some(rest) if rest.starts_with(std::path::is_separator) => format!("{to}{rest}"),
+        _ => path.to_string(),
     }
 }
 
@@ -744,7 +765,7 @@ impl Browser {
         self.back.clear();
         self.ahead.clear();
         self.replacing = None;
-        self.renaming = None;
+        (self.renaming, self.rename_after) = (None, None);
         self.note = None;
         (self.crumbs, self.computers, self.menu) = (false, false, None);
         self.picker_go(place, start.unwrap_or_default(), false, cx);
@@ -869,7 +890,9 @@ impl Browser {
     /// Go to a folder of a computer (its home for an empty path), read
     /// off the main thread. `record` keeps where it was for Back.
     fn picker_go(&mut self, place: Option<String>, path: String, record: bool, cx: &mut Context<Self>) {
+        self.rename_keep(cx);
         let p = &mut *self;
+        p.rename_after = None;
         if record && matches!(p.read, Read::Ready(_)) {
             p.back.push((p.place.clone(), p.path.clone()));
             p.ahead.clear();
@@ -885,7 +908,7 @@ impl Browser {
         p.col_scrolls.clear();
         p.rows_moved.clear();
         p.naming = None;
-        p.naming_failed = None;
+        (p.naming_failed, p.making) = (None, false);
         p.crumbs = false;
         p.read = Read::Asking;
         p.serial += 1;
@@ -1208,6 +1231,8 @@ impl Browser {
 
     /// Do what the panel is for, and close it.
     fn picker_choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A name still being written is the file's before the file is taken.
+        self.rename_keep(cx);
         if !self.picker_can_go(cx) {
             return;
         }
@@ -1273,30 +1298,21 @@ impl Browser {
         self.ask.folder() || self.ask.saves()
     }
 
-    /// New Folder: a row at the head of the list to name it in.
+    /// New Folder: on this computer it is made at once under a name of its
+    /// own, and that name is written over in its row. On another computer,
+    /// where nothing can be renamed, a row at the head of the list has the
+    /// name, and the folder is made with it.
     fn picker_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.read, Read::Ready(_)) || !self.makes() {
             return;
         }
+        if self.picker_local() {
+            return self.picker_new_here(window, cx);
+        }
         let taken = |name: &str| matches!(&self.read, Read::Ready(l) if l.entries.iter().any(|e| e.name == name));
         let offered = self.ask.fresh.clone().filter(|name| !taken(name)).unwrap_or_else(|| t("Untitled Folder").into());
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_value(offered, window, cx);
-            s
-        });
-        cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let name = input.read(cx).value().trim().to_string();
-                this.picker_make(name, window, cx);
-            }
-        })
-        .detach();
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.naming = Some(input);
+        self.name_tall.set(0.);
+        self.naming = Some(Name::begin(&offered, 0..offered.len(), self.view == View::Icons, Self::naming_heard, window, cx));
         self.naming_failed = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         if let Some(s) = self.col_scrolls.get(&self.picker_here()) {
@@ -1305,11 +1321,67 @@ impl Browser {
         cx.notify();
     }
 
-    /// The folder named is made where the panel is, and chosen there.
-    fn picker_make(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The new folder's name is written, or left as it is.
+    fn naming_heard(&mut self, field: EntityId, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.naming.as_ref().filter(|n| n.is(field) && !self.making).map(|n| n.typed(cx)) else { return };
+        self.picker_make(name.trim().to_string(), back, window, cx);
+    }
+
+    /// A new folder of this computer, made where the panel is under the name
+    /// offered, or the next free one like it; the list read again with it, its
+    /// name is written over where it stands (`rename_after`).
+    fn picker_new_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_keep(cx);
+        // What is searched for would leave its row out.
+        if let Some(s) = self.search.clone().filter(|s| !s.read(cx).value().is_empty()) {
+            s.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        let (dir, serial) = (self.picker_here(), self.serial);
+        let offered = self.ask.fresh.clone().filter(|name| !Path::new(&dir).join(name.as_ref()).exists()).unwrap_or_else(|| t("Untitled Folder").into());
+        let task = cx.background_spawn(async move { disk::make_new(&dir, &offered) });
+        cx.spawn(async move |this, cx| {
+            let got = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.serial != serial {
+                    return;
+                }
+                match got {
+                    Ok(made) => {
+                        let to = PathBuf::from(&made);
+                        let slot = this.journal().slot(&to);
+                        this.did(disk::Kind::Made, vec![(slot, to)]);
+                        this.chosen = vec![made.clone()];
+                        this.anchor = Some(made.clone());
+                        this.rename_after = Some(made);
+                        this.picker_reload(cx);
+                    }
+                    Err(e) => this.picker_say(e, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The row of a folder just made is there: it is brought into sight, and
+    /// its name written over.
+    fn picker_name_made(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.rename_after.clone().filter(|p| self.picker_rows(cx).iter().any(|r| r.path == *p)) else { return };
+        self.rename_after = None;
+        self.picker_reveal(&path, cx);
+        self.picker_rename_start(path, window, cx);
+    }
+
+    /// The folder named is made where the panel is, and chosen there; the
+    /// keyboard is the list's again (`back`), or stays where it went.
+    fn picker_make(&mut self, name: String, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if name.is_empty() {
+            if !back {
+                self.naming = None;
+                cx.notify();
+            }
             return;
         }
+        self.making = true;
         let (place, path, serial) = (self.place.clone(), self.picker_here(), self.serial);
         let task = cx.background_spawn({
             let (reader, path, name) = (self.reader(), path.clone(), name.clone());
@@ -1320,7 +1392,7 @@ impl Browser {
                 }
             }
         });
-        if let Some(f) = self.focus.clone() {
+        if let Some(f) = self.focus.clone().filter(|_| back) {
             window.focus(&f, cx);
         }
         cx.spawn(async move |this, cx| {
@@ -1329,6 +1401,7 @@ impl Browser {
                 if this.serial != serial {
                     return;
                 }
+                this.making = false;
                 match got {
                     // In the folder showing, it is read again with the new
                     // one chosen; in a column further in, that column is.
@@ -1625,35 +1698,43 @@ impl Browser {
             return;
         }
         let name = step_name(&path);
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_value(name.clone(), window, cx);
-            s
-        });
-        let at = path.clone();
-        cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let name = input.read(cx).value().trim().to_string();
-                this.picker_rename_done(&at, name, window, cx);
-            }
-        })
-        .detach();
         let stem = if std::path::Path::new(&path).is_dir() { name.len() } else { name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len()) };
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.set_selected_range(0..stem, cx);
-        });
+        let field = Name::begin(&name, 0..stem, self.view == View::Icons, Self::rename_heard, window, cx);
         self.chosen = vec![path.clone()];
-        self.renaming = Some((path, input));
+        self.name_tall.set(0.);
+        self.renaming = Some((path, field));
         cx.notify();
     }
 
-    fn picker_rename_done(&mut self, from: &str, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming = None;
-        if let Some(f) = self.focus.clone() {
+    fn rename_heard(&mut self, field: EntityId, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // One let go of already says nothing more.
+        if self.renaming.as_ref().is_none_or(|(_, n)| !n.is(field)) {
+            return;
+        }
+        self.rename_keep(cx);
+        if let Some(f) = self.focus.clone().filter(|_| back) {
             window.focus(&f, cx);
         }
-        let from = PathBuf::from(from);
+    }
+
+    /// A name being written goes on in the view come to, as that one has names.
+    fn names_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.view == View::Icons;
+        if let Some(name) = self.renaming.as_ref().map(|(_, n)| n.clone()).and_then(|n| n.turned(lines, Self::rename_heard, window, cx)) {
+            self.renaming = self.renaming.take().map(|(path, _)| (path, name));
+        }
+        if let Some(name) = self.naming.clone().and_then(|n| n.turned(lines, Self::naming_heard, window, cx)) {
+            self.naming = Some(name);
+        }
+    }
+
+    /// The name being written is the file's: at Return, and when it is left
+    /// for something else. One that cannot be a name, or none, leaves it the
+    /// one it had.
+    fn rename_keep(&mut self, cx: &mut Context<Self>) {
+        let Some((path, field)) = self.renaming.take() else { return };
+        let name = field.typed(cx).trim().to_string();
+        let from = PathBuf::from(&path);
         if name.is_empty() || name.contains('/') || (cfg!(windows) && name.contains('\\')) || Some(name.as_str()) == from.file_name().and_then(|n| n.to_str()) {
             return cx.notify();
         }
@@ -1662,11 +1743,50 @@ impl Browser {
             Ok(()) => {
                 self.host.moved(&from, Some(&to), cx);
                 self.did(disk::Kind::Renamed, vec![(from, to.clone())]);
-                self.chosen = vec![to.to_string_lossy().to_string()];
+                self.renamed_here(&path, &to.to_string_lossy(), &name);
             }
             Err(why) => self.picker_say(why, true, cx),
         }
         self.picker_reload(cx);
+    }
+
+    /// The new name in the rows there are, at once and where the old one
+    /// stood, with what was chosen and opened: the folder is read again after
+    /// it, and until then its old name stood there for a moment.
+    fn renamed_here(&mut self, from: &str, to: &str, name: &str) {
+        let (old, dir) = (step_name(from), parent_of(from).unwrap_or_default());
+        let named = |read: &mut Read| {
+            if let Read::Ready(l) = read {
+                let mut l2 = Listing::clone(l);
+                if let Some(e) = l2.entries.iter_mut().find(|e| e.name == old) {
+                    e.name = name.to_string();
+                }
+                *l = Rc::new(l2);
+            }
+        };
+        if self.path == dir {
+            named(&mut self.read);
+        }
+        if let Some(read) = self.kids.get_mut(&dir) {
+            named(read);
+        }
+        let now = |p: &str| carried(p, from, to);
+        for p in self.chosen.iter_mut().chain(self.trail.iter_mut()).chain(self.anchor.iter_mut()) {
+            *p = now(p);
+        }
+        self.open = self.open.drain().map(|p| now(&p)).collect();
+        self.col_scrolls = self.col_scrolls.drain().map(|(p, s)| (now(&p), s)).collect();
+        self.kids = self
+            .kids
+            .drain()
+            .map(|(p, read)| {
+                let read = match read {
+                    Read::Ready(l) if now(&l.path) != l.path => Read::Ready(Rc::new(Listing { path: now(&l.path), ..Listing::clone(&l) })),
+                    read => read,
+                };
+                (now(&p), read)
+            })
+            .collect();
     }
 
     /// ⌘Z and ⌘⇧Z: the last thing done to this computer's files here, taken back or done again, and what came back
@@ -1913,7 +2033,7 @@ impl Browser {
             }
         }
         let about = cmd && matches!(k.key.as_str(), "1" | "2" | "3" | "[" | "]" | "." | "w");
-        let typing = (saving && !about && k.key != "escape") || [self.search.as_ref(), self.naming.as_ref(), self.renaming.as_ref().map(|(_, i)| i)].into_iter().flatten().any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let typing = (saving && !about && k.key != "escape") || self.search.as_ref().is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window)) || [self.naming.as_ref(), self.renaming.as_ref().map(|(_, n)| n)].into_iter().flatten().any(|n| n.has_keys(window, cx));
         if typing {
             if k.key == "escape" {
                 if self.naming.take().is_some() || self.renaming.take().is_some() {
@@ -2049,6 +2169,8 @@ impl Browser {
                 s.update(cx, |s, cx| s.set_value("", window, cx));
             }
         }
+        self.names_turn(window, cx);
+        self.picker_name_made(window, cx);
         // Name's width at this draw: as dragged, else as the longest name
         // showing needs, between its default and its most; never more
         // than the pane leaves it, never under its least.
@@ -3115,21 +3237,7 @@ impl Browser {
             });
         let naming = self.renaming.as_ref().filter(|(p, _)| *p == r.path).map(|(_, i)| i.clone());
         let name: AnyElement = match naming {
-            Some(input) => div()
-                .flex_1()
-                .min_w_0()
-                .h(px(20.))
-                .px(px(4.))
-                .rounded(px(4.))
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.primary)
-                .flex()
-                .items_center()
-                .text_color(theme.foreground)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(Input::new(&input).appearance(false).bordered(false).px_0().text_size(px(13.)))
-                .into_any_element(),
+            Some(name) => name.in_row(&theme),
             None => div().flex_1().min_w_0().truncate().text_color(ink).child(title.clone()).into_any_element(),
         };
         let mut row = h_flex()
@@ -3242,7 +3350,7 @@ impl Browser {
 
     /// The row a new folder is named in, at the list's head, in the rows'
     /// columns; what went wrong in making it stands in its date's place.
-    fn picker_naming_row(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_naming_row(&self, name: &Name, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
         h_flex()
@@ -3255,7 +3363,7 @@ impl Browser {
             .child(div().w(px(TWIST_W)).flex_shrink_0())
             .child(icons::icon(self.host.icon("", true, false, dark), px(ICON_W)).flex_shrink_0())
             .child(div().w(px(ICON_GAP)).flex_shrink_0())
-            .child(div().w(px((self.name_now - TWIST_W - ICON_W - ICON_GAP).max(40.))).flex_shrink_0().h(px(20.)).px(px(4.)).rounded(px(4.)).border_1().border_color(theme.primary).flex().items_center().child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.))))
+            .child(div().w(px((self.name_now - TWIST_W - ICON_W - ICON_GAP).max(40.))).flex_shrink_0().flex().child(name.in_row(&theme)))
             .child(div().w(px(COL_GAP)).flex_shrink_0())
             .child(div().w(px(self.cols.size + COL_GAP + self.cols.date)).flex_shrink_0().truncate().text_size(px(12.)).text_color(theme.danger).children(self.naming_failed.clone()))
             .into_any_element()
@@ -3515,4 +3623,19 @@ fn count_rows(w: &Browser, dir: &str, entries: &[Entry]) -> usize {
         }
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried;
+
+    /// A folder given another name takes what is under it along, and nothing
+    /// whose name only begins the same.
+    #[test]
+    fn a_renamed_folder_carries_what_is_in_it() {
+        assert_eq!(carried("/a/old", "/a/old", "/a/new"), "/a/new");
+        assert_eq!(carried("/a/older/x", "/a/old", "/a/new"), "/a/older/x");
+        #[cfg(unix)]
+        assert_eq!(carried("/a/old/x/y", "/a/old", "/a/new"), "/a/new/x/y");
+    }
 }

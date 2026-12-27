@@ -120,11 +120,6 @@ impl DeckPane {
                 colored(&mut chart, with["set"].as_str().unwrap_or("colorful"));
                 "Change Colors"
             }
-            "axes.said" => {
-                let said = |i: usize| with["titles"][i].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-                chart.axis_titles = (said(0), said(1));
-                "Axis Titles"
-            }
             _ => return false,
         };
         let Some(id) = self.thing_shape().map(|s| s.id) else { return true };

@@ -364,14 +364,21 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
 }
 
+/// Whether a chart's bars lie, so its categories go up its side and its values along its foot. (Studio addition.)
+pub fn lies(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100)
+}
+
+/// The titles stand by their axes: where the bars lie the categories' is up the side, as Office has it. (Studio: upstream had it along the foot in every kind.)
 fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
+    let (across, up) = if lies(chart.kind) { (&chart.y_title, &chart.x_title) } else { (&chart.x_title, &chart.y_title) };
     let lh = AXIS_TITLE_SIZE * 1.4 + 2.0;
-    if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(t) = across.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         let t = ctx.fit(t, AXIS_TITLE_SIZE, area.w);
         ctx.text(area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
         area.h -= lh;
     }
-    if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(t) = up.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         let t = ctx.fit(t, AXIS_TITLE_SIZE, area.h);
         if !t.is_empty() {
             ctx.out.push(Prim::Text {

@@ -149,7 +149,6 @@ impl WordPane {
             "edges" => Asked::Edges,
             "watermark" => Asked::Watermark,
             "split" => Asked::Split,
-            "name" => Asked::Name,
             "mail-range" => Asked::Records,
             "citation" => Asked::Citation(of.parse().unwrap_or(1)),
             "number" => Asked::Number(of.into()),

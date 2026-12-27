@@ -9,6 +9,7 @@ use super::letters::Turned;
 use super::paint::{light, readable, rgb};
 use super::*;
 use crate::i18n::phrase;
+use crate::naming::chart::{Title, TITLES};
 use crate::menu::Entry;
 use crate::ribbon::row;
 
@@ -671,19 +672,8 @@ impl SheetPane {
     pub(super) fn write_in(&mut self, o: Object, window: &mut Window, cx: &mut Context<Self>) {
         let shape = self.shape_of(o).filter(|s| !matches!(s.kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::Icon | ShapeKind::Ink)).map(|s| s.text.clone());
         let Some(words) = shape.or_else(|| self.control_of(o).filter(|c| super::forms::has_words(c.kind)).map(|c| c.words.clone())) else { return };
-        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 40));
-        field.update(cx, |s, cx| {
-            let end = words.len();
-            s.set_value(words, window, cx);
-            s.focus(window, cx);
-            s.set_selected_range(0..end, cx);
-        });
-        let sub = cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::Blur) && window.is_window_active() {
-                this.words_done(false, window, cx);
-            }
-        });
-        self.inside = Some((o, field, sub));
+        let done: crate::naming::Done<Self> = |this, over, window, cx| this.words_done(over != crate::naming::Over::Left, window, cx);
+        self.inside = Some(crate::naming::Written::lines(o, &words.replace('\r', ""), true, done, window, cx));
         cx.notify();
     }
 
@@ -698,12 +688,12 @@ impl SheetPane {
 
     /// What was being written in a shape is its own.
     pub(super) fn keep_words(&mut self, cx: &mut Context<Self>) {
-        let Some((o, field, _)) = self.inside.take() else { return };
-        let words = field.read(cx).value().to_string();
+        let Some(written) = self.inside.take() else { return };
+        let (o, words) = (written.of, written.typed(cx));
         if self.control_of(o).is_some_and(|c| c.words != words) {
             self.run("control.format", json!({"id": o.id, "words": words}), cx);
         }
-        if self.shape_of(o).is_some_and(|s| s.text != words) {
+        if self.shape_of(o).is_some_and(|s| s.text.replace('\r', "") != words) {
             self.reshape(
                 o,
                 |s| {
@@ -716,37 +706,130 @@ impl SheetPane {
         cx.notify();
     }
 
-    pub(super) fn render_inside(&self, geo: &Geo, theme: &gpui_component::Theme) -> Option<AnyElement> {
-        let (o, field, _) = self.inside.as_ref()?;
-        let mut b = self.object_box(geo, *o)?;
-        let words = match self.control_of(*o) {
-            Some(c) => {
-                // Beside its box, or in the line of its frame.
-                let [x, y, w, h] = super::controls::words_room(c, (f32::from(b.size.width) / geo.k as f32, f32::from(b.size.height) / geo.k as f32));
-                let k = geo.k as f32;
-                b = Bounds::new(b.origin + point(px(x * k), px(y * k)), size(px(w * k), px(h * k)));
-                super::controls::letters(c) * k
+    /// What takes the presses and the keys while the words of a shape are written: they are painted by it (`paint_shape`, `paint_control`).
+    pub(super) fn render_inside(&self, geo: &Geo, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let written = self.inside.as_ref()?;
+        let b = self.object_box(geo, written.of)?;
+        let words = match self.control_of(written.of) {
+            Some(c) => super::controls::letters(c),
+            None => self.shape_of(written.of)?.format.font_size.unwrap_or(11.),
+        } * geo.k as f32;
+        let done: crate::naming::Done<Self> = |this, over, window, cx| this.words_done(over != crate::naming::Over::Left, window, cx);
+        Some(written.layer(b, px(words), px(words * 1.25), done, cx))
+    }
+
+    // -- a chart's titles
+
+    /// The chart as it is drawn, and which part of it is the title being written, with what is seen of it.
+    fn chart_drawn(&self, b: &data::BookData, chart: &Chart, (wide, tall): (f32, f32), family: &SharedString, window: &Window, cx: &App) -> (Vec<gridcraft_chart::Prim>, Option<(usize, crate::naming::Shown)>) {
+        struct Set<'a>(&'a Window, SharedString);
+        impl gridcraft_chart::Measure for Set<'_> {
+            fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
+                let mut f = font(self.1.clone());
+                f.weight = if bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+                let run = TextRun { len: text.len(), font: f, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+                self.0.text_system().shape_line(text.to_string().replace('\n', " ").into(), px(size), &[run], None).width().into()
             }
-            None => self.shape_of(*o)?.format.font_size.unwrap_or(11.) * geo.k as f32,
-        };
-        Some(
-            div()
-                .id("sheet-words")
-                .absolute()
-                .left(b.left())
-                .top(b.top())
-                .w(b.size.width)
-                .min_h(b.size.height)
-                .occlude()
-                .bg(theme.background)
-                .border_2()
-                .border_color(theme.primary)
-                .rounded(px(3.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .child(Textarea::new(field).with_size(gpui_component::Size::Size(px(words / 0.875))).appearance(false).bordered(false))
-                .into_any_element(),
-        )
+        }
+        let data = gridcraft_chart::resolve(b.wb(), b.ix(), chart);
+        let set = Set(window, family.clone());
+        let over = self.titled.as_ref().filter(|w| w.of.0 == Object { what: What::Chart, id: chart.id });
+        match over.and_then(|w| crate::naming::chart::written(chart, &data, (wide, tall), &set, w.of.1, w, cx)) {
+            Some((prims, n, shown)) => (prims, Some((n, shown))),
+            None => (gridcraft_chart::render(chart, &data, wide, tall, &set), None),
+        }
+    }
+
+    /// The workbook's own face, which a chart's words are in, as Excel's are.
+    fn chart_face(&self, b: &data::BookData, theme: &gpui_component::Theme, window: &Window) -> SharedString {
+        crate::office_faces::family(&SharedString::from(b.wb().theme.minor_font.clone()), window).unwrap_or_else(|| theme.font_family.clone())
+    }
+
+    /// Where a chart's titles are, in the window.
+    fn titles_of(&self, o: Object, window: &Window, cx: &App) -> Vec<(Title, Bounds<Pixels>)> {
+        let (Some(b), Some(chart)) = (self.data.book(), self.chart_of(o)) else { return Vec::new() };
+        let geo = self.geo();
+        let Some(place) = self.object_box(&geo, o) else { return Vec::new() };
+        let (k, corner) = (geo.k as f32, self.frame.get().origin + place.origin);
+        let family = self.chart_face(b, cx.theme(), window);
+        let data = gridcraft_chart::resolve(b.wb(), b.ix(), chart);
+        let (prims, over) = self.chart_drawn(b, chart, (f32::from(place.size.width) / k, f32::from(place.size.height) / k), &family, window, cx);
+        TITLES
+            .into_iter()
+            .filter_map(|title| {
+                let written = self.titled.as_ref().is_some_and(|w| w.of == (o, title));
+                let n = over.as_ref().filter(|_| written).map(|(n, _)| *n).or_else(|| crate::naming::chart::find(&prims, title, &title.words(chart, &data)))?;
+                let gridcraft_chart::Prim::Text { x, y, text, size: s, .. } = &prims[n] else { return None };
+                let run = TextRun { len: text.len(), font: font(family.clone()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+                // No narrower than a hand can press, and as long as there is room for while it is written.
+                let long = f32::from(window.text_system().shape_line(text.clone().into(), px(*s), &[run], None).width()).max(24.) + 8.;
+                let (long, tall) = (if written { long + 60. } else { long }, s * 1.6);
+                let [left, top, w, h] = match title {
+                    Title::Chart => [x - long / 2., y - s * 0.2, long, tall],
+                    Title::Across => [x - long / 2., y - s * 1.4, long, tall],
+                    Title::Up => [x - s * 0.2, y - long / 2., tall, long],
+                };
+                Some((title, Bounds::new(corner + point(px(left * k), px(top * k)), size(px(w * k), px(h * k)))))
+            })
+            .collect()
+    }
+
+    pub(super) fn title_at(&self, o: Object, at: Point<Pixels>, window: &Window, cx: &App) -> Option<Title> {
+        self.titles_of(o, window, cx).into_iter().find(|(_, b)| b.contains(&at)).map(|(title, _)| title)
+    }
+
+    /// One of a chart's titles written over where it is, and made where there is none.
+    pub(super) fn write_title(&mut self, o: Object, title: Title, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(b), Some(chart)) = (self.data.book(), self.chart_of(o)) else { return };
+        if b.sheet().is_protected() {
+            return self.say(t("This sheet is protected."), cx);
+        }
+        let now = title.words(chart, &gridcraft_chart::resolve(b.wb(), b.ix(), chart));
+        let words = if now.is_empty() { t(if title == Title::Chart { "Chart Title" } else { "Axis Title" }).to_string() } else { now };
+        self.titled = Some(crate::naming::Written::line((o, title), &words, Self::title_done, window, cx));
+        cx.notify();
+    }
+
+    fn title_done(&mut self, over: crate::naming::Over, window: &mut Window, cx: &mut Context<Self>) {
+        if over != crate::naming::Over::Undone {
+            self.keep_title(cx);
+        }
+        if self.titled.take().is_some() && over != crate::naming::Over::Left {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether a title being written says something else than the chart does.
+    pub(super) fn title_new(&self, cx: &App) -> bool {
+        let Some((w, b)) = self.titled.as_ref().zip(self.data.book()) else { return false };
+        self.chart_of(w.of.0).is_some_and(|c| w.of.1.words(c, &gridcraft_chart::resolve(b.wb(), b.ix(), c)) != w.typed(cx).trim())
+    }
+
+    /// What is written so far is the chart's, and goes on being written.
+    pub(super) fn keep_title(&mut self, cx: &mut Context<Self>) {
+        // One with its only row's name for a title keeps it by that until another is written.
+        let Some(written) = self.titled.as_ref().filter(|_| self.title_new(cx)) else { return };
+        let ((o, title), words) = (written.of, written.typed(cx).trim().to_string());
+        if title == Title::Chart {
+            return drop(self.run("chart.set", json!({"chart": o.id, "title": words}), cx));
+        }
+        self.mind();
+        let Some(b) = self.data.book_mut() else { return };
+        let ix = b.ix();
+        b.change("Axis Titles", |wb| {
+            let Some(c) = wb.sheets.get_mut(ix).map(Arc::make_mut).and_then(|s| s.charts.iter_mut().find(|c| c.id == o.id)) else { return false };
+            *(if title.of_categories(c.kind) { &mut c.x_title } else { &mut c.y_title }) = Some(words).filter(|w| !w.is_empty());
+            true
+        });
+        self.after(cx);
+    }
+
+    pub(super) fn render_title(&self, geo: &Geo, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let written = self.titled.as_ref()?;
+        let (_, b) = self.titles_of(written.of.0, window, cx).into_iter().find(|(title, _)| *title == written.of.1)?;
+        let words = if written.of.1 == Title::Chart { 14. } else { 10. } * geo.k as f32;
+        Some(written.layer(Bounds::new(b.origin - self.frame.get().origin, b.size), px(words), px(words * 1.25), Self::title_done, cx))
     }
 
     pub(super) fn object_menu(&self) -> Vec<Entry> {
@@ -829,7 +912,7 @@ impl SheetPane {
                 }
                 What::Shape => {
                     if let Some(shape) = s.shapes.iter().find(|x| x.id == of.id) {
-                        self.paint_shape(shape, turn, p, k, &b.wb().theme, self.inside.as_ref().is_some_and(|i| i.0 == of), theme, window, cx);
+                        self.paint_shape(shape, turn, p, k, &b.wb().theme, self.inside.as_ref().filter(|w| w.of == of), theme, window, cx);
                     }
                 }
                 What::Slicer => {
@@ -938,14 +1021,14 @@ impl SheetPane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_shape(&self, shape: &Shape, turn: gridcraft_model::Turned, p: Bounds<Pixels>, k: f32, book: &gridcraft_model::Theme, written: bool, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_shape(&self, shape: &Shape, turn: gridcraft_model::Turned, p: Bounds<Pixels>, k: f32, book: &gridcraft_model::Theme, written: Option<&crate::naming::Written<Object>>, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         if !shape.format.group.is_empty() {
             let whole = Shape { format: gridcraft_model::ShapeFormat { place: turn, ..shape.format.clone() }, ..shape.clone() };
             for (n, (p, turn, what)) in super::art::members(&whole, p).enumerate() {
                 match what {
                     // A picture in a group is kept under a number of its own.
                     gridcraft_model::Member::Picture(i) => self.paint_picture(i, (shape.id << 12) ^ (n as u32 + 1) ^ 0x8000_0000, turn, p, k, book, window, cx),
-                    gridcraft_model::Member::Shape(s) => self.paint_shape(s, turn, p, k, book, false, theme, window, cx),
+                    gridcraft_model::Member::Shape(s) => self.paint_shape(s, turn, p, k, book, None, theme, window, cx),
                 }
             }
             return;
@@ -1052,8 +1135,13 @@ impl SheetPane {
                 }
             }
         }
-        if written || shape.text.is_empty() || lines || shape.kind == ShapeKind::Ink {
+        // Words being written are painted as those that are read, and the caret among them.
+        let text = written.map_or_else(|| shape.text.replace('\r', ""), |w| w.typed(cx));
+        if (written.is_none() && text.is_empty()) || lines || shape.kind == ShapeKind::Ink {
             return;
+        }
+        if let Some(written) = written {
+            written.anew();
         }
         let (f, boxed) = (&shape.format, shape.kind == ShapeKind::TextBox);
         let words = px(f.font_size.unwrap_or(11.) * k);
@@ -1075,13 +1163,13 @@ impl SheetPane {
             Bounds::new(p.origin + point(px(r.x0 as f32 * k), px(r.y0 as f32 * k)), size(px((r.x1 - r.x0) as f32 * k), px((r.y1 - r.y0) as f32 * k)))
         });
         if turn.angle != 0. {
-            return self.paint_turned_words(shape, turn.angle, (p, middle), k, ink, &face.family, window);
+            return self.paint_turned_words(shape, &text, written, turn.angle, (p, middle), k, ink, &face.family, window, cx);
         }
         let pad = px(5. * k);
         let room = (p.size.width - pad * 2.).max(px(4.));
-        let text = SharedString::from(shape.text.replace('\r', ""));
+        let text = SharedString::from(text);
         let run = TextRun { len: text.len(), font: face, color: ink, background_color: None, underline: None, strikethrough: None };
-        let Ok(lines) = window.text_system().shape_text(text, words, &[run], Some(room), None) else { return };
+        let Ok(lines) = window.text_system().shape_text(text.clone(), words, &[run], Some(room), None) else { return };
         let tall = words * 1.25;
         let h: Pixels = lines.iter().map(|l| l.size(tall).height).fold(px(0.), |a, b| a + b);
         let top = match f.anchor.unwrap_or(if boxed { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle }) {
@@ -1096,24 +1184,31 @@ impl SheetPane {
         };
         let mut at = point(p.left() + pad, top);
         window.with_content_mask(Some(ContentMask { bounds: p }), |window| {
+            let mut from = 0;
             for l in lines {
                 let h = l.size(tall).height;
                 let _ = l.paint(at, tall, align, Some(Bounds::new(at, size(room, h))), window, cx);
-                at.y += h;
+                if let Some(written) = written {
+                    rows_of(&l, &text, from, at, room, align, tall, words).into_iter().for_each(|r| written.put(r));
+                }
+                (from, at.y) = (from + l.len() + 1, at.y + h);
+            }
+            if let Some(written) = written {
+                written.paint(ink, window, cx);
             }
         });
     }
 
     /// The words of a shape that is turned, a line at a time.
     #[allow(clippy::too_many_arguments)]
-    fn paint_turned_words(&self, shape: &Shape, angle: f32, (p, middle): (Bounds<Pixels>, Point<Pixels>), k: f32, ink: Hsla, family: &SharedString, window: &mut Window) {
+    fn paint_turned_words(&self, shape: &Shape, text: &str, written: Option<&crate::naming::Written<Object>>, angle: f32, (p, middle): (Bounds<Pixels>, Point<Pixels>), k: f32, ink: Hsla, family: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let f = &shape.format;
         let size = f.font_size.unwrap_or(11.) * k;
         let set = |text: &str| Turned { text: "", family, size, bold: f.bold, italic: f.italic, ink, turn: angle.to_radians() }.of(text);
         let (pad, room) = (5. * k, f32::from(p.size.width) - 10. * k);
         // Broken at the spaces, as wide as there is room for.
         let mut lines: Vec<String> = vec![];
-        for part in shape.text.split('\n') {
+        for part in text.split('\n') {
             let mut line = String::new();
             for word in part.split_inclusive(' ') {
                 let longer = format!("{line}{word}");
@@ -1133,8 +1228,9 @@ impl SheetPane {
             ShapeTextAnchor::Middle => f32::from(p.center().y) - whole / 2.,
             ShapeTextAnchor::Bottom => f32::from(p.bottom()) - pad - whole,
         };
-        for (i, line) in lines.iter().enumerate() {
-            let line = line.trim_end();
+        let mut from = 0;
+        for (i, whole) in lines.iter().enumerate() {
+            let line = whole.trim_end();
             let long = set(line);
             let x = match f.align.unwrap_or(if boxed { ShapeTextAlign::Left } else { ShapeTextAlign::Center }) {
                 ShapeTextAlign::Left => f32::from(p.left()) + pad + long / 2.,
@@ -1142,7 +1238,17 @@ impl SheetPane {
                 ShapeTextAlign::Right => f32::from(p.right()) - pad - long / 2.,
             };
             let at = super::art::about(point(px(x), px(top + tall * (i as f32 + 0.5))), middle, angle);
-            Turned { text: line, family, size, bold: f.bold, italic: f.italic, ink, turn: angle.to_radians() }.paint(at, window);
+            let turned = Turned { text: line, family, size, bold: f.bold, italic: f.italic, ink, turn: angle.to_radians() };
+            turned.paint(at, window);
+            if let Some(written) = written {
+                written.put(crate::naming::Row::new(from, whole, turned.corner(at), turned.turn, turned.tall(), size, |i| set(&whole[..i])));
+                from += whole.len();
+                // Past the break between two of them.
+                from += usize::from(text[from..].starts_with('\n'));
+            }
+        }
+        if let Some(written) = written {
+            written.paint(ink, window, cx);
         }
     }
 
@@ -1200,28 +1306,19 @@ impl SheetPane {
     #[allow(clippy::too_many_arguments)]
     fn paint_chart(&self, b: &data::BookData, chart: &gridcraft_model::Chart, p: Bounds<Pixels>, k: f32, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         use gridcraft_chart::Prim;
-        struct Set<'a>(&'a Window, SharedString);
-        impl gridcraft_chart::Measure for Set<'_> {
-            fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-                let mut f = font(self.1.clone());
-                f.weight = if bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-                let run = TextRun { len: text.len(), font: f, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-                self.0.text_system().shape_line(text.to_string().replace('\n', " ").into(), px(size), &[run], None).width().into()
-            }
-        }
-        let wb = b.wb();
-        let data = gridcraft_chart::resolve(wb, b.ix(), chart);
         let (wide, tall) = (f32::from(p.size.width) / k, f32::from(p.size.height) / k);
-        // Its words are in the workbook's own face, as Excel's are.
-        let family = crate::office_faces::family(&SharedString::from(wb.theme.minor_font.clone()), window).unwrap_or_else(|| theme.font_family.clone());
-        let prims = gridcraft_chart::render(chart, &data, wide, tall, &Set(window, family.clone()));
+        let family = self.chart_face(b, theme, window);
+        let (prims, over) = self.chart_drawn(b, chart, (wide, tall), &family, window, cx);
         // The ground it stands on is the card's.
-        let prims: Vec<Prim> = prims.into_iter().filter(|p| !matches!(p, Prim::Rect { w, h, .. } if *w >= wide - 1. && *h >= tall - 1.)).collect();
-        self.paint_prims(&prims, p, k, &family, theme, window, cx);
+        let ground = |p: &Prim| matches!(p, Prim::Rect { w, h, .. } if *w >= wide - 1. && *h >= tall - 1.);
+        let over = over.map(|(n, shown)| (n - prims[..n].iter().filter(|p| ground(p)).count(), shown));
+        let prims: Vec<Prim> = prims.into_iter().filter(|p| !ground(p)).collect();
+        self.paint_prims(&prims, over.as_ref(), p, k, &family, theme, window, cx);
     }
 
-    /// A chart's parts, in a frame of the drawing.
-    pub(super) fn paint_prims(&self, prims: &[gridcraft_chart::Prim], p: Bounds<Pixels>, k: f32, family: &SharedString, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    /// A chart's parts, in a frame of the drawing. `over` is the title being written, by its place among them.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_prims(&self, prims: &[gridcraft_chart::Prim], over: Option<&(usize, crate::naming::Shown)>, p: Bounds<Pixels>, k: f32, family: &SharedString, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
         let dark = theme.mode.is_dark();
         // A chart's grays and blacks are the appearance's; its colors are
@@ -1254,7 +1351,8 @@ impl SheetPane {
         };
         let round = |cx_: f32, cy: f32, r: f32| -> Vec<[f32; 2]> { (0..32).map(|i| { let a = i as f32 / 32. * std::f32::consts::TAU; [cx_ + r * a.cos(), cy + r * a.sin()] }).collect() };
         window.with_content_mask(Some(ContentMask { bounds: p }), |window| {
-            for prim in prims {
+            for (n, prim) in prims.iter().enumerate() {
+                let over = over.filter(|o| o.0 == n).and_then(|o| Some((&o.1, self.titled.as_ref()?)));
                 match prim {
                     Prim::Rect { x, y, w, h, fill: f, stroke, radius } => {
                         let r = Bounds::new(at(*x, *y), size(px(w * k), px(h * k)));
@@ -1302,7 +1400,13 @@ impl SheetPane {
                             let along = match h { H::Left => room / 2., H::Center => 0., H::Right => -room / 2. };
                             let across = match v { V::Top => s * k * 0.6, V::Middle => 0., V::Bottom => -s * k * 0.6 };
                             let o = at(*x, *y);
-                            turned.paint(point(o.x + px(along * cos - across * sin), o.y + px(along * sin + across * cos)), window);
+                            let middle = point(o.x + px(along * cos - across * sin), o.y + px(along * sin + across * cos));
+                            turned.paint(middle, window);
+                            if let Some((shown, written)) = over {
+                                written.anew();
+                                written.put(shown.row(turned.corner(middle), *rotation, turned.tall(), s * k, |i| turned.of(&words[..i])));
+                                written.paint(ink(*color), window, cx);
+                            }
                             continue;
                         }
                         let mut f = font(family.clone());
@@ -1315,11 +1419,36 @@ impl SheetPane {
                         let x = match h { H::Left => o.x, H::Center => o.x - line.width() / 2., H::Right => o.x - line.width() };
                         let y = match v { V::Top => o.y, V::Middle => o.y - tall / 2., V::Bottom => o.y - tall };
                         let _ = line.paint(point(x, y), tall, TextAlign::Left, None, window, cx);
+                        if let Some((shown, written)) = over {
+                            written.anew();
+                            written.put(shown.row(point(x, y), 0., tall.into(), words.into(), |i| line.x_for_index(i).into()));
+                            written.paint(ink(*color), window, cx);
+                        }
                     }
                 }
             }
         });
     }
+}
+
+/// Where the lines of words are that the window broke by itself, `from` the byte they begin at.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rows_of(l: &gpui::WrappedLine, text: &str, from: usize, at: Point<Pixels>, room: Pixels, align: TextAlign, tall: Pixels, words: Pixels) -> Vec<crate::naming::Row> {
+    let set = &l.unwrapped_layout;
+    let mut ends: Vec<usize> = l.wrap_boundaries().iter().map(|b| set.runs[b.run_ix].glyphs[b.glyph_ix].index).collect();
+    ends.push(l.len());
+    let (mut out, mut a) = (Vec::new(), 0);
+    for (n, z) in ends.into_iter().enumerate() {
+        let (first, last) = (set.x_for_index(a), set.x_for_index(z));
+        let left = match align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => (room - (last - first)) / 2.,
+            TextAlign::Right => room - (last - first),
+        };
+        out.push(crate::naming::Row::new(from + a, &text[from + a..from + z], at + point(left, tall * n as f32), 0., tall.into(), words.into(), |i| (set.x_for_index(a + i) - first).into()));
+        a = z;
+    }
+    out
 }
 
 /// A picture of the workbook's, as the window draws one.

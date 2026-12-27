@@ -69,6 +69,7 @@ mod slides;
 mod stage;
 mod strip;
 mod things;
+mod titles;
 mod tools;
 mod view;
 mod within;
@@ -391,6 +392,13 @@ pub struct DeckPane {
     notes_pull: Option<(Pixels, f32)>,
     notes_at: Rc<Cell<Bounds<Pixels>>>,
     anchors: crate::widgets::Anchors,
+    /// The section whose name is written in its head.
+    part_named: Option<crate::naming::Naming<usize>>,
+    /// A chart's title being written over on its slide.
+    titles: titles::Titles,
+    /// How many words each slide has, for the foot.
+    #[allow(clippy::type_complexity)]
+    counted: std::cell::RefCell<HashMap<*const deckcraft_model::Slide, (Arc<deckcraft_model::Slide>, usize)>>,
     pub(crate) picker: Entity<Picker>,
     fonts: Arc<Vec<String>>,
     /// The layouts' pictures in the list of them.
@@ -594,6 +602,9 @@ impl DeckPane {
             notes_pull: None,
             notes_at: Default::default(),
             anchors: Default::default(),
+            part_named: None,
+            titles: Default::default(),
+            counted: Default::default(),
             picker,
             fonts: Default::default(),
             layouts: Vec::new(),
@@ -696,7 +707,7 @@ impl DeckPane {
     }
 
     pub fn dirty(&self) -> bool {
-        self.whole().is_some_and(|d| d.is_dirty())
+        self.titles.new.get() || self.whole().is_some_and(|d| d.is_dirty())
     }
 
     /// The deck as it stands, for the drafts: its slides are shared with this
@@ -772,6 +783,7 @@ impl DeckPane {
     /// be written to the end, are written before this answers.
     fn write(&mut self, to: &Path, to_the_end: bool, cx: &mut Context<Self>) -> Result<(), String> {
         self.settle_composing();
+        self.keep_title(cx);
         if let Some(running) = &self.saving {
             if !to_the_end {
                 self.again = true;
@@ -1522,6 +1534,10 @@ impl DeckPane {
     /// is here is what a Mac has its own way and what a press of a key
     /// would do to a slide nobody chose.
     fn stage_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A title has the keys while it is written.
+        if self.titles.over.is_some() {
+            return;
+        }
         if crate::ink::key(self, e, window, cx) {
             cx.stop_propagation();
             return;
@@ -2665,6 +2681,7 @@ impl DeckPane {
         let pulling = self.notes_pull.is_some();
         div()
             .id("deck-notes")
+            .bg(crate::look::sheet_ground(&theme))
             .relative()
             .w_full()
             .h(px(h))

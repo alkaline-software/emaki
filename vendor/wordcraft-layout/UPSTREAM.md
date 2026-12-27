@@ -54,6 +54,7 @@ Each is marked `(Studio addition.)` where it is made.
 46. **A drop cap stands on its line's own height** (`Cap`, `ParaLayout::cap`): what of it is taller than its paragraph is gone round by the next.
 47. **A cell cuts a paragraph's box at its sides** (`in_cell`), whose own borders are what is seen there.
 48. **Simple Markup** (`DisplayOptions::simple`, `SIMPLE_BAR`, `changed_lines` in `display.rs`): with the markup off, a red bar beside each line with a change, those that only lost words among them; comments keep their shade. Where the bars are is asked for by a press on one.
+49. **A graphic's words fall back** (`display::caption_runs`): a letter its face lacks is drawn in the face the body's words fall back to, where upstream drew an empty box, as in a chart titled in Chinese.
 
 ## Taking a newer one
 

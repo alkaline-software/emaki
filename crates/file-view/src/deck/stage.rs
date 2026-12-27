@@ -653,7 +653,7 @@ impl DeckPane {
         }
         let tool = self.session.tool.kind != ToolKind::Select;
         let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
-        if !tool && self.thing_pressed(p, e.click_count, window, cx) {
+        if !tool && (self.title_pressed(p, e, window, cx) || self.thing_pressed(p, e.click_count, window, cx)) {
             return;
         }
         if let Some(n) = self.guide_under(p, tol).filter(|_| !tool && e.click_count == 1) {
@@ -1359,7 +1359,7 @@ impl DeckPane {
         // As it is seen: with the words nobody took on it.
         let seen = self.seen();
         let bare = self.bare_deck(cx);
-        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(bare).or(self.deck().cloned()).map(|d| self.drawn(d)) else { return div().into_any_element() };
+        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(bare).or(self.deck().cloned()).map(|d| self.titled(self.drawn(d), cx)) else { return div().into_any_element() };
         let at = self.slide();
         let (left, top, scale) = self.stands();
         let (sw, sh) = (deck.slide_size.width as f32 * scale, deck.slide_size.height as f32 * scale);
@@ -1443,6 +1443,7 @@ impl DeckPane {
                 for m in &marks {
                     m.paint(&to, window, cx);
                 }
+                entity.update(cx, |this, cx| this.paint_title(b.origin, scale, window, cx));
                 if let Some((a, z)) = spot {
                     let (a, z) = (to(a), to(z));
                     window.handle_input(&focus, ElementInputHandler::new(Bounds::new(a, size(px(1.5), (z.y - a.y).max(px(8.)))), entity.clone()), cx);
@@ -1465,6 +1466,7 @@ impl DeckPane {
             self.said_mark(i, (c.x as f32 * scale + beside).clamp(0., sw - 24.), (c.y as f32 * scale).clamp(0., sh - 24.), &theme, cx)
         }).collect();
         let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).children(self.crop_pale(scale)).children(preview).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
+            .children(self.render_title(scale, cx))
             .children(self.link_over.as_ref().filter(|(_, words)| !words.is_empty()).map(|(r, words)| {
                 let at = |v: f64| px(v as f32 * scale);
                 crate::links::label(SharedString::from(format!("deck-link-{}-{}", r.x0, r.y0)), Bounds::from_corners(point(at(r.x0), at(r.y0)), point(at(r.x1), at(r.y1))), words.clone())
@@ -1487,7 +1489,10 @@ impl DeckPane {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::menu))
             // Heard here and not while a drag is drawn alone: a quick press
             // is let go before there is a frame with it.
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                this.lift(e.position, &e.modifiers, cx);
+                this.title_let_go(e.position, window, cx);
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| this.hover(e, window, cx)))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.wheel(e, cx)))

@@ -12,6 +12,9 @@ pub(super) const CURSOR_WIDTH: Pixels = px(2.);
 pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
 /// The caret's height, as a share of the size of the words. (Studio addition.)
 pub(super) const CARET: f32 = 1.2;
+/// How tall what is chosen in a field of one line is lit, by its letters' size:
+/// their own room, whatever the line has. (Studio addition.)
+pub(super) const CHOSEN: f32 = 1.32;
 
 /// Application-wide caret visibility policy.
 ///

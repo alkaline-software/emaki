@@ -1837,6 +1837,14 @@ impl Editor {
         self.focused && self.mode != Mode::Reading
     }
 
+    /// It is drawn in another window from here on, whose word on the keyboard
+    /// it goes by: asked for again at the next draw.
+    pub(crate) fn move_window(&mut self, cx: &mut Context<Self>) {
+        self.focus_subs = None;
+        self.window = None;
+        cx.notify();
+    }
+
     /// The keyboard came or went: the marks around the caret show only
     /// while it is here, the caret begins to blink as it arrives, and the
     /// view around is told.

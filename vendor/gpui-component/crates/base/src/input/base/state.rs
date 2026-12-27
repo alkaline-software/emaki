@@ -618,6 +618,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
+    /// See `set_in_place`. (Studio.)
+    pub(super) in_place: bool,
     pub(super) masked: bool,
     /// ↑ and ↓ in a field of one line are what stands around it to answer: a
     /// list it searches, a number it steps (`pass_arrows`). (Studio
@@ -765,6 +767,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) emit_events: bool,
 
     _subscriptions: Vec<Subscription>,
+    /// The window it stands in, and what it hears of it. (Studio.)
+    _heard: (gpui::AnyWindowHandle, Vec<Subscription>),
 
     pub(super) auto_scroll: AutoScroll,
 }
@@ -1012,7 +1016,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.last_layout.is_some() {
             return;
         }
-        let wrap_width = (width - RIGHT_MARGIN).max(px(1.));
+        let wrap_width = (width - self.right_margin()).max(px(1.));
         self.display_map.set_font(font, font_size, cx);
         self.display_map
             .set_tab_size(self.mode.tab_size().tab_size, cx);
@@ -1095,8 +1099,42 @@ impl<M: InputModeKind> InputBaseState<M> {
             .code_actions(code_actions)
     }
 
+    /// The words stand where the same words stood before they were written in:
+    /// nothing is kept free after them but the caret's own room. (Studio
+    /// addition.)
+    pub fn set_in_place(&mut self, in_place: bool, cx: &mut Context<Self>) {
+        if self.in_place != in_place {
+            self.in_place = in_place;
+            cx.notify();
+        }
+    }
+
+    /// How tall a line is. In place it is what gpui's own text has, to the
+    /// screen's pixel, where the window's is to the whole point: the letters
+    /// stood half a point lower as a name was written in. (Studio.)
+    pub(super) fn line_height_in(&self, window: &Window) -> Pixels {
+        if !self.in_place {
+            return window.line_height();
+        }
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        window.pixel_snap(style.line_height.to_pixels(size.into(), window.rem_size()))
+    }
+
+    /// The room kept free after a line's end. (Studio.) Lines in place have two
+    /// whole points, a point at each side of centered ones: half of a caret's
+    /// point and a half is no pixel, and the words stood that much aside.
+    pub(super) fn right_margin(&self) -> Pixels {
+        match (self.in_place, self.is_single_line()) {
+            (true, true) => CURSOR_WIDTH,
+            (true, false) => px(2.),
+            _ => RIGHT_MARGIN,
+        }
+    }
+
     pub fn set_text_align(&mut self, text_align: TextAlign, cx: &mut Context<Self>) {
-        if !self.is_single_line() || self.text_align == text_align {
+        // Lines written in place are centered as they were. (Studio.)
+        if !(self.is_single_line() || self.in_place) || self.text_align == text_align {
             return;
         }
 
@@ -1144,6 +1182,46 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Build the engine. Each mode's own `new` sets its layout on top of this.
+    /// What it hears of the window it stands in: the keyboard's coming and
+    /// going, and the window's own. (Studio: upstream has these among the rest
+    /// of `new_in_mode`.)
+    fn hear(focus_handle: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> (gpui::AnyWindowHandle, Vec<Subscription>) {
+        let heard = vec![
+            // Blink the cursor when the window is active, pause when it's not.
+            cx.observe_window_activation(window, |input, window, cx| {
+                if !window.is_window_active() {
+                    input.cancel_mouse_gesture(cx);
+                }
+                if window.is_window_active() {
+                    let focus_handle = input.focus_handle.clone();
+                    if focus_handle.is_focused(window) {
+                        input.blink_cursor.update(cx, |blink_cursor, cx| {
+                            blink_cursor.start(cx);
+                        });
+                    }
+                }
+            }),
+            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
+            cx.on_focus(focus_handle, window, Self::on_focus),
+            cx.on_blur(focus_handle, window, Self::on_blur),
+        ];
+        (window.window_handle(), heard)
+    }
+
+    /// Drawn in another window than the one it was made in, it hears that one
+    /// from then on: a field that ends as it loses the keyboard stayed open
+    /// after its view went to another window. (Studio addition.)
+    pub(super) fn stand_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._heard.0 == window.window_handle() {
+            return;
+        }
+        let focus = self.focus_handle.clone();
+        self._heard = Self::hear(&focus, window, cx);
+        if focus.is_focused(window) {
+            self.on_focus(window, cx);
+        }
+    }
+
     fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let blink_cursor = cx.new(BlinkCursor::new);
@@ -1163,24 +1241,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             }),
             // Observe the blink cursor to repaint the view when it changes.
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
-            // Blink the cursor when the window is active, pause when it's not.
-            cx.observe_window_activation(window, |input, window, cx| {
-                if !window.is_window_active() {
-                    input.cancel_mouse_gesture(cx);
-                }
-                if window.is_window_active() {
-                    let focus_handle = input.focus_handle.clone();
-                    if focus_handle.is_focused(window) {
-                        input.blink_cursor.update(cx, |blink_cursor, cx| {
-                            blink_cursor.start(cx);
-                        });
-                    }
-                }
-            }),
-            cx.observe_window_bounds(window, |input, _, cx| input.cancel_mouse_gesture(cx)),
-            cx.on_focus(&focus_handle, window, Self::on_focus),
-            cx.on_blur(&focus_handle, window, Self::on_blur),
         ];
+        let _heard = Self::hear(&focus_handle, window, cx);
 
         let text_style = window.text_style();
 
@@ -1224,6 +1286,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             disabled: false,
             readonly: false,
             text_align: TextAlign::Left,
+            in_place: false,
             masked: false,
             arrows_pass: false,
             kept_secret: false,
@@ -1299,6 +1362,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_fade: Rc::new(std::cell::Cell::new((false, None))),
             emit_events: true,
             _subscriptions,
+            _heard,
             _pending_update: false,
             cursor_line_end_affinity: false,
             auto_scroll: AutoScroll::default(),
@@ -4196,7 +4260,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // For Right alignment use 0 margin: the cursor indicator is clamped inside bounds
         // in layout_cursors, so shifting the text here would cause a first-click visual jump.
         let safety_margin = match last_layout.text_align {
-            TextAlign::Left => RIGHT_MARGIN,
+            TextAlign::Left => self.right_margin(),
             TextAlign::Right => px(0.),
             TextAlign::Center => CURSOR_WIDTH,
         };

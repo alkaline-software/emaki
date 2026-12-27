@@ -18,6 +18,7 @@ use crate::widgets::mix;
 pub(crate) mod on_paper;
 
 /// A cell as it is drawn.
+#[derive(Clone)]
 struct Look {
     text: String,
     ink: Option<Hsla>,
@@ -224,18 +225,49 @@ pub(super) struct Hand {
     pub ink: Hsla,
     pub ground: Hsla,
     stand: u8,
+    /// The side its words are at: 0 the left, 1 neither, 2 the right.
+    side: u8,
+    look: Look,
+}
+
+/// Where what is written in a cell stands, from the cell's left and top.
+pub(super) struct Stand {
+    pub left: Pixels,
+    pub top: Pixels,
+    /// How wide it is, and how tall each line of it.
+    pub wide: Pixels,
+    pub line: Pixels,
+    /// It goes on in a new line at the cell's side.
+    pub wraps: bool,
 }
 
 impl Hand {
-    /// From the cell's top to its words, so many lines of them.
-    pub fn top(&self, cell: Pixels, lines: usize) -> Pixels {
-        let h = self.tall * lines as f32;
-        match self.stand {
+    /// Where `words` stand in a cell so large, `k` the zoom: on the pixels they have as they are only read.
+    pub fn stand(&self, words: &str, cell: Size<Pixels>, k: f32, window: &mut Window) -> Stand {
+        let room = cell.width - self.left;
+        let (line, tall, wide) = match self.look.wrap {
+            true => {
+                let measure = super::fit::Face::new(self.look.family.as_deref().unwrap_or_default(), self.look.size, self.look.bold, self.look.italic);
+                let lines = Look { runs: Vec::new(), ..self.look.clone() }.broken(words, &measure, (f32::from(cell.width - px(self.look.indent * k)) / k).round());
+                let one = px(measure.line() * k);
+                (one, one * lines.len().max(1) as f32, room)
+            }
+            false => (self.tall, self.tall * words.split('\n').count() as f32, self.width(words, window)),
+        };
+        let top = match self.stand {
             0 => px(1.),
-            1 => (cell - px(1.) - h) / 2.,
-            _ => cell - px(1.) - h,
-        }
-        .max(px(0.))
+            1 => (cell.height - px(1.) - tall) / 2.,
+            _ => cell.height - px(1.) - tall,
+        };
+        // Each line has whole points here, and the letters the middle of it.
+        let whole = line.round();
+        let left = match self.side {
+            0 => self.left,
+            _ if self.look.wrap || words.contains('\n') => self.left,
+            1 => (cell.width - wide) / 2.,
+            _ => cell.width - self.left - wide,
+        };
+        Stand { left, top: top.max(px(0.)) + (line - whole) / 2., wide, line: whole, wraps: self.look.wrap }
     }
 
     pub fn width(&self, words: &str, window: &mut Window) -> Pixels {
@@ -255,7 +287,16 @@ impl SheetPane {
         face.weight = if look.bold { if book { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let words = px(look.size * k);
-        Hand { font: face, words, tall: words * 1.25, left: self.pad(k) + px(look.indent * k), ink: look.ink.unwrap_or(theme.foreground), ground: look.fill.unwrap_or(sheet_ground(theme)), stand: look.stand }
+        let side = self.side_written(r, c, &look);
+        Hand { font: face, words, tall: words * 1.25, left: self.pad(k) + px(look.indent * k), ink: look.ink.unwrap_or(theme.foreground), ground: look.fill.unwrap_or(sheet_ground(theme)), stand: look.stand, side, look }
+    }
+
+    /// The side a cell's words are at while they are written: theirs, for one opened with what it shows. A formula, and what is typed over a cell that names no side, begin at the left.
+    fn side_written(&self, r: u32, c: u32, look: &Look) -> u8 {
+        let named = self.data.book().is_some_and(|b| b.style_of(CellRef::new(r, c)).align.h != HAlign::General);
+        let over = self.edit.as_ref().is_none_or(|e| e.over);
+        let same = look.text == self.data.holds(r, c);
+        if look.turn == 0 && (named && !self.data.holds(r, c).starts_with('=') || same && !over) { look.side } else { 0 }
     }
 
     /// The room between a cell's side and its words.
@@ -729,7 +770,7 @@ impl SheetPane {
                 continue;
             }
             match &mirrored {
-                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &Look { text: words.clone(), side: 0, figure: false, ..self.look(*r, *c, theme) }, geo, lean.contains_key(&(*r, *c)), theme, window, cx),
+                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &{ let look = self.look(*r, *c, theme); Look { text: words.clone(), side: self.side_written(*r, *c, &look), figure: false, runs: Vec::new(), ..look } }, geo, lean.contains_key(&(*r, *c)), theme, window, cx),
                 _ if !look.text.is_empty() => {
                     let mut place = *place;
                     if look.icon.is_some() {
@@ -812,7 +853,7 @@ impl SheetPane {
                 let p = Bounds::from_corners(point(x(c), y(r)), point(x(c + 1), y(r + 1))).dilate(px(-2. * k));
                 let ink = spark.color.resolve(&b.wb().theme).unwrap_or([0x2B, 0x7C, 0xD3]);
                 let prims = gridcraft_chart::render_sparkline(spark.kind, &b.spark(spark), [ink[0], ink[1], ink[2], 255], spark.markers, f32::from(p.size.width) / k, f32::from(p.size.height) / k);
-                self.paint_prims(&prims, p, k, &theme.font_family, theme, window, cx);
+                self.paint_prims(&prims, None, p, k, &theme.font_family, theme, window, cx);
             }
         }
         // The buttons that drop a column's filter.

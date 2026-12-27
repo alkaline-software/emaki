@@ -5,6 +5,7 @@
 
 use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::Icon;
+use serde_json::json;
 use file_core::table::query;
 
 use super::side::Which;
@@ -12,8 +13,15 @@ use super::*;
 use crate::widgets::Lights as _;
 use crate::i18n::{phrase, thousands};
 use crate::menu::Entry;
+use crate::naming::{Naming, Over, CARET};
 use crate::ribbon::{call, measure, menu, set, Hue, Set};
 use crate::viewer::{foot_control, foot_folded, Form, FOOT_BUTTON, FOOT_CONTROL, FOOT_FOLDED, FOOT_ROUND};
+
+/// How wide the chosen cell's place is, before what is written in it.
+const NAME_W: f32 = 104.;
+/// A line of what is written in the cell, and from the bar's top to it: whole points, which a field's line has.
+const BAR_LINE: f32 = 19.;
+const BAR_TOP: f32 = 6.2;
 
 /// The figures of what is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -215,6 +223,18 @@ impl SheetPane {
         out
     }
 
+    /// The caret where the bar was pressed, or the line that has it would stand in the place of the one read.
+    fn bar_caret(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.written(cx);
+        if self.edit.is_none() || self.bar_tall {
+            return;
+        }
+        let line = words.split('\n').next().unwrap_or_default().to_string();
+        let run = TextRun { len: line.len(), font: font(cx.theme().font_family.clone()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let caret = window.text_system().shape_line(line.into(), px(12.), &[run], None).closest_index_for_x(at.x - px(NAME_W + 10.));
+        self.field.update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
+    }
+
     /// The chosen cell's place and what is written in it.
     pub(super) fn render_bar(&self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let (r, c) = self.edit.as_ref().map_or(self.sel.active, |e| e.at);
@@ -236,14 +256,14 @@ impl SheetPane {
                 h_flex()
                     .id("sheet-name")
                     .flex_shrink_0()
-                    .w(px(104.))
+                    .w(px(NAME_W))
                     .h(px(29.))
                     .px(px(10.))
                     .border_r_1()
                     .border_color(theme.border)
                     .text_color(theme.muted_foreground)
                     .when(!self.naming, |d| d.lights("sheet-name", wash).cursor_text().child(div().min_w_0().truncate().child(self.place_name())))
-                    .when(self.naming, |d| d.px(px(2.)).child(Input::new(&self.name_field).with_size(gpui_component::Size::Size(px(12. / 0.875))).appearance(false).bordered(false)))
+                    .when(self.naming, |d| d.cursor_text().child(div().flex_1().min_w_0().mr(px(-CARET)).child(Input::new(&self.name_field).in_place())))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if !this.naming && this.commit(None, window, cx) {
                             this.name_open(window, cx);
@@ -257,11 +277,11 @@ impl SheetPane {
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
-                    .when(writing, |d| d.child(div().size_full().px(px(2.)).pt(px(3.)).child(Textarea::new(&self.field).with_size(gpui_component::Size::Size(px(12. / 0.875))).appearance(false).bordered(false).on_secondary_click(self.field_ask(cx)))))
+                    .when(writing, |d| d.child(div().size_full().pl(px(10.)).pt(px(BAR_TOP)).child(crate::naming::lines(&self.field, px(12.), px(BAR_LINE), theme.foreground).on_secondary_click(self.field_ask(cx)))))
                     .when(!writing, |d| {
-                        d.cursor_text().px(px(10.)).pt(px(6.)).child(div().when(!self.bar_tall, |d| d.truncate()).child(if self.bar_tall { words } else { words.replace('\n', " ") })).on_mouse_down(
+                        d.cursor_text().px(px(10.)).pt(px(BAR_TOP)).line_height(px(BAR_LINE)).child(div().when(!self.bar_tall, |d| d.truncate()).child(if self.bar_tall { words } else { words.replace('\n', " ") })).on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
+                            cx.listener(|this, e: &MouseDownEvent, window, cx| {
                                 window.prevent_default();
                                 match this.edit.as_mut() {
                                     Some(e) => {
@@ -271,6 +291,7 @@ impl SheetPane {
                                     }
                                     None => this.open(Place::Bar, window, cx),
                                 }
+                                this.bar_caret(e.position, window, cx);
                             }),
                         )
                     }),
@@ -317,6 +338,10 @@ impl SheetPane {
             return all;
         }
         let n = self.data.filled();
+        // A chart's own sheet and an empty one have nothing to say.
+        if n == (0, 0) {
+            return Vec::new();
+        }
         let all = self.data.text().map_or(n.0, |d| d.table.rows() as u32 - d.head.min(d.table.rows() as u32)) as usize;
         let shown = self.data.text().filter(|d| d.shown.is_some()).map(|d| d.rows().saturating_sub(d.head) as usize);
         let (shown, all) = self.let_through().map_or((shown, all), |(some, of)| (Some(some), of));
@@ -333,6 +358,10 @@ impl SheetPane {
         let color = |s: &gridcraft_model::Sheet| s.tab_color.and_then(|c| c.resolve(&b.wb().theme)).map(|[r, g, b]| gpui::rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into());
         b.wb().sheets.iter().enumerate().filter(|(_, s)| s.visibility == gridcraft_model::Visibility::Visible).map(|(ix, s)| {
             let color = color(s);
+            // One being named is as wide as what is written.
+            if let Some(typed) = self.tab_named.as_ref().filter(|n| n.of == ix).map(|n| n.typed(cx)) {
+                return SheetTab { ix, wide: sheet_w(&typed, color.is_some(), cx) + 2., name: typed.into(), color };
+            }
             SheetTab { ix, name: s.name.clone().into(), wide: sheet_w(&s.name, color.is_some(), cx) + 2., color }
         }).collect()
     }
@@ -373,7 +402,7 @@ impl SheetPane {
     /// what the window's foot has of a table (`viewer/foot.rs`), in so much of
     /// it. `round` is its first control's corner in the window's.
     pub(crate) fn foot(&self, form: &Form, sheets: Vec<SheetTab>, room: f32, round: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = &cx.theme().clone();
+        let theme = &crate::look::on_chrome(cx.theme());
         let told = self.figures_told(cx);
         let at = &self.anchors;
         let mut row = h_flex().w(px(room)).gap(px(2.)).overflow_hidden();
@@ -432,15 +461,17 @@ impl SheetPane {
                     .lights_or(format!("sheet-tab-{}-{ix}", cx.entity_id()), here, wash, theme.primary.opacity(0.14))
                     .cursor_pointer()
                     .children(color.map(|c| div().size(px(7.)).rounded_full().bg(c)))
-                    .child(name)
+                    .map(|d| match self.tab_named.as_ref().filter(|n| n.of == ix) {
+                        Some(naming) => d.px(px(10.)).child(naming.draw(false, Self::tab_named, cx)),
+                        None => d.child(name),
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         crate::widgets::swallow_click(window, cx);
                         this.show_sheet(ix, window, cx);
                         window.focus(&this.focus_handle(cx), cx);
                         if e.click_count() >= 2 && this.edit.is_none() {
-                            this.menu_at = e.position();
-                            this.open_ask(menus::AskFor::Rename(ix), window, cx);
+                            this.name_tab(ix, window, cx);
                         }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -477,7 +508,10 @@ impl SheetPane {
                     .text_color(theme.foreground)
                     .bg(theme.primary.opacity(0.14))
                     .child(crate::widgets::anchor(at, SHEETS))
-                    .child(div().min_w_0().truncate().child(name))
+                    .map(|d| match &self.tab_named {
+                        Some(naming) => d.child(div().flex().w(px((measure(&naming.typed(cx), 12., FontWeight::NORMAL, cx) + CARET).min(room * 0.6))).child(naming.draw(false, Self::tab_named, cx))),
+                        None => d.child(div().min_w_0().truncate().child(name)),
+                    })
                     .child(Icon::default().path("icons/chevron-up.svg").with_size(px(9.)))
                     .on_click(cx.listener(|this, _, window, cx| this.drop_sheets(window, cx))),
             );
@@ -539,6 +573,32 @@ impl SheetPane {
                 .children(coding.filter(|_| form.names).map(|c| div().px(px(6.)).child(c)));
         }
         row.into_any_element()
+    }
+
+    /// A sheet's name written on its tab. The sheet shows, so the tab does.
+    pub(super) fn name_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() && !self.commit(None, window, cx) {
+            return;
+        }
+        self.show_sheet(ix, window, cx);
+        let Some(name) = self.data.book().and_then(|b| b.wb().sheet(ix)).map(|s| s.name.clone()) else { return };
+        self.tab_named = Some(Naming::begin(ix, &name, Self::tab_named, window, cx));
+        cx.notify();
+    }
+
+    /// The naming is over. A name that cannot be a sheet's is said to be, and
+    /// the sheet keeps the one it had.
+    fn tab_named(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.tab_named.take() else { return };
+        let (name, ix) = (naming.typed(cx).trim().to_string(), naming.of);
+        let was = self.data.book().and_then(|b| b.wb().sheet(ix)).map(|s| s.name.clone());
+        if over != Over::Undone && !name.is_empty() && was.is_some_and(|was| was != name) {
+            self.run("sheet.rename", json!({"sheet": ix, "name": name}), cx);
+        }
+        if over != Over::Left {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     fn copy_figure(&mut self, v: f64, cx: &mut Context<Self>) {

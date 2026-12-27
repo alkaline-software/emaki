@@ -43,6 +43,7 @@ pub mod look;
 pub mod magnet;
 pub mod media;
 pub mod menu;
+mod naming;
 pub mod office_faces;
 pub mod office_ui;
 mod ole;

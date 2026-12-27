@@ -3446,15 +3446,6 @@
     "de": "Umbenennen",
     "es": "Renombrar"
   },
-  "Rename session": {
-    "zh-Hans": "重命名会话",
-    "zh-Hant": "重新命名工作階段",
-    "ja": "セッションの名称変更",
-    "ko": "세션 이름 변경",
-    "fr": "Renommer la session",
-    "de": "Sitzung umbenennen",
-    "es": "Renombrar sesión"
-  },
   "Renaming to “{name}”": {
     "zh-Hans": "正在重命名为“{name}”",
     "zh-Hant": "正在重新命名為「{name}」",
@@ -7504,15 +7495,6 @@
     "fr": "↩ ou ⇧↩ pour aller à la ligne",
     "de": "↩ oder ⇧↩ für eine neue Zeile",
     "es": "↩ o ⇧↩ para una línea nueva"
-  },
-  "↩ to save · Esc to cancel": {
-    "zh-Hans": "↩ 存储 · Esc 取消",
-    "zh-Hant": "↩ 儲存 · Esc 取消",
-    "ja": "↩ で保存 · Esc でキャンセル",
-    "ko": "↩ 저장 · Esc 취소",
-    "fr": "↩ pour enregistrer · Esc pour annuler",
-    "de": "↩ zum Sichern · Esc zum Abbrechen",
-    "es": "↩ para guardar · Esc para cancelar"
   },
   "⇧Tab does not reach that mode in this session": {
     "zh-Hans": "在此会话中 ⇧Tab 无法切换到该 mode",

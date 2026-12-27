@@ -130,6 +130,12 @@ impl Ribbon for WordPane {
     fn anchors(&self) -> &crate::widgets::Anchors {
         &self.anchors
     }
+    fn written(&self, id: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.picker.read(cx).writes(id) {
+            return Some(div().flex_1().into_any_element());
+        }
+        self.mail_at.as_ref().filter(|n| n.of == id).map(|n| n.draw(false, Self::mail_sought, cx))
+    }
     fn writes(&self) -> bool {
         true
     }

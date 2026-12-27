@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -29,6 +29,7 @@ use cursors::{Cursor, Pointer as _};
 use file_core::notes::{Across, CardSize, Lone, Width};
 
 use crate::i18n::t;
+use crate::naming::CARET;
 use crate::pane::framed::{Framed, Frames};
 use crate::pane::Pane;
 use crate::scroll::{Inner, Scrollers};
@@ -387,6 +388,14 @@ impl Figure {
         }
     }
 
+    /// The note it stands in goes to another window (`Pane::move_to`).
+    pub(crate) fn move_to(&mut self, scrollers: Rc<Scrollers>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Body::File(Some(pane)) = &self.body {
+            pane.update(cx, |p, cx| p.move_to(scrollers.clone(), window, cx));
+        }
+        self.scrollers = scrollers;
+    }
+
     /// Its file looked at: read again where it was written since.
     pub(crate) fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file.is_some() && self.file.as_deref().and_then(written_at) != self.mtime && !matches!(self.body, Body::Picture(_)) {
@@ -541,16 +550,24 @@ impl Figure {
     // -- its name ---------------------------------------------------------------
 
     fn begin_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(stem) = self.file.as_ref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().to_string()) else { return };
+        let Some((name, end)) = self.file.as_deref().map(named) else { return };
+        let stem = name.len() - end.len();
         let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |s, cx| {
-            s.set_value(stem, window, cx);
+            s.set_value(name, window, cx);
             s.focus(window, cx);
-            s.select_all(window, cx);
+            s.set_selected_range(0..stem, cx);
+            // One longer than its room still shows from its first letter.
+            s.set_scroll_offset(Point::default(), cx);
         });
         let sub = cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.end_rename(true, cx),
-            _ => {}
+            InputEvent::PressEnter { .. } => {
+                this.end_rename(true, cx);
+                cx.emit(FigureEvent::Pick { keep: false });
+            }
+            InputEvent::Blur => this.end_rename(true, cx),
+            // What it stands in is as wide as the name.
+            _ => cx.notify(),
         });
         self.renaming = Some((field, sub));
         cx.notify();
@@ -558,11 +575,9 @@ impl Figure {
 
     fn end_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some((field, _)) = self.renaming.take() else { return };
-        let (name, file) = (field.read(cx).value().trim().to_string(), self.file.clone());
-        let stem = file.as_ref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if keep && !name.is_empty() && name != stem {
-            let ext = file.as_ref().and_then(|f| f.extension()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            cx.emit(FigureEvent::Rename(format!("{name}{ext}")));
+        let typed = field.read(cx).value().to_string();
+        if let Some(name) = self.file.as_deref().filter(|_| keep).and_then(|f| another(f, &typed)) {
+            cx.emit(FigureEvent::Rename(name));
         }
         cx.notify();
     }
@@ -611,13 +626,12 @@ impl Figure {
         if self.page_field.is_none() {
             let field = cx.new(|cx| InputState::new(window, cx));
             let to = reader.downgrade();
-            let sub = cx.subscribe_in(&field, window, move |this, field, ev: &InputEvent, window, cx| match ev {
+            let sub = cx.subscribe_in(&field, window, move |this, field, ev: &InputEvent, _, cx| match ev {
                 InputEvent::PressEnter { .. } => {
                     if let Ok(n) = field.read(cx).value().trim().parse::<i64>() {
                         let _ = to.update(cx, |r, cx| r.go_page(n - 1, true, cx));
                     }
                     cx.emit(FigureEvent::Pick { keep: false });
-                    let _ = window;
                     this.bar.head(1.);
                 }
                 InputEvent::Blur => cx.notify(),
@@ -631,11 +645,15 @@ impl Figure {
             field.update(cx, |s, cx| s.set_value(said, window, cx));
         }
         let theme = cx.theme().clone();
+        // As wide as the number after it, as the foot's is.
+        let digits = crate::ribbon::measure(&"0".repeat(all.to_string().len()), 12., FontWeight::NORMAL, cx);
         Some(
             h_flex()
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().w(px(40.)).h(px(22.)).px(px(3.)).flex().items_center().rounded(px(5.)).bg(theme.muted).text_size(px(12.)).child(Input::new(field).appearance(false).bordered(false).px(px(0.))))
+                .on_action(|_: &Enter, _, _| {})
+                .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FigureEvent::Pick { keep: false })))
+                .child(div().w(px(digits + 10.)).h(px(22.)).px(px(5. - CARET)).flex().items_center().rounded(px(5.)).bg(theme.muted).text_size(px(12.)).cursor_text().child(Input::new(field).in_place().text_center()))
                 .child(div().pl(px(5.)).pr(px(2.)).whitespace_nowrap().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("/ {all}")))
                 .into_any_element(),
         )
@@ -645,17 +663,37 @@ impl Figure {
     fn draw_name(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if let Some((field, _)) = &self.renaming {
-            let ext = self.file.as_ref().and_then(|f| f.extension()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            let typed = field.read(cx).value().to_string();
+            // The box the name has at rest, its letters where they were, and as
+            // wide as what is typed.
             return h_flex()
                 .flex_1()
                 .min_w_0()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_action(cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    cx.stop_propagation();
-                    this.end_rename(false, cx)
-                }))
-                .child(div().flex_1().min_w_0().h(px(22.)).px(px(4.)).flex().items_center().rounded(px(5.)).bg(theme.muted).text_size(px(12.5)).child(Input::new(field).appearance(false).bordered(false).px(px(0.))))
-                .child(div().flex_shrink_0().pl(px(3.)).text_size(px(12.5)).text_color(theme.muted_foreground).child(ext))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .px(px(4.))
+                        .mx(px(-4.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .bg(theme.foreground.opacity(0.07))
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                        .cursor_text()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_action(|_: &Enter, _, _| {})
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                            this.end_rename(false, cx);
+                            cx.emit(FigureEvent::Pick { keep: false });
+                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .min_w_0()
+                                .child(div().invisible().whitespace_nowrap().overflow_hidden().child(if typed.is_empty() { " ".into() } else { typed }))
+                                .child(div().absolute().top_0().left_0().right(px(-CARET)).child(Input::new(field).in_place())),
+                        ),
+                )
                 .into_any_element();
         }
         if room < 40. {
@@ -845,6 +883,24 @@ impl Figure {
     }
 }
 
+/// A file's name, and the end of it that says its kind, with the dot.
+fn named(file: &Path) -> (String, String) {
+    let of = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let end = file.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (of(file.file_name()), end)
+}
+
+/// The other name a file is given by what was typed: it stays of its kind,
+/// whatever became of the end of its name, and nothing typed is no name.
+fn another(file: &Path, typed: &str) -> Option<String> {
+    let (name, end) = named(file);
+    let typed = typed.trim();
+    let cut = typed.len().saturating_sub(end.len());
+    let stem = if typed.get(cut..).is_some_and(|e| e.eq_ignore_ascii_case(&end)) { &typed[..cut] } else { typed };
+    let to = format!("{}{end}", stem.trim_end());
+    (!stem.trim().is_empty() && to != name).then_some(to)
+}
+
 fn written_at(file: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(file).ok()?.modified().ok()
 }
@@ -1010,6 +1066,17 @@ mod tests {
             f.words.set(words);
             assert_eq!(f.place(600.).h, h);
         }
+    }
+
+    #[test]
+    fn a_file_given_another_name_stays_of_its_kind() {
+        let to = |typed: &str| another(Path::new("/a/pier.png"), typed);
+        assert_eq!(to("quay.png").as_deref(), Some("quay.png"));
+        assert_eq!(to(" quay ").as_deref(), Some("quay.png"));
+        assert_eq!(to("第一张.PNG").as_deref(), Some("第一张.png"));
+        assert_eq!(to("v1.2").as_deref(), Some("v1.2.png"));
+        assert_eq!((to("pier.png"), to("pier"), to(".png"), to("  ")), (None, None, None, None));
+        assert_eq!(another(Path::new("/a/Makefile"), "Other").as_deref(), Some("Other"));
     }
 
     #[test]

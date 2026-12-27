@@ -45,6 +45,7 @@ pub(crate) mod search;
 mod side;
 mod sign;
 mod strip;
+pub(crate) use strip::count_words;
 mod tiles;
 pub(crate) mod tools;
 mod view;
