@@ -44,17 +44,30 @@ impl SceneMask {
 pub(crate) struct RoundClip {
     pub bounds: Bounds<ScaledPixels>,
     pub radii: Corners<ScaledPixels>,
+    /// How far down its upper corners reach, and how far up its lower ones.
+    top: ScaledPixels,
+    bottom: ScaledPixels,
 }
 
 impl RoundClip {
+    fn new(bounds: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> Self {
+        Self { bounds, radii, top: radii.top_left.max(radii.top_right), bottom: radii.bottom_left.max(radii.bottom_right) }
+    }
+
+    /// Asked of everything drawn, most of it words far from any corner: what is
+    /// between the corners from top to bottom is let go at two comparisons.
     fn cuts(&self, seen: &Bounds<ScaledPixels>) -> bool {
         let (b, r) = (&self.bounds, &self.radii);
+        let (over, under) = (seen.top() < b.top() + self.top, seen.bottom() > b.bottom() - self.bottom);
+        if !over && !under {
+            return false;
+        }
         let near = |r: ScaledPixels, left: bool, top: bool| {
-            let x = if left { seen.left() < b.left() + r } else { seen.right() > b.right() - r };
-            let y = if top { seen.top() < b.top() + r } else { seen.bottom() > b.bottom() - r };
-            r > ScaledPixels(0.) && x && y
+            r > ScaledPixels(0.)
+                && (if top { seen.top() < b.top() + r } else { seen.bottom() > b.bottom() - r })
+                && (if left { seen.left() < b.left() + r } else { seen.right() > b.right() - r })
         };
-        near(r.top_left, true, true) || near(r.top_right, false, true) || near(r.bottom_right, false, false) || near(r.bottom_left, true, false)
+        (over && (near(r.top_left, true, true) || near(r.top_right, false, true))) || (under && (near(r.bottom_right, false, false) || near(r.bottom_left, true, false)))
     }
 }
 
@@ -73,7 +86,7 @@ pub(crate) fn round_clip(bounds: Bounds<Pixels>, radii: Corners<Pixels>, borders
     let inner = Bounds::from_corners(point(bounds.left() + l, bounds.top() + t), point(bounds.right() - r, bounds.bottom() - b));
     let less = |radius: Pixels, a: Pixels, b: Pixels| if radius > px(0.) { (radius - a.max(b)).max(px(0.)) } else { px(0.) };
     let radii = Corners { top_left: less(radii.top_left, l, t), top_right: less(radii.top_right, r, t), bottom_right: less(radii.bottom_right, r, b), bottom_left: less(radii.bottom_left, l, b) };
-    Some(RoundClip { bounds: inner.scale(scale), radii: radii.scale(scale) })
+    Some(RoundClip::new(inner.scale(scale), radii.scale(scale)))
 }
 
 #[cfg(test)]
@@ -87,7 +100,7 @@ mod tests {
 
     #[test]
     fn only_what_is_by_a_corner_is_cut_and_by_the_innermost_box_there() {
-        let clip = |b, r| RoundClip { bounds: b, radii: Corners::all(ScaledPixels(r)) };
+        let clip = |b, r| RoundClip::new(b, Corners::all(ScaledPixels(r)));
         let (outer, inner) = (clip(at(0., 0., 400., 400.), 20.), clip(at(0., 0., 100., 100.), 10.));
         // What is seen is always inside every box round it.
         let cut = |clips: &[RoundClip], seen| {

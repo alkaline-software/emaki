@@ -43,6 +43,12 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 ## Log
 
+### v0.8.4, round clips and the settings, 2026-12-28
+
+Covers from the entry below to the commit that adds this one: the settings on `settings-panel`, and the shared engine and file parts. A box cuts what it holds to its curves in the engine now (`vendor/gpui`, `scene_mask.rs`), which asks of everything drawn whether it reaches a round corner. Timed in Sekai, three builds turn about (`sekai/docs/optimize.md`): no frame is longer for it. With the settings open on the page with the panels' picture, 0.03 s of the processor in ten seconds, and no `gpui: waste`.
+
+Left for later: what the entries below left.
+
 ### v0.8.4, the account's own limits, 2026-12-28
 
 Covers from the entry below to the commit that adds this one: names written where they stand, the limits asked of the account, the pages and players under the window's own drawing, what fades staying where it is, and the shared crates' new tools. The status line's script, which Claude Code runs at each redraw, takes as long as it did (54 ms before, 55 after, fifteen runs each, turn about). The account is asked only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes: one short run of Claude Code, 0.6 seconds, no model called. A video or a page under the window's drawing is let go of with its file, as before. The crates and the engine were timed in Sekai (`sekai/docs/optimize.md`): a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest.
