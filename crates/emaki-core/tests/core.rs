@@ -5517,6 +5517,26 @@ fn a_helper_runs_on_a_model_its_agent_still_lists() {
     assert_eq!(helper_model(&Explain::default(), AgentId::Codex).as_deref(), Some("gpt-small"));
     assert_eq!(helper_model(&chose("", "gpt-big"), AgentId::Codex).as_deref(), Some("gpt-big"));
     assert_eq!(helper_model(&chose("", "gpt-retired"), AgentId::Codex).as_deref(), Some("gpt-small"));
+    // The Antigravity CLI's list has names alone, and its choice is its own.
+    let agy = |key: &str| Explain { model: "opus".into(), antigravity_model: key.into(), ..Explain::default() };
+    assert_eq!(helper_model(&agy(""), AgentId::Antigravity), None);
+    Options { models: vec![model("gemini-4-hydrogen", ""), model("gemini-helium", "")], ..Options::default() }.remember(AgentId::Antigravity);
+    assert_eq!(helper_model(&agy(""), AgentId::Antigravity).as_deref(), Some("gemini-helium"));
+    assert_eq!(helper_model(&agy("gemini-4-hydrogen"), AgentId::Antigravity).as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(helper_model(&agy("gemini-retired"), AgentId::Antigravity).as_deref(), Some("gemini-helium"));
+}
+
+#[test]
+fn every_agent_the_copilot_asks_is_one_of_the_windows() {
+    use emaki_core::explain::{explains, studio_agent, window_agent};
+    for agent in copilot::Agent::ALL {
+        let ours = window_agent(agent);
+        assert_eq!(studio_agent(ours), Some(agent));
+        // Settings goes to its page to install it and sign in.
+        assert!(emaki_core::agents::by_id(ours.as_str()).is_some_and(|a| !a.sign_in.is_empty()));
+    }
+    // A session of the Antigravity CLI's has nobody to explain it yet.
+    assert!(!explains(window_agent(copilot::Agent::Antigravity)));
 }
 
 #[test]

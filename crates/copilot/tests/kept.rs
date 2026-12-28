@@ -43,7 +43,7 @@ impl Bench {
 
     /// The questions sent, `/clear` left out.
     fn asked(&self) -> usize {
-        self.log().iter().filter(|v| v["said"]["method"] == "turn/start" || v["said"]["message"]["content"].as_str().is_some_and(|c| c != "/clear")).count()
+        self.log().iter().filter(|v| v["said"]["method"] == "turn/start" || v["said"]["method"] == "session/prompt" || v["said"]["message"]["content"].as_str().is_some_and(|c| c != "/clear")).count()
     }
 
     fn ask(&self, agent: Agent, words: &str) -> Result<copilot::Answer, Failure> {
@@ -53,7 +53,12 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        self.pool.let_go();
+        // One still putting its last question behind it writes in the folder.
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.pool.count() > 0 && Instant::now() < end {
+            self.pool.let_go();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
@@ -179,8 +184,11 @@ fn an_agent_says_which_models_it_has() {
     assert_eq!(claude.models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), ["Opus", "Sonnet", "Haiku"]);
     assert_eq!(b.pool.offer(Agent::Codex, true).unwrap().models.len(), 2);
     assert_eq!(b.asked(), 0);
+    let antigravity = b.pool.offer(Agent::Antigravity, true).unwrap();
+    assert_eq!(antigravity.models.iter().map(|m| (m.key.as_str(), m.label.as_str())).collect::<Vec<_>>(), [("gemini-big", "Gemini Big"), ("gemini-flash", "Gemini Flash")]);
     b.pool.offer(Agent::Codex, false).unwrap();
-    assert_eq!(b.started(), 2, "what was said is kept");
+    assert_eq!(b.started(), 3, "what was said is kept");
+    assert_eq!(b.asked(), 0);
 }
 
 #[test]
@@ -190,6 +198,32 @@ fn an_agent_not_told_its_model_is_asked_of_its_fast_one() {
     assert!(b.log().iter().any(|v| v["said"]["method"] == "thread/start" && v["said"]["params"]["model"] == "gpt-small"));
     b.ask(Agent::Claude, "x").unwrap();
     assert!(b.log().iter().any(|v| v["args"].as_array().is_some_and(|a| a.iter().any(|w| w == copilot::FAST_CLAUDE))));
+    // Its fast one, thinking the least it can.
+    b.ask(Agent::Antigravity, "x").unwrap();
+    let set = |what: &str| b.log().iter().find(|v| v["said"]["params"]["configId"] == what).map(|v| v["said"]["params"]["value"].clone()).unwrap_or_default();
+    assert_eq!((set("model"), set("thought_level")), ("gemini-flash".into(), "low".into()));
+}
+
+/// Antigravity writes down every conversation it has where it can.
+#[test]
+fn antigravity_keeps_nothing_it_was_asked() {
+    let b = Bench::new("leaves", &[("FAKE_SAYS", "yes")]);
+    for _ in 0..2 {
+        b.ask(Agent::Antigravity, "a word of the person's").unwrap();
+    }
+    fn files(at: &std::path::Path, all: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            if e.path().is_dir() { files(&e.path(), all) } else { all.push(e.path()) }
+        }
+    }
+    let mut all = Vec::new();
+    files(&b.folder, &mut all);
+    let with: Vec<&PathBuf> = all.iter().filter(|p| !p.ends_with("log") || p.parent() != Some(b.folder.as_path())).filter(|p| std::fs::read(p).is_ok_and(|w| String::from_utf8_lossy(&w).contains("a word of"))).collect();
+    assert!(with.is_empty(), "{with:?}");
+    // And its home is the product's, told on its command line.
+    let args = b.log()[0]["args"].clone();
+    assert_eq!((args[0].as_str(), args[1].as_str()), (Some("acp"), Some("--gemini-dir")));
+    assert!(args[2].as_str().unwrap().starts_with(b.folder.to_str().unwrap()));
 }
 
 #[test]
@@ -239,6 +273,28 @@ fn an_agent_that_cannot_answer_is_left_alone_for_a_while() {
     assert_eq!(c.trouble(), Some(Failure::Refused("You've hit your limit".into())));
     assert_eq!(next(&c, "two "), None);
     assert_eq!(b.asked(), 1);
+}
+
+#[test]
+fn a_sign_in_that_ran_out_is_told_until_it_is_mended() {
+    for agent in [Agent::Claude, Agent::Antigravity] {
+        let lapsed = std::env::temp_dir().join(format!("copilot-lapsed-{}-{}", std::process::id(), agent.key()));
+        std::fs::write(&lapsed, "").unwrap();
+        let b = Bench::new(&format!("lapsed-{}", agent.key()), &[("FAKE_SAYS", "<insert>1</insert>"), ("FAKE_LAPSED", lapsed.to_str().unwrap())]);
+        let c = Copilot::new(b.pool.clone());
+        c.set(Some(Choice { agent, model: None }));
+        assert!(c.look(agent).unwrap().signed_in);
+        assert_eq!(b.asked(), 0, "nothing is asked while nothing is wrong");
+        assert_eq!(next(&c, "one "), None);
+        assert_eq!(c.trouble(), Some(Failure::SignedOut));
+        // It says it is signed in still, and is not.
+        assert!(!c.look(agent).unwrap().signed_in);
+        assert_eq!(c.trouble(), Some(Failure::SignedOut));
+        std::fs::remove_file(&lapsed).unwrap();
+        assert!(c.look(agent).unwrap().signed_in);
+        assert_eq!(c.trouble(), None);
+        assert_eq!(next(&c, "two ").as_deref(), Some("1"), "{agent:?}: asked again at once");
+    }
 }
 
 #[test]

@@ -2744,6 +2744,17 @@ impl Interactivity {
 
                                         // (Studio addition.)
                                         #[cfg(debug_assertions)]
+                                        if let Some(hitbox) = hitbox
+                                            && let Some(wash) = self.hover_style.as_ref().and_then(|s| s.background.as_ref()?.color())
+                                            && !cx.has_active_drag()
+                                            && hitbox.is_hovered(window)
+                                        {
+                                            let clear = |fill: Option<crate::Background>| fill.is_none_or(|c| c.is_transparent());
+                                            let own = self.base_style.background.as_ref().and_then(|f| f.color());
+                                            window.clash.light(&window.element_id_stack, bounds, 1., Some(clear(own) && !clear(Some(wash))));
+                                        }
+
+                                        #[cfg(debug_assertions)]
                                         let round = {
                                             let radii = style.round_corners(bounds, window.rem_size());
                                             let seen = style.is_seen() || radii.top_left.max(radii.bottom_right) >= px(12.);

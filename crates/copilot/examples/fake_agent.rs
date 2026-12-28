@@ -1,10 +1,10 @@
-//! A program that speaks as Claude Code's and Codex's do on the wire this crate uses, and calls no model: for the crate's tests, and for a product's probes (`STUDIO_CLAUDE=<this>`, `STUDIO_CODEX=<this>`). Its words are told by variables:
+//! A program that speaks as Claude Code's, Codex's and Antigravity's do on the wire this crate uses, and calls no model: for the crate's tests, and for a product's probes (`STUDIO_CLAUDE=<this>`, `STUDIO_CODEX=<this>`, `STUDIO_ANTIGRAVITY=<this>`). Its words are told by variables:
 //!
 //! - `FAKE_TABLE`: a file of JSON, `[["ends with", "answer"], …]`: the answer of the first whose end the caret's line has.
 //! - `FAKE_SAYS`: the answer to everything else, as it goes over the wire.
 //! - `FAKE_DELAY`: how long an answer takes, in milliseconds.
 //! - `FAKE_LOG`: a file told, a line of JSON each, its command line and what it was sent.
-//! - `FAKE_OUT`: nobody is signed in. `FAKE_LIMIT`: the plan's limit is reached. `FAKE_DIES=<n>`: it ends at its nth question. `FAKE_KEEPS`: it is of a release that does not know `/clear`, or an isolated thread.
+//! - `FAKE_OUT`: nobody is signed in. `FAKE_LAPSED=<file>`: while that file is there, it says someone is and refuses every question for it. `FAKE_LIMIT`: the plan's limit is reached. `FAKE_DIES=<n>`: it ends at its nth question. `FAKE_KEEPS`: it is of a release that does not know `/clear`, or an isolated thread.
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -65,6 +65,8 @@ fn main() {
     });
     if args.first().is_some_and(|a| a == "app-server") {
         codex(&said)
+    } else if args.first().is_some_and(|a| a == "acp") {
+        antigravity(&said, &args)
     } else {
         claude(&said)
     }
@@ -97,6 +99,10 @@ fn claude(said: &Receiver<Value>) {
             continue;
         }
         dies(&mut asked);
+        if var("FAKE_LAPSED").is_some_and(|p| std::path::Path::new(&p).exists()) {
+            result("Not logged in · Please run /login", true, 0);
+            continue;
+        }
         if var("FAKE_LIMIT").is_some() {
             result("You've hit your limit", true, 0);
             continue;
@@ -151,6 +157,65 @@ fn codex(said: &Receiver<Value>) {
                 tell("item/completed", json!({"item": {"type": "agentMessage", "text": answer}}));
                 tell("thread/tokenUsage/updated", json!({"tokenUsage": {"last": {"inputTokens": words.chars().count(), "cachedInputTokens": 0, "outputTokens": answer.len()}}}));
                 tell("turn/completed", json!({"turn": {"id": "u1", "status": "completed"}}));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// It writes each conversation in its home, where it can, as the real one does.
+fn antigravity(said: &Receiver<Value>, args: &[String]) {
+    let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    let home = after("--gemini-dir").unwrap_or_default().join("antigravity-cli");
+    let (mut asked, mut begun, mut talks) = (0, 0, std::collections::HashMap::<String, String>::new());
+    while let Ok(v) = said.recv() {
+        let reply = |r: Value| say(json!({"jsonrpc": "2.0", "id": v["id"], "result": r}));
+        let refuse = |code: i32, words: &str| say(json!({"jsonrpc": "2.0", "id": v["id"], "error": {"code": code, "message": words}}));
+        let session = v["params"]["sessionId"].as_str().unwrap_or("").to_string();
+        let options = json!([
+            {"id": "model", "currentValue": "gemini-big", "options": [{"value": "gemini-big", "name": "Gemini Big"}, {"value": "gemini-flash", "name": "Gemini Flash"}]},
+            {"id": "thought_level", "currentValue": "high", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        ]);
+        match v["method"].as_str().unwrap_or("") {
+            "initialize" => reply(json!({"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1"}})),
+            "session/new" if var("FAKE_OUT").is_some() => refuse(-32000, "Authentication required"),
+            "session/new" => {
+                begun += 1;
+                talks.insert(format!("s{begun}"), String::new());
+                reply(json!({"sessionId": format!("s{begun}"), "configOptions": options}));
+            }
+            "session/set_config_option" => reply(json!({"configOptions": options})),
+            "session/close" => {
+                talks.remove(&session);
+                reply(json!({}));
+            }
+            "session/prompt" => {
+                dies(&mut asked);
+                if var("FAKE_LAPSED").is_some_and(|p| std::path::Path::new(&p).exists()) {
+                    refuse(-32000, "Authentication required");
+                    continue;
+                }
+                if var("FAKE_LIMIT").is_some() {
+                    refuse(-32603, "You've hit your quota.");
+                    continue;
+                }
+                let words = v["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_string();
+                let talk = talks.entry(session.clone()).or_default();
+                talk.push_str(&words);
+                for place in ["conversations", "brain", "annotations"] {
+                    let _ = std::fs::create_dir_all(home.join(place)).and_then(|_| std::fs::write(home.join(place).join(&session), talk.as_str()));
+                }
+                if stopped(said, |v| v["method"] == "session/cancel") {
+                    reply(json!({"stopReason": "cancelled"}));
+                    continue;
+                }
+                let answer = answer(&words);
+                for part in answer.split_inclusive(' ') {
+                    say(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part}}}}));
+                }
+                let (input, output) = (talk.chars().count(), answer.len());
+                reply(json!({"stopReason": "end_turn", "usage": {"inputTokens": input, "outputTokens": output, "cachedReadTokens": 0, "totalTokens": input + output}}));
+                talk.push_str(&answer);
             }
             _ => {}
         }

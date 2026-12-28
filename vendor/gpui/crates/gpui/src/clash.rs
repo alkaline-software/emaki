@@ -1,13 +1,16 @@
 //! What a debug build says of two things drawn in one place.
 //! (Studio addition.)
 //!
+//! A plate that lights under the pointer inside another that is lit reads as
+//! two layers of hover, and shows only while the pointer rests there.
+//!
 //! What reaches a round box's corner is drawn past its curve, unless the box
 //! clips to it (`scene_mask.rs`, on an Apple system); and a scroll bar lies over whatever a list lets run under
 //! it. Neither is seen while the list is short or the bar is out of sight.
 //! Said on the standard error, once each, as they first happen.
 
-use crate::{Bounds, Corners, ElementId, Pixels, Point, px};
-use std::{collections::HashSet, fmt::Write as _};
+use crate::{Bounds, Corners, ElementId, Hsla, Pixels, Point, px};
+use std::{collections::{HashMap, HashSet}, fmt::Write as _};
 
 /// How far past a curve is seen.
 const PAST: f32 = 0.9;
@@ -23,10 +26,34 @@ struct Round {
     past: Option<(f32, &'static str, Bounds<Pixels>)>,
 }
 
+/// How much of what lights a plate of it covers, at the least; and how much of
+/// the outer one the inner may take and still be a thing on it.
+const MOST: f32 = 0.6;
+
+/// The grounds and edges drawn over most of something, each with its color.
+type Look = Vec<(Hsla, Hsla)>;
+
+/// Something under the pointer that lights, as this frame has it.
+struct Light {
+    place: String,
+    bounds: Bounds<Pixels>,
+    /// How far it has come, from 0 to 1.
+    amount: f32,
+    /// Whether its ground came with the pointer, where that is known (gpui's
+    /// own `hover` style). Else it is seen by what it drew before.
+    plate: Option<bool>,
+}
+
 #[derive(Default)]
 pub(crate) struct Clash {
     within: Vec<Round>,
     said: HashSet<String>,
+    /// What this frame drew with a ground or an edge.
+    grounds: Vec<(Bounds<Pixels>, Hsla, Hsla)>,
+    lights: Vec<Light>,
+    /// How each light under the pointer looked when it was first seen there,
+    /// and how far it had come: a frame is some way into a hover already.
+    first: HashMap<String, (f32, Look)>,
 }
 
 fn place(ids: &[ElementId]) -> String {
@@ -84,7 +111,67 @@ fn past(round: &Bounds<Pixels>, radii: &Corners<Pixels>, seen: &Bounds<Pixels>, 
     most
 }
 
+fn area(b: &Bounds<Pixels>) -> f32 {
+    f32::from(b.size.width) * f32::from(b.size.height)
+}
+
+/// Whether one box is in another, or as large.
+fn inside(b: &Bounds<Pixels>, of: &Bounds<Pixels>) -> bool {
+    let over = px(1.);
+    b.left() >= of.left() - over && b.right() <= of.right() + over && b.top() >= of.top() - over && b.bottom() <= of.bottom() + over
+}
+
 impl Clash {
+    /// Something is drawn in these colors.
+    pub fn ground(&mut self, bounds: Bounds<Pixels>, ground: Hsla, edge: Hsla) {
+        self.grounds.push((bounds, ground, edge));
+    }
+
+    /// Something that lights is under the pointer.
+    pub fn light(&mut self, ids: &[ElementId], bounds: Bounds<Pixels>, amount: f32, plate: Option<bool>) {
+        self.lights.push(Light { place: place(ids), bounds, amount, plate });
+    }
+
+    /// The frame is drawn: a plate that came with the pointer, inside something
+    /// else that did, is told.
+    pub fn settle(&mut self) {
+        let grounds = std::mem::take(&mut self.grounds);
+        let lights = std::mem::take(&mut self.lights);
+        self.first.retain(|place, _| lights.iter().any(|l| l.place == *place));
+        // What each has now: whether its ground is new, and whether anything of
+        // it is another color than before.
+        let mut lit: Vec<(&Light, bool, bool)> = Vec::new();
+        for light in &lights {
+            if let Some(plate) = light.plate {
+                lit.push((light, plate, plate));
+                continue;
+            }
+            let look: Look = grounds.iter().filter(|(b, ..)| inside(b, &light.bounds) && area(b) >= MOST * area(&light.bounds)).map(|(_, g, e)| (*g, *e)).collect();
+            if light.amount <= 0.99 {
+                self.first.entry(light.place.clone()).or_insert((light.amount, look));
+            } else if let Some((at, first)) = self.first.get(&light.place).filter(|(at, _)| *at < 0.8) {
+                // A wash that came with the pointer was there as far as the
+                // light had come. What has a ground of its own at rest had it
+                // whole, and only deepens it.
+                let whole = |look: &Look| look.iter().map(|(g, _)| g.a).fold(0., f32::max);
+                let now = whole(&look);
+                lit.push((light, now > 0.03 && whole(first) < now * (at + 0.1), *first != look));
+            }
+        }
+        for (inner, plate, _) in &lit {
+            let on = lit.iter().find(|(outer, _, changed)| *changed && inside(&inner.bounds, &outer.bounds) && area(&inner.bounds) < MOST * area(&outer.bounds));
+            if let (true, Some((outer, ..))) = (*plate, on)
+                && self.said.insert(format!("lit{}", kind(&inner.place)))
+            {
+                let (i, o) = (inner.bounds, outer.bounds);
+                eprintln!(
+                    "gpui: clash: a plate lit under the pointer stands on another that is, in {}: {:?},{:?} {:?}x{:?} on {:?},{:?} {:?}x{:?}",
+                    inner.place, i.left(), i.top(), i.size.width, i.size.height, o.left(), o.top(), o.size.width, o.size.height
+                );
+            }
+        }
+    }
+
     pub fn enter(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>, clips: bool) {
         self.within.push(Round { bounds, radii, clips, past: None });
     }
@@ -227,5 +314,51 @@ mod tests {
         clash.enter(b(0., 0., 100., 100.), Corners::all(px(6.)), true);
         clash.drawn(b(0., 0., 100., 300.), square, b(0., 0., 100., 100.), false);
         assert!(clash.within[1].past.is_none() && clash.within[0].past.is_some());
+    }
+
+    #[test]
+    fn a_plate_lit_on_a_lit_plate_is_told() {
+        let (row, button) = (b(0., 0., 200., 30.), b(170., 4., 22., 22.));
+        let (none, wash, own) = (Hsla::default(), crate::black().opacity(0.1), crate::red());
+        // A row whose ground lights, and a button on it, before and after the
+        // pointer has rested there.
+        let told = |before: Option<Hsla>, after: Option<Hsla>, given: Option<bool>| {
+            let mut clash = Clash::default();
+            // The first frame is some way into the hover.
+            let part = |c: Hsla| if before.is_none() { c.opacity(0.4) } else { c };
+            for (amount, on_row, on_button) in [(0.4, wash.opacity(0.4), before.or(after.map(part))), (1., wash, after)] {
+                clash.ground(row, on_row, none);
+                if let Some(ground) = on_button {
+                    clash.ground(button, ground, none);
+                }
+                clash.light(&["row".into()], row, amount, None);
+                clash.light(&["row".into(), "button".into()], button, amount, given);
+                clash.settle();
+            }
+            clash.said.len()
+        };
+        assert_eq!(told(None, Some(wash), None), 1);
+        assert_eq!(told(None, None, None), 0, "an icon that changes its ink alone");
+        assert_eq!(told(Some(own), Some(own.opacity(0.8)), None), 0, "a color of its own, deepened");
+        assert_eq!(told(None, Some(wash), Some(true)), 1, "gpui's own hover");
+        assert_eq!(told(None, None, Some(false)), 0);
+    }
+
+    #[test]
+    fn a_plate_on_a_ground_that_stays_is_no_clash() {
+        let (band, button) = (b(0., 0., 200., 30.), b(170., 4., 22., 22.));
+        let (gray, wash) = (crate::black().opacity(0.05), crate::black().opacity(0.1));
+        let mut clash = Clash::default();
+        for (amount, on_button) in [(0., Hsla::default()), (0.5, wash.opacity(0.5)), (1., wash)] {
+            clash.ground(band, gray, gray);
+            clash.ground(button, on_button, on_button);
+            clash.light(&["band".into()], band, amount, None);
+            clash.light(&["band".into(), "button".into()], button, amount, None);
+            clash.settle();
+        }
+        assert!(clash.said.is_empty());
+        assert!(clash.grounds.is_empty() && clash.lights.is_empty());
+        clash.settle();
+        assert!(clash.first.is_empty(), "nothing is kept of what the pointer has left");
     }
 }

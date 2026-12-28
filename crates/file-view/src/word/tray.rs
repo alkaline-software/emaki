@@ -6,8 +6,8 @@ use gpui_component::Icon;
 
 use super::*;
 use crate::naming::{Naming, Over};
-use crate::office_ui::{strip_button, Lit};
-use crate::widgets::{swallow_click, Glide, Lights as _, FOLD_ANIM};
+use crate::office_ui::{button, icon_w, strip_button, Lit};
+use crate::widgets::{row_button, swallow_click, Glide, Lights as _, FOLD_ANIM};
 
 /// What it lists.
 #[derive(Clone, PartialEq, Debug)]
@@ -183,7 +183,7 @@ impl WordPane {
         let ink = if line.pale { theme.muted_foreground.opacity(0.6) } else { theme.foreground };
         let acts = line.acts.into_iter().map(|(act, icon, words)| {
             let key = line.key.clone();
-            strip_button(format!("word-tray-{key}-{act}"), icon, t(words), Lit::Off, true, theme).on_click(cx.listener(move |this, _, window, cx| {
+            row_button(format!("word-tray-{key}-{act}"), icon, t(words), (button(), icon_w()), true, theme).on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 window.focus(&this.focus, cx);
                 this.tray_act(&key, act, window, cx);

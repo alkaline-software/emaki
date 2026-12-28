@@ -1412,7 +1412,7 @@ impl Workbench {
                 .border_1()
                 .cursor_pointer()
                 .text_size(px(11.))
-                .when(!ex_open, |d| d.border_color(toward(theme.border, theme.primary.opacity(0.6), SharedString::from(format!("explain-{ix}-{jx}")))).text_color(toward(theme.foreground, theme.foreground, SharedString::from(format!("explain-{ix}-{jx}")))).lights(light(SharedString::from(format!("explain-{ix}-{jx}"))), theme.primary.opacity(0.10)))
+                .child(hover_layer(light(SharedString::from(format!("explain-{ix}-{jx}")))))
                 .active(|s| s.bg(theme.primary.opacity(0.22)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
@@ -1425,7 +1425,10 @@ impl Workbench {
             } else if ex_open {
                 button.border_color(on_border).bg(on_bg).text_color(on_ink).into_any_element()
             } else {
-                button.border_color(off_border).bg(off_bg).text_color(off_ink).into_any_element()
+                // The call's head lights already: its edge and its word answer
+                // the pointer, with no fill.
+                let by = over(SharedString::from(format!("explain-{ix}-{jx}")));
+                button.border_color(mix(off_border, on_border, by)).bg(off_bg).text_color(mix(off_ink, theme.foreground, by)).into_any_element()
             }
         };
 

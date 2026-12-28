@@ -2727,8 +2727,7 @@ impl Browser {
             .justify_center()
             .relative()
             .when(!is_pinned, |d| d.opacity(lit(&group)))
-            .text_color(mix(theme.muted_foreground, theme.foreground, lit(&key)))
-            .lights(key, if theme.mode.is_dark() { theme.border } else { theme.foreground.opacity(0.14) })
+            .inks(key, theme.muted_foreground, theme.foreground)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .managed_tooltip(move |window, cx| tip(if is_pinned { t("Unpin") } else { t("Pin") }, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {

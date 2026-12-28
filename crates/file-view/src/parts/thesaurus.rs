@@ -7,14 +7,13 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::tooltip::ManagedTooltipExt as _;
-use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 use super::card::{self, Drops, Shell};
 use super::{sys, xml};
 use crate::i18n::{phrase, t, tf};
 use crate::scroll::Scrollers;
-use crate::widgets::{swallow_click, tip, Lights as _};
+use crate::widgets::{row_button, swallow_click, Lights as _};
 
 /// One meaning of a word.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -333,19 +332,7 @@ impl ThesaurusCard {
             .lights_or(light.clone(), self.lit == Some(nth), theme.foreground.opacity(0.07), theme.primary.opacity(0.12))
             .child(div().flex_1().min_w_0().truncate().when(pale, |d| d.text_color(theme.muted_foreground)).child(word.to_string()))
             .child(
-                div()
-                    .id(SharedString::from(format!("{light}-seek")))
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .lights(format!("{light}-seek"), theme.foreground.opacity(0.09))
-                    .child(Icon::default().path("icons/chevron-right.svg").with_size(px(12.)).text_color(theme.muted_foreground))
-                    .managed_tooltip({
-                        let words: SharedString = tf("Look Up {word}", &[("word", &word)]).into();
-                        move |window, cx| tip(words.clone(), window, cx)
-                    })
+                row_button(format!("{light}-seek"), "icons/chevron-right.svg", tf("Look Up {word}", &[("word", &word)]), (20., 12.), true, &theme)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         swallow_click(window, cx);

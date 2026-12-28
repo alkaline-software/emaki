@@ -8,7 +8,7 @@
 //! `side_session_more`, `side_session_menu`), which a panel does not draw.
 
 use file_view::widgets::hover_layer;
-use crate::look::{light, over, toward};
+use crate::look::{light, over};
 use super::*;
 
 /// A row, a session's or the line over those put away.
@@ -159,12 +159,12 @@ impl Workbench {
         div()
             .id(SharedString::from(id.clone()))
             .size(px(26.))
-            .rounded(px(7.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(id.clone()))).lights(light(SharedString::from(id.clone())), theme.border)
+            // On a row that lights, the ink alone (`Lights::inks`).
+            .inks(light(SharedString::from(id.clone())), theme.muted_foreground, if icon == "icons/trash.svg" { theme.danger } else { theme.foreground })
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
@@ -390,10 +390,11 @@ impl Workbench {
             )
             .child(pill("home-bar-archive", "icons/archive.svg", t("Archive"), Press::Quiet, busy || !active, ManageDo::Archive, cx))
             .child(pill("home-bar-delete", "icons/trash.svg", t("Delete"), Press::Danger, busy, ManageDo::Delete, cx))
+            // The bar stays as it is under the pointer, so this one has a plate.
             .child(self.folder_home_do("home-bar-done".into(), "icons/close.svg", t("Done"), cx, |this, _, cx| {
                 this.side_sessions.clear();
                 cx.notify();
-            }));
+            }).rounded(px(7.)).bg(theme.border.opacity(over("home-bar-done"))));
         let held = v_flex().w_full().flex_shrink_0().px(px(24.)).pt(px(BAR_AIR)).items_center().overflow_hidden();
         Some(match moving {
             Some((coming, _)) => {

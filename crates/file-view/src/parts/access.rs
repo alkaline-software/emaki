@@ -9,9 +9,9 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 
 use crate::i18n::{phrase, t, tf};
-use crate::office_ui::{strip_button, Lit};
+use crate::office_ui::{button, icon_w, strip_button, Lit};
 use crate::scroll::Scrollers;
-use crate::widgets::{chosen, float_shadow, next_frame, swallow_click, Lights as _};
+use crate::widgets::{chosen, float_shadow, next_frame, row_button, swallow_click, Lights as _};
 
 /// The tool of the Review page.
 pub const REVIEW: (&str, &str) = ("icons/accessibility.svg", phrase("Check Accessibility"));
@@ -336,7 +336,7 @@ impl Render for AccessPane {
                 let (go, here) = (id.clone(), self.here.as_ref() == Some(id));
                 let mend = found.mend.map(|(icon, words)| {
                     let (rule, id) = (found.rule, id.clone());
-                    strip_button(format!("{light}-mend"), icon, t(words), Lit::Off, true, &theme).on_click(cx.listener(move |this, _, window, cx| {
+                    row_button(format!("{light}-mend"), icon, t(words), (button(), icon_w()), true, &theme).on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         swallow_click(window, cx);
                         this.here = Some(id.clone());

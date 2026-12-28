@@ -10,7 +10,7 @@ use super::*;
 use crate::i18n::phrase;
 use crate::ink::pad::{self, Pad};
 use crate::sys::Fingers;
-use crate::widgets::{card_button, choice_pill, small_pill, swallow_click, Lights as _, Press, MENU_OUT};
+use crate::widgets::{choice_pill, row_button, small_pill, swallow_click, Lights as _, Press, MENU_OUT};
 
 /// How wide the card is with the list, and how tall one of its rows.
 const LIST: f32 = 268.;
@@ -346,7 +346,7 @@ impl Signer {
                 )
                 .child(div().absolute().top_0().bottom_0().right(px(8.)).flex().items_center().child({
                     let (icon, words) = if gone { ("icons/arrow-back-up.svg", t("Put Back")) } else { ("icons/trash.svg", t("Delete")) };
-                    card_button("sign-out", icon, words, false, true, theme).id(("sign-out", n)).on_click(cx.listener(move |this, _, window, cx| {
+                    row_button(format!("sign-out-{}", turned.id), icon, words, (24., 14.), true, theme).on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         cx.stop_propagation();
                         this.turn_out(turned.clone(), cx);

@@ -890,11 +890,28 @@ mod lights {
     }
 }
 
-/// The window kept over every other app's, for a probe.
+/// Whether a script's copy stays out of the person's way (`EMAKI_BEHIND`,
+/// `docs/probing.md`): its windows past the screen's edge, no icon in the
+/// Dock, and the keyboard left where it is.
+pub fn behind() -> bool {
+    std::env::var_os("EMAKI_BEHIND").is_some() && std::env::var_os("EMAKI_GO").is_some()
+}
+
+/// The window kept over every other app's, for a probe. Out of the person's
+/// way, all of it but a strip a point wide is past the edge of the screen
+/// farthest right: the system draws no window that is wholly out of sight.
 #[cfg(target_os = "macos")]
 pub fn keep_on_top(window: &gpui::Window) {
-    if let Some(native) = ns_view(window).and_then(|v| v.window()) {
-        native.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+    let Some(native) = ns_view(window).and_then(|v| v.window()) else { return };
+    native.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+    if !behind() {
+        return;
+    }
+    let screens = objc2::MainThreadMarker::new().map(objc2_app_kit::NSScreen::screens);
+    let far = screens.into_iter().flatten().map(|s| s.frame()).max_by(|a, b| (a.origin.x + a.size.width).total_cmp(&(b.origin.x + b.size.width)));
+    if let Some(far) = far {
+        native.setIgnoresMouseEvents(true);
+        native.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(far.origin.x + far.size.width - 1., far.origin.y + 1.));
     }
 }
 #[cfg(not(target_os = "macos"))]

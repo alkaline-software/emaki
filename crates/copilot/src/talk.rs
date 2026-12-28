@@ -1,8 +1,9 @@
 //! One process of an agent's, kept running and asked one question after another, each with nothing of the one before it.
 //!
-//! Claude Code runs as `claude -p` with its stream-json wire: a user message is a question, a `result` its end. A conversation kept in one process grows with every question, so each is followed by `/clear`, which Claude Code answers itself (`conversation_reset`, then a `result` with no tokens) in a quarter of a second and without a call. Codex runs as `codex app-server`: each question is a thread of its own, held in memory alone and started isolated, with none of the person's instructions, MCP servers or tools. Both say whether the person is signed in before anything is asked, for nothing.
+//! Claude Code runs as `claude -p` with its stream-json wire: a user message is a question, a `result` its end. A conversation kept in one process grows with every question, so each is followed by `/clear`, which Claude Code answers itself (`conversation_reset`, then a `result` with no tokens) in a quarter of a second and without a call. Codex runs as `codex app-server`: each question is a thread of its own, held in memory alone and started isolated, with none of the person's instructions, MCP servers or tools. Antigravity runs as `agy acp`, the wire editors speak to it on, in a home of its own (`antigravity.rs`): each question is a session of its own, and the next one's is begun as the last one's is closed. All say whether the person is signed in before anything is asked, for nothing.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::agent::{fast_model, Agent, House, Model, Offer, FAST_CLAUDE};
+use crate::antigravity;
 
 /// A question: whose model answers, what it is told it does, and the words themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +108,7 @@ fn count(v: &Value, key: &str) -> u64 {
 /// The words a program says it is not signed in with, where it says so as an answer.
 fn signed_out(said: &str) -> bool {
     let said = said.to_lowercase();
-    ["please run /login", "not logged in", "invalid api key", "authentication_error", "401 unauthorized"].iter().any(|w| said.contains(w))
+    ["please run /login", "not logged in", "invalid api key", "authentication_error", "401 unauthorized", "authentication required", "unauthenticated"].iter().any(|w| said.contains(w))
 }
 
 pub(crate) struct Talk {
@@ -119,18 +121,25 @@ pub(crate) struct Talk {
     pub offer: Offer,
     /// The last question has not ended yet.
     busy: bool,
-    /// Codex's thread and turn of the last question.
+    /// Codex's thread and turn of the last question; Antigravity's session, and the number its question was asked under.
     thread: String,
     turn: String,
+    /// Where Antigravity's sessions are.
+    folder: PathBuf,
 }
 
 impl Talk {
-    /// The program started and heard. `ask` says the model and the system prompt, which are Claude Code's for as long as it runs.
+    /// The program started and heard. `ask` says the model and the system prompt, which are Claude Code's for as long as it runs; Antigravity's is its system prompt.
     pub fn start(house: &House, ask: &Ask) -> Result<Talk, Failure> {
         let program = (house.program)(ask.agent).ok_or(Failure::Missing)?;
         let _ = std::fs::create_dir_all(&house.folder);
         let mut cmd = file_core::process::command(&program);
-        cmd.args(args_of(ask)).current_dir(&house.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut args = args_of(ask);
+        if ask.agent == Agent::Antigravity {
+            let (home, name) = antigravity::home(&house.folder, &ask.system).map_err(|_| Failure::Ended)?;
+            args.extend(["--gemini-dir".into(), home, "--agent".into(), name]);
+        }
+        cmd.args(args).current_dir(&house.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         cmd.env_clear().envs((house.env)());
         // A program that is a script finds what it is run by where its own folder is, and an app opened from the Finder has the system's `PATH` alone.
         if let Some(folder) = program.parent() {
@@ -145,7 +154,7 @@ impl Talk {
         let mut child = cmd.spawn().map_err(|_| Failure::Ended)?;
         let (wake, said) = channel();
         let (to, out) = (child.stdin.take(), child.stdout.take());
-        let mut talk = Talk { agent: ask.agent, child, to, said, wake: wake.clone(), next: 0, offer: Offer::default(), busy: false, thread: String::new(), turn: String::new() };
+        let mut talk = Talk { agent: ask.agent, child, to, said, wake: wake.clone(), next: 0, offer: Offer::default(), busy: false, thread: String::new(), turn: String::new(), folder: PathBuf::new() };
         let out = out.ok_or(Failure::Ended)?;
         // The reader holds the only sender but the talk's own, and says the end with a null.
         std::thread::Builder::new()
@@ -168,6 +177,9 @@ impl Talk {
     fn write(&mut self, v: &Value) -> Result<(), Failure> {
         let to = self.to.as_mut().ok_or(Failure::Ended)?;
         let mut line = v.to_string();
+        if self.agent == Agent::Antigravity {
+            line.insert_str(1, "\"jsonrpc\":\"2.0\",");
+        }
         line.push('\n');
         to.write_all(line.as_bytes()).and_then(|_| to.flush()).map_err(|_| Failure::Ended)
     }
@@ -186,7 +198,7 @@ impl Talk {
         }
     }
 
-    /// Ask Codex something and wait for its answer.
+    /// Ask Codex or Antigravity something and wait for its answer.
     fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, Failure> {
         self.next += 1;
         let id = self.next;
@@ -206,7 +218,7 @@ impl Talk {
     /// What a program asks for itself, a tool or leave for one, is refused: nothing here has any.
     fn turned_down(&mut self, v: &Value) -> Result<(), Failure> {
         match self.agent {
-            Agent::Codex if v.get("method").is_some() && v.get("id").is_some() => self.write(&json!({"id": v["id"], "error": {"code": -32601, "message": "not here"}})),
+            Agent::Codex | Agent::Antigravity if v.get("method").is_some() && v.get("id").is_some() => self.write(&json!({"id": v["id"], "error": {"code": -32601, "message": "not here"}})),
             Agent::Claude if text(v, "type") == "control_request" => self.write(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": v["request_id"], "error": "not here"}})),
             _ => Ok(()),
         }
@@ -236,7 +248,30 @@ impl Talk {
                 let said = self.request("account/read", json!({}), until)?;
                 self.offer.signed_in = !said["account"].is_null() || said["requiresOpenaiAuth"] == false;
             }
+            Agent::Antigravity => {
+                self.request("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": house.name, "version": house.version}}), until).map_err(|e| match e {
+                    // One of before it had this wire, or a home it is told, ends at its command line.
+                    Failure::Ended => Failure::Old,
+                    e => e,
+                })?;
+                match self.sit(house.folder.clone(), until) {
+                    Err(Failure::Refused(words)) if signed_out(&words) => {}
+                    other => {
+                        other?;
+                        self.offer.signed_in = true;
+                    }
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// A session of Antigravity's begun, for the next question. Its reply has the models, each with its levels of thinking apart.
+    fn sit(&mut self, folder: PathBuf, until: Instant) -> Result<(), Failure> {
+        let said = self.request("session/new", json!({"cwd": folder, "mcpServers": []}), until)?;
+        self.thread = text(&said, "sessionId").to_string();
+        self.folder = folder;
+        self.offer.models = models_of(&setting(&said, "model")["options"], ["value", "name", "description", ""]);
         Ok(())
     }
 
@@ -258,6 +293,7 @@ impl Talk {
         let said = match self.agent {
             Agent::Claude => self.ask_claude(ask, stop, until, heard),
             Agent::Codex => self.ask_codex(ask, stop, until, heard),
+            Agent::Antigravity => self.ask_antigravity(ask, stop, until, heard),
         };
         held(&stop.0.wake).take();
         if self.busy && said != Err(Failure::Ended) {
@@ -265,6 +301,7 @@ impl Talk {
             let _ = match self.agent {
                 Agent::Claude => self.write(&json!({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})),
                 Agent::Codex => self.write(&json!({"id": "stop", "method": "turn/interrupt", "params": {"threadId": self.thread, "turnId": self.turn}})),
+                Agent::Antigravity => self.write(&json!({"method": "session/cancel", "params": {"sessionId": self.thread}})),
             };
         }
         match said {
@@ -379,6 +416,52 @@ impl Talk {
         }
     }
 
+    fn ask_antigravity(&mut self, ask: &Ask, stop: &Stop, until: Instant, heard: &mut dyn FnMut(&str) -> bool) -> Result<Answer, Failure> {
+        let model = ask.model.clone().or_else(|| fast_model(Agent::Antigravity, self.offer.models.iter().map(|m| (m.key.as_str(), m.resolved.as_str(), m.detail.as_str()))));
+        if let Some(model) = model {
+            let set = |to: &Talk, what: &str, value: &str| json!({"sessionId": to.thread, "configId": what, "value": value});
+            let said = self.request("session/set_config_option", set(self, "model", &model), until)?;
+            let levels = &setting(&said, "thought_level")["options"];
+            let least = ["none", "minimal", "low"].into_iter().find(|l| levels.as_array().is_some_and(|all| all.iter().any(|o| o["value"] == *l)));
+            if let Some(least) = least.filter(|_| !ask.think) {
+                self.request("session/set_config_option", set(self, "thought_level", least), until)?;
+            }
+        }
+        self.begin(stop)?;
+        let id = self.next;
+        self.write(&json!({"id": id, "method": "session/prompt", "params": {"sessionId": self.thread, "prompt": [{"type": "text", "text": ask.words}]}}))?;
+        self.busy = true;
+        self.turn = id.to_string();
+        let mut words = String::new();
+        loop {
+            let v = self.hear(until)?;
+            if v.get("method").is_none() && count(&v, "id") == id {
+                self.busy = false;
+                if let Some(e) = v.get("error") {
+                    return Err(Failure::Refused(text(e, "message").to_string()));
+                }
+                let u = &v["result"]["usage"];
+                let (output, cached) = (count(u, "outputTokens"), count(u, "cachedReadTokens"));
+                return match text(&v["result"], "stopReason") {
+                    "refusal" | "cancelled" => Err(Failure::Refused(String::new())),
+                    _ => Ok(Answer { words, used: Used { input: count(u, "totalTokens").saturating_sub(output), cached, output } }),
+                };
+            }
+            let p = &v["params"];
+            if text(&v, "method") == "session/update" && text(p, "sessionId") == self.thread {
+                let more = &p["update"];
+                if more["sessionUpdate"] == "agent_message_chunk" {
+                    words.push_str(text(&more["content"], "text"));
+                    if !heard(&words) {
+                        return Ok(Answer { words, used: Used::default() });
+                    }
+                }
+                continue;
+            }
+            self.turned_down(&v)?;
+        }
+    }
+
     /// The last question put behind it, whether it was answered or left: true when the next one finds nothing of it.
     pub fn settle(&mut self) -> bool {
         let until = Instant::now() + SETTLE;
@@ -414,6 +497,16 @@ impl Talk {
                 }
                 Ok(true)
             }
+            Agent::Antigravity => {
+                while self.busy {
+                    let v = self.hear(until)?;
+                    self.busy = v.get("method").is_some() || count(&v, "id").to_string() != self.turn;
+                }
+                let session = std::mem::take(&mut self.thread);
+                self.request("session/close", json!({"sessionId": session}), until)?;
+                self.sit(self.folder.clone(), until)?;
+                Ok(!self.thread.is_empty() && self.thread != session)
+            }
         }
     }
 
@@ -436,6 +529,8 @@ impl Drop for Talk {
 fn args_of(ask: &Ask) -> Vec<String> {
     let words: &[&str] = match ask.agent {
         Agent::Codex => &["app-server"],
+        // Its home and its instructions, a file there, are said as it starts.
+        Agent::Antigravity => &["acp"],
         Agent::Claude => &["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"],
     };
     let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -446,6 +541,11 @@ fn args_of(ask: &Ask) -> Vec<String> {
         }
     }
     args
+}
+
+/// A setting of an Antigravity session by its name, with the choices there are.
+fn setting(said: &Value, name: &str) -> Value {
+    said["configOptions"].as_array().and_then(|all| all.iter().find(|o| o["id"] == name)).cloned().unwrap_or_default()
 }
 
 fn models_of(list: &Value, keys: [&str; 4]) -> Vec<Model> {
@@ -482,11 +582,13 @@ mod tests {
         // Signed in by a subscription, `--bare` never reads the sign-in.
         assert!(!args.iter().any(|a| a == "--bare"));
         assert_eq!(args_of(&ask(Agent::Codex)), ["app-server"]);
+        assert_eq!(args_of(&ask(Agent::Antigravity)), ["acp"]);
     }
 
     #[test]
     fn a_program_that_is_not_signed_in_says_so_in_these_words() {
         assert!(signed_out("Not logged in · Please run /login"));
+        assert!(signed_out("Authentication required"));
         assert!(!signed_out("You've hit your limit · resets 5pm"));
     }
 }

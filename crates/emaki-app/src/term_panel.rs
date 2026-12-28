@@ -1238,7 +1238,7 @@ impl Workbench {
             // Kaku's tabs: flat, the one showing on a raised ground in
                 // the bold weight, the others gray until the pointer is
                 // over them.
-            let (hover_bg, press_bg, close_bg, lit) = (hsla(k.tab_hover), hsla(k.tab_on), hsla(k.split), hsla(k.fg));
+            let (hover_bg, press_bg, lit) = (hsla(k.tab_hover), hsla(k.tab_on), hsla(k.fg));
             let el = h_flex()
                 .id(("shell-tab", id as usize))
                 .child(hover_layer(light(group.clone())))
@@ -1274,18 +1274,17 @@ impl Workbench {
                         .id(("shell-tab-close", id as usize))
                         .size(px(16.))
                         .flex_shrink_0()
-                        .rounded(px(4.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .lights(light(("shell-tab-close", id as usize)), close_bg)
+                        .inks(light(("shell-tab-close", id as usize)), hsla(k.tab_off), lit)
                         // On the tab that shows, and on any under the pointer.
                         .when(!active, |d| d.opacity(over(group)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
                             this.shell_close(id, cx);
                         }))
-                        .child(Icon::new(IconName::Close).with_size(px(10.)).text_color(hsla(k.tab_off))),
+                        .child(Icon::new(IconName::Close).with_size(px(10.))),
                 );
             // A new tab grows in from nothing. The wrapper is there at
             // rest too, under the same name.

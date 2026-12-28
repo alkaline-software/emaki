@@ -7,12 +7,17 @@ use std::sync::OnceLock;
 use ::copilot::{Agent, Choice, Copilot};
 use emaki_core::config::Config;
 use emaki_core::explain;
-use emaki_core::model::AgentId;
 use futures::channel::oneshot;
 
 fn whole() -> &'static Copilot {
     static WHOLE: OnceLock<Copilot> = OnceLock::new();
     WHOLE.get_or_init(|| Copilot::new(explain::pool().clone()))
+}
+
+/// Whether an agent is ready, asked of it anew (`Copilot::look`). It waits
+/// for the agent: off the window's thread.
+pub fn look(agent: Agent) -> Result<::copilot::Offer, ::copilot::Failure> {
+    whole().look(agent)
 }
 
 /// Why nothing came the last time something was asked, while that stands.
@@ -32,8 +37,7 @@ pub fn take(cfg: &Config) {
     let on = cfg.app.suggest;
     if on {
         let agent = agent_of(cfg);
-        let id = if agent == Agent::Codex { AgentId::Codex } else { AgentId::ClaudeCode };
-        whole().set(Some(Choice { agent, model: explain::helper_model(&cfg.explain, id) }));
+        whole().set(Some(Choice { agent, model: explain::helper_model(&cfg.explain, explain::window_agent(agent)) }));
     } else if ON.get() {
         whole().set(None);
     }

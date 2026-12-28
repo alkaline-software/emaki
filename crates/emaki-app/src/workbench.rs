@@ -2900,6 +2900,8 @@ pub struct Workbench {
     /// (`copilot::Offer`), and which is being asked.
     pub(crate) suggest_said: HashMap<::copilot::Agent, Result<::copilot::Offer, ::copilot::Failure>>,
     pub(crate) suggest_asking: Option<::copilot::Agent>,
+    /// What stands at the suggestions' Model row in Settings, as it changes.
+    pub(crate) suggest_stands: file_view::widgets::Swap<settings::Stands>,
     /// Whether the panel showed before the last press and after, when,
     /// and which press that was.
     pub(crate) side_term_anim: Option<(bool, bool, Instant, u32)>,
@@ -5416,6 +5418,7 @@ impl Workbench {
             explain_flip: None,
             suggest_said: HashMap::new(),
             suggest_asking: None,
+            suggest_stands: Default::default(),
             side_term_anim: None,
             side_term_poll: None,
             term_tell: None,
@@ -6227,19 +6230,21 @@ impl Workbench {
             self.kept(Err(e));
         }
         crate::copilot::take(&self.cfg);
-        self.suggest_said.remove(&from);
+        self.suggest_look(cx);
         cx.notify();
     }
 
-    /// The agent of the suggestions asked whether anyone is signed in, once
-    /// for each time it is chosen. No model is called.
-    pub(crate) fn suggest_ask(&mut self, cx: &mut Context<Self>) {
+    /// The agent of the suggestions asked whether it is here and anyone is
+    /// signed in: as Settings, Writing is gone to, as its window comes to the
+    /// front (a sign-in done in a terminal is seen so) and as another is
+    /// chosen. Nothing is asked while they are off.
+    pub(crate) fn suggest_look(&mut self, cx: &mut Context<Self>) {
         let agent = crate::copilot::agent_of(&self.cfg);
-        if !self.cfg.app.suggest || self.suggest_said.contains_key(&agent) || self.suggest_asking == Some(agent) {
+        if !self.cfg.app.suggest || self.suggest_asking == Some(agent) {
             return;
         }
         self.suggest_asking = Some(agent);
-        let said = cx.background_spawn(async move { emaki_core::explain::pool().offer(agent, true) });
+        let said = cx.background_spawn(async move { crate::copilot::look(agent) });
         cx.spawn(async move |this, cx| {
             let said = said.await;
             let _ = this.update(cx, |this, cx| {
@@ -6253,25 +6258,17 @@ impl Workbench {
         .detach();
     }
 
-    /// What stands in the way of the suggestions, with what to do about it.
-    fn suggest_trouble(&self) -> Option<String> {
-        use ::copilot::Failure;
+    /// What stands in the way of the suggestions.
+    fn suggest_why(&self) -> Option<::copilot::Failure> {
         let agent = crate::copilot::agent_of(&self.cfg);
         if !self.cfg.app.suggest {
             return None;
         }
-        let why = match self.suggest_said.get(&agent) {
+        match self.suggest_said.get(&agent) {
             Some(Err(why)) => Some(why.clone()),
-            Some(Ok(offer)) if !offer.signed_in => Some(Failure::SignedOut),
+            Some(Ok(offer)) if !offer.signed_in => Some(::copilot::Failure::SignedOut),
             _ => crate::copilot::trouble(),
-        }?;
-        Some(match why {
-            Failure::Missing => tf("{name} is not installed.", &[("name", &agent.name())]),
-            Failure::SignedOut => tf("Not signed in. Run {command} in a terminal.", &[("command", &agent.sign_in())]),
-            Failure::Old => tf("Update {name} to use it here.", &[("name", &agent.name())]),
-            Failure::Refused(words) if !words.trim().is_empty() => words,
-            Failure::Refused(_) | Failure::Ended | Failure::Slow | Failure::Stopped => tf("{name} did not answer.", &[("name", &agent.name())]),
-        })
+        }
     }
 
     /// The model `agent`'s sessions are asked of for explanations and
@@ -6280,6 +6277,7 @@ impl Workbench {
         let key = key.to_string();
         let set = move |e: &mut emaki_core::config::Explain| match agent {
             AgentId::Codex => e.codex_model = key.clone(),
+            AgentId::Antigravity => e.antigravity_model = key.clone(),
             _ => e.model = key.clone(),
         };
         set(&mut self.cfg.explain);
@@ -10146,7 +10144,7 @@ impl Workbench {
         let options = match what {
             PickFor::DefaultMode | PickFor::DefaultModel | PickFor::DefaultEffort => self.new_options(AgentId::ClaudeCode),
             PickFor::CodexMode | PickFor::CodexModel | PickFor::CodexEffort | PickFor::HelperCodex => self.new_options(AgentId::Codex),
-            PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort => self.new_options(AgentId::Antigravity),
+            PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort | PickFor::HelperAgy => self.new_options(AgentId::Antigravity),
             PickFor::PiModel(agent) | PickFor::PiEffort(agent) => self.new_options(agent),
             PickFor::HelperClaude => self.new_options(AgentId::ClaudeCode),
             _ => self.options(),
@@ -10255,8 +10253,12 @@ impl Workbench {
             }
             // The agent's fast model first, as the default, then its list
             // but for the stand-in for its own default model.
-            PickFor::HelperClaude | PickFor::HelperCodex => {
-                let agent = if what == PickFor::HelperCodex { AgentId::Codex } else { AgentId::ClaudeCode };
+            PickFor::HelperClaude | PickFor::HelperCodex | PickFor::HelperAgy => {
+                let agent = match what {
+                    PickFor::HelperCodex => AgentId::Codex,
+                    PickFor::HelperAgy => AgentId::Antigravity,
+                    _ => AgentId::ClaudeCode,
+                };
                 let now = self.helper_chosen(agent);
                 let fast = PickRow::plain(String::new(), t("Default").into(), self.helper_fast_name(agent));
                 let rows = std::iter::once(fast).chain(options.models.iter().filter(|m| m.key != options.default_model).enumerate().map(|(ix, m)| PickRow { rule: ix == 0, ..PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone()) })).collect();
@@ -10350,6 +10352,7 @@ impl Workbench {
             PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
             PickFor::HelperCodex => self.set_helper_model(AgentId::Codex, key, cx),
+            PickFor::HelperAgy => self.set_helper_model(AgentId::Antigravity, key, cx),
         }
     }
 
@@ -14806,7 +14809,6 @@ impl Workbench {
                                     .right(px(SIDE_END_STEP + (SIDE_ICON_COL - 18.) / 2.))
                                     .top_0()
                                     .size(px(18.))
-                                    .rounded(px(5.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -14814,8 +14816,8 @@ impl Workbench {
                                     // always; the others show one under
                                     // the pointer.
                                     .when(!is_pinned, |d| d.opacity(over(group.clone())))
-                                    .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("folder-pin-{p}"))))
-                                    .lights(light(SharedString::from(format!("folder-pin-{p}"))), if theme.mode.is_dark() { theme.border } else { theme.foreground.opacity(0.14) })
+                                    // The row lights already: the ink alone.
+                                    .inks(light(SharedString::from(format!("folder-pin-{p}"))), theme.muted_foreground, theme.foreground)
                                     .managed_tooltip(move |window, cx| crate::workbench::tip(if is_pinned { t("Unpin project") } else { t("Pin project") }, window, cx))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         swallow_click(window, cx);
@@ -14832,16 +14834,11 @@ impl Workbench {
                                         .right(px((SIDE_ICON_COL - 18.) / 2.))
                                         .top_0()
                                         .size(px(18.))
-                                        .rounded(px(5.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .opacity(over(group.clone()))
-                                        .text_color(theme.muted_foreground)
-                                        // The row under it is already tinted by the
-                                        // pointer: in the light theme the border's
-                                        // color was that tint again.
-                                        .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("folder-new-{p}")))).lights(light(SharedString::from(format!("folder-new-{p}"))), if theme.mode.is_dark() { theme.border } else { theme.foreground.opacity(0.14) })
+                                        .inks(light(SharedString::from(format!("folder-new-{p}"))), theme.muted_foreground, theme.foreground)
                                         .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("New session here (⌘T in its project)"), "new-session-here"), window, cx))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             swallow_click(window, cx);
@@ -15141,12 +15138,11 @@ impl Workbench {
                                         .right(px((SIDE_ICON_COL - 18.) / 2.))
                                         .top_0()
                                         .size(px(18.))
-                                        .rounded(px(5.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .opacity(over(group.clone()))
-                                        .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("trash-back-{key}")))).lights(light(SharedString::from(format!("trash-back-{key}"))), if theme.mode.is_dark() { theme.border } else { theme.foreground.opacity(0.14) })
+                                        .inks(light(SharedString::from(format!("trash-back-{key}"))), theme.muted_foreground, theme.foreground)
                                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Put Back"), window, cx))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             swallow_click(window, cx);
@@ -16664,7 +16660,8 @@ impl Workbench {
                             .child(div().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(if a.title.is_empty() { place.clone() } else { a.title.clone() }))
                             .child(h_flex().gap(px(6.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(div().min_w_0().truncate().child(place)).child(div().flex_shrink_0().child("·")).child(div().flex_shrink_0().child(when))),
                     )
-                    .child(crate::branches::small_pill(SharedString::from(format!("artifact-open-{ix}")), "icons/external-link.svg", t("Open"), Press::Quiet, false, &theme).flex_shrink_0().on_click(move |_, window, cx| {
+                    // It does what the row does, and lights with it.
+                    .child(on_row(crate::branches::small_pill(SharedString::from(format!("artifact-open-{ix}")), "icons/external-link.svg", t("Open"), Press::Quiet, false, &theme), theme.foreground, 0.16, over(("artifact", ix))).flex_shrink_0().on_click(move |_, window, cx| {
                         swallow_click(window, cx);
                         crate::sys::open_url(&url, cx);
                     })),
@@ -17737,7 +17734,6 @@ impl Workbench {
             let open_key = key.clone();
             let close_key = key.clone();
             let hover_bg = plate_bg.opacity(0.5);
-            let close_bg = theme.border;
             let ghost = title.clone();
             // The same menu the session has in the sidebar.
             let menu = self.session_menu(&key, RenameAt::Tab);
@@ -17816,18 +17812,17 @@ impl Workbench {
                         .id(("tab-close", ix))
                         .size(px(18.))
                         .flex_shrink_0()
-                        .rounded(px(4.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .lights(light(("tab-close", ix)), close_bg)
+                        .inks(light(("tab-close", ix)), theme.muted_foreground, theme.foreground)
                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Close Tab (⌘W)"), window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
                             this.close_tab(&close_key, window, cx);
                         }))
-                        .child(Icon::new(IconName::Close).xsmall().text_color(theme.muted_foreground)),
+                        .child(Icon::new(IconName::Close).xsmall()),
                 );
             // The number ⌘ goes to this tab with, on a small plate set
             // on the tab's lower edge, half over it. ⌘9 is the last tab,
@@ -18003,7 +17998,6 @@ impl Workbench {
         let dark = theme.mode.is_dark();
         let plate_bg = if dark { theme.secondary_active } else { theme.popover };
         let hover_bg = plate_bg.opacity(0.5);
-        let close_bg = theme.border;
         let active = self.page.has_tab();
         let ghost = self.page_title().to_string();
         let dragged = self.drag_tab.as_deref() == Some(PAGE_TAB);
@@ -18058,18 +18052,17 @@ impl Workbench {
                         .id("tab-page-close")
                         .size(px(18.))
                         .flex_shrink_0()
-                        .rounded(px(4.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .lights("tab-page-close", close_bg)
+                        .inks("tab-page-close", theme.muted_foreground, theme.foreground)
                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Close Tab (⌘W)"), window, cx))
                         .on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);
                             this.close_page_tab(window, cx);
                         }))
-                        .child(Icon::new(IconName::Close).xsmall().text_color(theme.muted_foreground)),
+                        .child(Icon::new(IconName::Close).xsmall()),
                 )
             })
             .into_any_element()
@@ -18707,13 +18700,12 @@ impl Workbench {
                                         .right_0()
                                         .top_0()
                                         .size(px(22.))
-                                        .rounded(px(6.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
                                         .opacity(over(group.clone()))
-                                        .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("trash-page-back-{key}")))).lights(light(SharedString::from(format!("trash-page-back-{key}"))), theme.border)
+                                        .inks(light(SharedString::from(format!("trash-page-back-{key}"))), theme.muted_foreground, theme.foreground)
                                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Put Back"), window, cx))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             swallow_click(window, cx);
@@ -18820,13 +18812,14 @@ impl Workbench {
                             div()
                                 .id(SharedString::from(format!("srow-chevron-{p}")))
                                 .flex_shrink_0()
+                                .text_color(theme.muted_foreground.opacity(0.7))
                                 .when(manage, |d| {
-                                    d.p(px(6.)).m(px(-6.)).rounded(px(6.)).lights(light(SharedString::from(format!("srow-chevron-{p}"))), theme.border).on_click(cx.listener(move |this, _, window, cx| {
+                                    d.p(px(6.)).m(px(-6.)).inks(light(SharedString::from(format!("srow-chevron-{p}"))), theme.muted_foreground.opacity(0.7), theme.foreground).on_click(cx.listener(move |this, _, window, cx| {
                                         swallow_click(window, cx);
                                         this.sessions_toggle(&chevron_of, cx);
                                     }))
                                 })
-                                .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).with_size(px(14.)).text_color(theme.muted_foreground.opacity(0.7))),
+                                .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).with_size(px(14.))),
                         )
                         .into_any_element(),
                 );
@@ -22101,12 +22094,11 @@ impl Workbench {
                             div()
                                 .id(SharedString::from(format!("att-x-{i}")))
                                 .size(px(18.))
-                                .rounded_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .bg(toward(theme.muted, theme.border, SharedString::from(format!("att-x-{i}")))).child(hover_layer(light(SharedString::from(format!("att-x-{i}")))))
+                                .inks(light(SharedString::from(format!("att-x-{i}"))), theme.muted_foreground, theme.foreground)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     swallow_click(window, cx);
                                     if i < this.attachments.len() {
@@ -22114,7 +22106,7 @@ impl Workbench {
                                     }
                                     cx.notify();
                                 }))
-                                .child(Icon::new(IconName::Close).with_size(px(11.)).text_color(theme.muted_foreground)),
+                                .child(Icon::new(IconName::Close).with_size(px(11.))),
                         )
                         .into_any_element()
                 }).collect();
@@ -22677,15 +22669,12 @@ impl Workbench {
                             .top(px(1.))
                             .right(px(1.))
                             .size(px(HOME_X))
-                            .rounded_tr(px(9.))
-                            .rounded_bl(px(8.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(theme.muted_foreground)
                             .opacity(over(group_x.clone()))
-                            .text_color(toward(theme.muted_foreground, danger, ("home-project-x", ix))).lights(light(("home-project-x", ix)), danger.opacity(0.14))
+                            .inks(light(("home-project-x", ix)), theme.muted_foreground, danger)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 swallow_click(window, cx);
                                 cx.stop_propagation();
@@ -23513,6 +23502,14 @@ pub(crate) enum Press {
     Warning,
 }
 
+/// An outlined pill on something that lights: its edge goes from `rest` of its
+/// ink to the whole of it, `by` of the way, with no fill, which on a lit row
+/// read as a hover inside a hover. `by` is its own light, or the row's where it
+/// does what the row does.
+pub(crate) fn on_row(pill: Stateful<Div>, ink: Hsla, rest: f32, by: f32) -> Stateful<Div> {
+    pill.bg(transparent_black()).border_color(ink.opacity(rest + (0.8 - rest) * by))
+}
+
 /// The window's button: a pill with an icon before its word. Every
 /// choice on a card that asks something is one, and so is anything new
 /// that is pressed. `off` is one that cannot be pressed now: paler, and
@@ -24248,9 +24245,10 @@ pub(crate) enum PickFor {
     /// The window's language, in Settings at Appearance's title.
     Language,
     /// The model each agent's sessions are asked of for explanations and
-    /// the outline, in Settings, Model calls.
+    /// the outline, and each agent for suggestions, in Settings, Model calls.
     HelperClaude,
     HelperCodex,
+    HelperAgy,
 }
 
 /// A pill's list while it is open: every choice with a line on what it

@@ -4,7 +4,7 @@
 //! (`docs/agents.md`).
 
 use file_view::widgets::{hover_layer, Lights as _};
-use crate::look::{light, toward};
+use crate::look::{light, over, toward};
 use crate::fonts::Faced as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -104,7 +104,7 @@ const DOWNLOAD: &str = phrase("Download");
 /// and who builds an agent.
 pub(crate) fn choice_agent(control: &str, key: &str) -> Option<AgentId> {
     match control {
-        "suggest-from" => Some(if key == "codex" { AgentId::Codex } else { AgentId::ClaudeCode }),
+        "suggest-from" => copilot::Agent::of(key).map(emaki_core::explain::window_agent),
         "harness-builder" => AgentId::parse(key),
         _ => None,
     }
@@ -354,11 +354,11 @@ impl Workbench {
                     .items_center()
                     .rounded_full()
                     .border_1()
-                    .border_color(theme.warning.opacity(0.45))
                     .text_size(px(text))
                     .text_color(theme.warning)
                     .cursor_pointer()
-                    .lights(light(id.clone()), warning.opacity(0.1))
+                    .border_color(warning.opacity(0.45 + 0.45 * over(id.clone())))
+                    .child(hover_layer(light(id.clone())))
                     .child(Icon::default().path("icons/triangle-alert.svg").with_size(px(12.)))
                     .child(t("Try Again")),
                 Some(_) => crate::workbench::choice_pill(id, "icons/triangle-alert.svg", t("Update failed"), Press::Warning, false, &theme),
@@ -372,11 +372,13 @@ impl Workbench {
                     .items_center()
                     .rounded_full()
                     .border_1()
-                    .border_color(ink.opacity(0.45))
                     .text_size(px(text))
                     .text_color(ink)
                     .cursor_pointer()
-                    .lights(light(id.clone()), ink.opacity(0.1))
+                    // A card lights as a whole: its button answers by its
+                    // edge, and the page's, on a ground that stays, by a wash.
+                    .border_color(ink.opacity(0.45 + if card { 0.45 * over(id.clone()) } else { 0. }))
+                    .map(|d| if card { d.child(hover_layer(light(id.clone()))) } else { d.lights(light(id.clone()), ink.opacity(0.1)) })
                     .child(Icon::default().path("icons/download.svg").with_size(px(14.)))
                     .child(if card { t("Update").to_string() } else { tf("Update to v{version}", &[("version", &latest)]) }),
             };

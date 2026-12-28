@@ -1779,7 +1779,7 @@ fn expand_vars(s: &str) -> String {
 }
 
 /// The variables that steer one launch of the window and no later one.
-const ONE_LAUNCH: &[&str] = &["EMAKI_PAGE", "EMAKI_OPEN", "EMAKI_GO", "EMAKI_SHOT", "EMAKI_SHOT_AFTER", "EMAKI_FIND", "EMAKI_SETTINGS", "EMAKI_TYPE", "EMAKI_QUESTION", "EMAKI_KEYS", "EMAKI_TERM_KEYS", "EMAKI_LIVE"];
+const ONE_LAUNCH: &[&str] = &["EMAKI_PAGE", "EMAKI_OPEN", "EMAKI_GO", "EMAKI_SHOT", "EMAKI_SHOT_AFTER", "EMAKI_FIND", "EMAKI_SETTINGS", "EMAKI_TYPE", "EMAKI_QUESTION", "EMAKI_KEYS", "EMAKI_TERM_KEYS", "EMAKI_LIVE", "EMAKI_BEHIND"];
 
 /// The environment for a Claude Code child that must be its own session. The
 /// app may itself be a grandchild of a session (started from a hook) and

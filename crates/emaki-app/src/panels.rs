@@ -1299,6 +1299,25 @@ pub(crate) fn row_hover(theme: &gpui_component::Theme, dark: bool) -> Hsla {
     }
 }
 
+/// A button on a row of the tree: its icon alone, in the muted ink until the
+/// pointer is on it, and no plate, since the row lights already.
+fn tree_tool(id: impl Into<SharedString>, icon: &'static str, words: &'static str, live: bool, theme: &gpui_component::Theme) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id.clone())
+        .size(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .inks(light(id), theme.muted_foreground, if live { theme.foreground } else { theme.muted_foreground })
+        // One with nothing to do takes its press all the same: the row under
+        // it is no answer to it.
+        .map(|d| if live { d.cursor_pointer().active(|s| s.opacity(0.7)) } else { d.opacity(0.45).cursor_default().on_click(|_, window, cx| swallow_click(window, cx)) })
+        .managed_tooltip(move |window, cx| crate::workbench::tip(words, window, cx))
+        .child(Icon::default().path(icon).with_size(px(14.)))
+}
+
 fn panel_head(label: &'static str, after: Option<AnyElement>, right: Option<AnyElement>, theme: &gpui_component::Theme) -> impl IntoElement {
     h_flex()
         .h(HEAD_H)
@@ -3035,9 +3054,10 @@ impl Workbench {
         if self.tree_hover.as_deref() != Some(key) || cx.has_active_drag() {
             return None;
         }
+        let theme = cx.theme().clone();
         let tool = |id: &'static str, icon: &'static str, tip: &'static str, folder_kind: bool| {
             let dir = folder.to_path_buf();
-            Button::new(id).ghost().cursor_pointer().small().icon(Icon::default().path(icon)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
+            tree_tool(format!("{id}-{key}"), icon, tip, true, &theme).on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 this.file_do(if folder_kind { FileDo::NewFolder } else { FileDo::NewFile }, dir.clone(), window, cx);
             }))
@@ -4311,7 +4331,7 @@ impl Workbench {
             // pale and taking no press with no folder under it open.
             let any_open = self.tree.open.iter().any(|p| p.starts_with(r) && p != r);
             let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.to_string_lossy().to_string());
-            let tool = |id: &'static str, icon: &'static str, tip: &'static str| Button::new(id).ghost().cursor_pointer().small().icon(Icon::default().path(icon)).tooltip(tip);
+            let tool = |id: &'static str, icon: &'static str, tip: &'static str| tree_tool(id, icon, tip, true, &theme);
             h_flex()
                 .id("tree-root")
                 .h(TREE_ROW_H)
@@ -4323,6 +4343,9 @@ impl Workbench {
                 .gap(px(5.))
                 .items_center()
                 .cursor_pointer()
+                .relative()
+                .child(hover_layer("tree-root"))
+                .child(crate::look::row_plate(6., (false, false)).bg(row_hover(&theme, dark).opacity(over("tree-root"))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     window.focus(&this.tree_focus, cx);
@@ -4343,7 +4366,7 @@ impl Workbench {
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(open)))
                 .child(crate::assets::folder_icon(&name, open, dark, px(16.)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name))
-                .child(gpui_component::Disableable::disabled(tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders")), !any_open).when(!any_open, |b| b.cursor_default()).when(any_open, |b| {
+                .child(tree_tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders"), any_open, &theme).when(any_open, |b| {
                     b.on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
                         this.tree_collapse(cx);
@@ -6063,6 +6086,7 @@ impl Workbench {
         let marked: Rc<HashSet<PathBuf>> = Rc::new(c.marked.iter().cloned().collect());
         let left_out: Rc<HashSet<PathBuf>> = Rc::new(c.left_out.clone());
         let (accent, on_accent) = (theme.primary, theme.primary_foreground);
+        let pale = file_view::widgets::mix(accent, on_accent, 0.16);
         let rows = Rc::new(self.change_rows());
         let nrows = rows.len();
         // Of a folder of checkouts, which one the comparison is on: its
@@ -6098,8 +6122,11 @@ impl Workbench {
                             .size(px(15.))
                             .rounded(px(4.))
                             .border_1()
-                            .border_color(if taken { accent } else { quiet.opacity(0.7) })
-                            .when(taken, |d| d.bg(accent))
+                            // The row lights already: the box answers in the
+                            // accent, its own color.
+                            .border_color(if taken { toward(accent, pale, ("change-tick", ix)) } else { toward(quiet.opacity(0.7), accent, ("change-tick", ix)) })
+                            .bg(if taken { toward(accent, pale, ("change-tick", ix)) } else { accent.opacity(0.16 * over(("change-tick", ix))) })
+                            .child(hover_layer(light(("change-tick", ix))))
                             .flex()
                             .items_center()
                             .justify_center()

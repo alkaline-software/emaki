@@ -5,9 +5,9 @@ use super::*;
 use crate::menu::Entry;
 use crate::naming::CARET;
 use gpui_component::input::Enter;
-use crate::office_ui::{drop_button, strip_button, Lit};
+use crate::office_ui::{button, drop_button, icon_w, strip_button, Lit};
 use crate::widgets::Lights as _;
-use crate::widgets::{choice_pill, float_shadow, press_round, run, swallow_click, Press, MENU_IN};
+use crate::widgets::{choice_pill, float_shadow, press_round, row_button, run, swallow_click, Press, MENU_IN};
 
 const CONTEXT: &str = "SheetForm";
 
@@ -410,7 +410,7 @@ impl SheetPane {
         h_flex().w_full().child(own).when(!after.is_empty(), |d| d.child(div().flex_shrink_0().child(after))).into_any_element()
     }
 
-    fn form_part(&self, f: &Form<dialogs::Topic>, p: &Part, off: bool, wide: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn form_part(&self, f: &Form<dialogs::Topic>, p: &Part, off: bool, on_line: bool, wide: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match p {
             Part::Field { key, unit } => {
@@ -445,14 +445,15 @@ impl SheetPane {
             Part::Button { act, icon, words, live } => {
                 let act = *act;
                 let live = *live && !off;
-                strip_button(act, icon, t(words), Lit::Off, live, &theme)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        swallow_click(window, cx);
-                        if live {
-                            this.form_act(act, window, cx);
-                        }
-                    }))
-                    .into_any_element()
+                // On a line that is pressed itself, no plate of its own.
+                let one = if on_line { row_button(act, icon, t(words), (button(), icon_w()), live, &theme) } else { strip_button(act, icon, t(words), Lit::Off, live, &theme) };
+                one.on_click(cx.listener(move |this, _, window, cx| {
+                    swallow_click(window, cx);
+                    if live {
+                        this.form_act(act, window, cx);
+                    }
+                }))
+                .into_any_element()
             }
             Part::Dots { key, all } => {
                 let now = f.held.get(key).cloned().unwrap_or_default();
@@ -589,7 +590,7 @@ impl SheetPane {
                         .gap(px(8.))
                         .items_start()
                         .child(div().w(px(named)).flex_shrink_0().pt(px(WORKED.1)).truncate().text_size(px(12.)).line_height(px(WORKED.2)).text_color(theme.muted_foreground).child(l.words.clone()))
-                        .child(self.form_part(f, &l.parts[0], false, left, cx))
+                        .child(self.form_part(f, &l.parts[0], false, false, left, cx))
                         .into_any_element();
                 }
                 tall.push(28.);
@@ -605,7 +606,7 @@ impl SheetPane {
                         .lights(once, if l.lit { theme.primary.opacity(0.22) } else { theme.foreground.opacity(0.06) })
                         .cursor_pointer()
                         .child(div().flex_1().min_w_0().when(!f.writes(l), |d| d.truncate()).text_size(px(12.5)).text_color(theme.foreground).opacity(if l.off { 0.5 } else { 1. }).child(self.form_words(f, l, cx)))
-                        .children(l.parts.iter().map(|p| self.form_part(f, p, false, 0., cx)))
+                        .children(l.parts.iter().map(|p| self.form_part(f, p, false, true, 0., cx)))
                         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                             swallow_click(window, cx);
                             this.form_act(if e.click_count() > 1 { twice } else { once }, window, cx);
@@ -623,7 +624,7 @@ impl SheetPane {
                     .when(!lone, |d| {
                         d.child(div().map(|d| if switched { d.flex_1().min_w_0() } else { d.w(px(named)).flex_shrink_0() }).when(!f.writes(l), |d| d.truncate()).text_size(px(12.)).text_color(theme.muted_foreground).opacity(if l.off { 0.5 } else { 1. }).child(self.form_words(f, l, cx)))
                     })
-                    .children(l.parts.iter().map(|p| self.form_part(f, p, l.off, each, cx)))
+                    .children(l.parts.iter().map(|p| self.form_part(f, p, l.off, false, each, cx)))
                     .into_any_element()
             })
             .collect();

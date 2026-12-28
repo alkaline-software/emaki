@@ -4330,6 +4330,8 @@ impl Window {
                 self.glyph_cache.clear();
             }
             self.draw_roots(cx);
+            #[cfg(debug_assertions)]
+            self.clash.settle();
             #[cfg(feature = "profiler")]
             {
                 let viewport_size = self.viewport_size;
@@ -5309,6 +5311,15 @@ impl Window {
         }
     }
 
+    /// Something that lights under the pointer is drawn, `_amount` of the way
+    /// lit: a debug build looks at what it stands on. (Studio addition.)
+    pub fn note_light(&mut self, _hitbox: &Hitbox, _amount: f32) {
+        #[cfg(debug_assertions)]
+        if _hitbox.is_hovered(self) {
+            self.clash.light(&self.element_id_stack, _hitbox.bounds, _amount, None);
+        }
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -5831,6 +5842,9 @@ impl Window {
                 let all = [w.top, w.right, w.bottom, w.left].iter().all(|w| *w > px(0.));
                 if ring || all || !ground.is_transparent() {
                     self.clash.drawn(b, quad.corner_radii, b.intersect(&mask), ring);
+                    if let Some(ground) = ground.as_solid().filter(|_| !ring) {
+                        self.clash.ground(b, ground, if lined { quad.border_color } else { Hsla::default() });
+                    }
                 } else {
                     // A line along a side or two is only where it is.
                     let lines = [

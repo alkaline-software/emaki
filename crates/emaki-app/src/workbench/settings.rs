@@ -186,6 +186,41 @@ fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
     }
 }
 
+/// What stands at the suggestions' Model row: the model, or why there is
+/// none to ask, by the agent it is of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stands {
+    Models(::copilot::Agent),
+    Missing(::copilot::Agent),
+    SignedOut(::copilot::Agent),
+}
+
+impl Stands {
+    fn of(agent: ::copilot::Agent, why: Option<&::copilot::Failure>) -> Stands {
+        match why {
+            Some(::copilot::Failure::Missing) => Stands::Missing(agent),
+            Some(::copilot::Failure::SignedOut) => Stands::SignedOut(agent),
+            _ => Stands::Models(agent),
+        }
+    }
+}
+
+/// What is wrong with an agent that is here and signed in, in a line.
+fn suggest_trouble(agent: ::copilot::Agent, why: ::copilot::Failure) -> Option<String> {
+    use ::copilot::Failure;
+    Some(match why {
+        Failure::Missing | Failure::SignedOut => return None,
+        Failure::Old => tf("Update {name} to use it here.", &[("name", &agent.name())]),
+        Failure::Refused(words) if !words.trim().is_empty() => words,
+        Failure::Refused(_) | Failure::Ended | Failure::Slow | Failure::Stopped => tf("{name} did not answer.", &[("name", &agent.name())]),
+    })
+}
+
+/// A word in the place of a control, and what to do about it at the right
+/// end, where the controls end.
+fn stands_row(words: &'static str, does: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
+    h_flex().w(CONTROL_W).h(CONTROL_H).items_center().justify_between().child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(words)).child(does).into_any_element()
+}
 
 impl Workbench {
     /// Show the settings, on `section` when one is asked for: the window
@@ -207,7 +242,9 @@ impl Workbench {
         let this = cx.entity().downgrade();
         let open = self.settings_window;
         cx.defer(move |cx| {
-            cx.activate(true);
+            if !crate::sys::behind() {
+                cx.activate(true);
+            }
             if let Some(h) = open {
                 if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
                     return;
@@ -234,8 +271,27 @@ impl Workbench {
         if moved {
             self.settings_scroll.set_offset(point(px(0.), px(0.)));
             self.close_settings_lists(cx);
+            self.agents_asked(cx);
         }
         cx.notify();
+    }
+
+    /// What the section showing says of the agents, asked of them: whether
+    /// the suggestions' is ready, and the models of one never heard, which
+    /// has no list to choose from until a session of its own is begun. No
+    /// model is called.
+    fn agents_asked(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.settings_section, "writing" | "agents") {
+            return;
+        }
+        if self.settings_section == "writing" {
+            self.suggest_look(cx);
+        }
+        for agent in [AgentId::Codex, AgentId::Antigravity] {
+            if self.new_options(agent).models.is_empty() {
+                let _ = self.hub.commands_for(agent, "");
+            }
+        }
     }
 
     /// The page a section shows: the one chosen, else its first; none
@@ -265,6 +321,7 @@ impl Workbench {
         let machine = crate::sys::user_first_name();
         self.see_you(cx);
         self.formatters_look(cx);
+        self.agents_asked(cx);
         self.ask_notify(false, cx);
         let saved = self.you.name.clone();
         let name_input = cx.new(|cx| {
@@ -361,6 +418,8 @@ impl Workbench {
                 this.font_families = None;
             } else if this.settings_section == "files" {
                 this.formatters_look(cx);
+            } else if this.settings_section == "writing" {
+                this.agents_asked(cx);
             } else if this.settings_section == "devices" {
                 // Back from the system's settings: Remote Login may have
                 // been turned on or off there.
@@ -670,6 +729,7 @@ impl Workbench {
                         if key == "files" {
                             this.formatters_look(cx);
                         }
+                        this.agents_asked(cx);
                         this.settings_scroll.set_offset(point(px(0.), px(0.)));
                         this.close_settings_lists(cx);
                     }
@@ -1182,7 +1242,6 @@ impl Workbench {
         let clear_key = format!("font-clear-{slot:?}");
         let moving = self.amount(&clear_key, !none, cx);
         let clear = (!none || moving.is_some()).then(|| {
-            let over = if theme.mode.is_dark() { theme.foreground.opacity(0.12) } else { theme.muted };
             let ink = theme.foreground;
             div()
                 .id(SharedString::from(format!("{clear_key}-x")))
@@ -1193,9 +1252,8 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
                 .cursor_pointer()
-                .text_color(toward(quiet, ink, SharedString::from(format!("{clear_key}-x")))).lights(light(SharedString::from(format!("{clear_key}-x"))), over)
+                .inks(light(SharedString::from(format!("{clear_key}-x"))), quiet, ink)
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Clear"), window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1580,15 +1638,13 @@ impl Workbench {
                     let chevron = (families.styles(&family).len() > 1).then(|| {
                         let this = this.clone();
                         let family = family.clone();
-                        let over = if dark { theme.foreground.opacity(0.1) } else { theme.border };
                         div()
                             .id(("font-open", ix))
                             .size(px(18.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(5.))
-                            .lights(light(("font-open", ix)), over)
+                            .inks(light(("font-open", ix)), theme.muted_foreground, theme.foreground)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -1596,7 +1652,7 @@ impl Workbench {
                                 let family = family.clone();
                                 let _ = this.update(cx, |this, cx| this.font_list_toggle(family, cx));
                             })
-                            .child(Icon::new(IconName::ChevronRight).with_size(px(12.)).text_color(theme.muted_foreground).rotate(gpui::radians(quarter * share)))
+                            .child(Icon::new(IconName::ChevronRight).with_size(px(12.)).rotate(gpui::radians(quarter * share)))
                             .into_any_element()
                     });
                     let head = row_of(ix, families.shown(&family), false, family == now && now_style.is_empty(), chevron, &theme);
@@ -1808,7 +1864,6 @@ impl Workbench {
     /// its markdown is drawn, and what comes next.
     fn writing_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        self.suggest_ask(cx);
         let app = self.cfg.app.clone();
         let spelling = app.check_writing;
         let check = self.switch("check-writing", spelling, Rc::new(|this, on, _, cx| this.set_writing(|a| a.check_writing = on, cx)), cx);
@@ -1835,23 +1890,42 @@ impl Workbench {
             cx,
         );
         // Beside the group's name, where there is room for it in every state.
-        let trouble = self.suggest_trouble().map(|why| div().id("suggest-trouble").min_w_0().truncate().text_size(px(11.5)).text_color(theme.danger).child(why).into_any_element());
+        let why = self.suggest_why();
+        let trouble = why.clone().and_then(|why| suggest_trouble(whose, why)).map(|why| div().id("suggest-trouble").min_w_0().truncate().text_size(px(11.5)).text_color(theme.danger).child(why).into_any_element());
         // Where the words go is the one thing a person has to know before
         // they turn it on.
         let sent = div().child(tf("The words around the caret are sent to {maker}.", &[("maker", &whose.maker())])).into_any_element();
         // Its model is the agent's for all that is asked of it: shown here,
         // set in Agents.
-        let agent = if whose == ::copilot::Agent::Codex { AgentId::Codex } else { AgentId::ClaudeCode };
-        let model = crate::branches::small_pill("suggest-model", "icons/cube.svg", self.helper_model_name(agent), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.settings_go("agents", cx))).into_any_element();
+        let mut stands = std::mem::take(&mut self.suggest_stands);
+        let model = div().w(CONTROL_W).child(stands.drawn(Stands::of(whose, why.as_ref()), px(0.), |s, _| match s {
+            Stands::Models(who) => {
+                let name = self.helper_model_name(emaki_core::explain::window_agent(who));
+                let pill = crate::branches::small_pill("suggest-model", "icons/cube.svg", name, Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.settings_go("agents", cx)));
+                h_flex().justify_end().child(pill).into_any_element()
+            }
+            // Both are done on the agent's own page, with the terminal beside
+            // its steps.
+            Stands::Missing(who) => stands_row(t("Not installed"), self.agent_pill("suggest-set-up", "icons/sparkles.svg", t("Set up"), who, cx), &theme),
+            Stands::SignedOut(who) => stands_row(t("Not signed in"), self.agent_pill("suggest-sign-in", "icons/log-in.svg", t("Sign in"), who, cx), &theme),
+        }));
+        self.suggest_stands = stands;
         vec![
             group(None, None, vec![line(t("Check spelling and grammar"), None, check, &theme), line(t("Language"), language_note, language, &theme), line(t("Auto-capitalization"), None, capitals, &theme), line(t("Live markdown"), None, live_markdown, &theme)], &theme),
             group(
                 Some(t("Suggestions").into()),
                 trouble,
-                vec![line(t("Suggest what comes next"), Some(sent), suggest, &theme), line(t("Written by"), None, div().w(CONTROL_W).child(from).into_any_element(), &theme), line(t("Model"), None, model, &theme)],
+                vec![line(t("Suggest what comes next"), Some(sent), suggest, &theme), line(t("Written by"), None, div().w(CONTROL_W).child(from).into_any_element(), &theme), line(t("Model"), None, model.into_any_element(), &theme)],
                 &theme,
             ),
         ]
+    }
+
+    /// A pill that goes to an agent's own page, in the main window.
+    fn agent_pill(&self, id: &'static str, icon: &'static str, words: &'static str, agent: ::copilot::Agent, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = emaki_core::agents::by_id(emaki_core::explain::window_agent(agent).as_str()).map(|a| a.id);
+        crate::branches::small_pill(id, icon, words, Press::Quiet, false, &theme).h(CONTROL_H).on_click(move |_, _, cx| crate::in_main(cx, move |w, _, cx| w.show_agents(page, cx))).into_any_element()
     }
 
     /// What stands around the conversation: whether it has an outline, and
@@ -2072,6 +2146,7 @@ impl Workbench {
                 line(t("Outline summaries"), None, summaries, &theme),
                 model(AgentId::ClaudeCode, PickFor::HelperClaude, "helper-claude"),
                 model(AgentId::Codex, PickFor::HelperCodex, "helper-codex"),
+                model(AgentId::Antigravity, PickFor::HelperAgy, "helper-antigravity"),
             ],
             &theme,
         )
@@ -3607,19 +3682,18 @@ impl Workbench {
             return None;
         }
         let theme = cx.theme().clone();
-        let hover = theme.foreground.opacity(0.07);
         let tip: SharedString = tf("Reset to {keys}", &[("keys", &crate::shortcuts::caps(c.keys).concat())]).into();
         let button = div()
             .id(SharedString::from(key.clone()))
             .flex_shrink_0()
             .size(px(22.))
-            .rounded(px(6.))
             .flex()
             .items_center()
             .justify_center()
+            .text_color(theme.muted_foreground)
             .when(shown, |d| {
                 d.cursor_pointer()
-                    .lights(light(SharedString::from(key.clone())), hover)
+                    .inks(light(SharedString::from(key.clone())), theme.muted_foreground, theme.foreground)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
@@ -3628,7 +3702,7 @@ impl Workbench {
                     }))
             })
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
-            .child(Icon::default().path("icons/rotate.svg").with_size(px(13.)).text_color(theme.muted_foreground));
+            .child(Icon::default().path("icons/rotate.svg").with_size(px(13.)));
         Some(match moving {
             Some((coming, _)) => button.opacity(Self::amount_of(coming, self.progress(&key))).child(crate::workbench::next_frame()).into_any_element(),
             None => button.into_any_element(),
@@ -4166,7 +4240,22 @@ pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_componen
 
 #[cfg(test)]
 mod tests {
-    use super::{settings_place, SETTINGS_PAGES, SETTINGS_SECTIONS};
+    use super::{settings_place, suggest_trouble, Stands, SETTINGS_PAGES, SETTINGS_SECTIONS};
+    use copilot::{Agent, Failure};
+
+    /// What is wrong with the agent of the suggestions is said once: in the
+    /// place of its model, or beside the group's name with the model left.
+    #[test]
+    fn what_is_wrong_with_the_suggestions_is_said_in_one_place() {
+        for agent in Agent::ALL {
+            for why in [Failure::Missing, Failure::SignedOut, Failure::Old, Failure::Ended, Failure::Refused("You've hit your limit".into())] {
+                let instead = Stands::of(agent, Some(&why)) != Stands::Models(agent);
+                assert_ne!(instead, suggest_trouble(agent, why.clone()).is_some(), "{agent:?} {why:?}");
+            }
+            assert_eq!(Stands::of(agent, None), Stands::Models(agent));
+            assert!(crate::agents_page::choice_agent("suggest-from", agent.key()).is_some_and(|a| emaki_core::explain::studio_agent(a) == Some(agent)), "{agent:?} has its mark");
+        }
+    }
 
     /// The sections every product has are named, drawn and ordered as in the others.
     #[test]

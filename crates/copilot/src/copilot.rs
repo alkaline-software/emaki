@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::agent::Agent;
+use crate::agent::{Agent, Offer};
 use crate::place::{Place, SYSTEM};
 use crate::pool::Pool;
 use crate::talk::{held, Ask, Failure, Stop, Used};
@@ -81,6 +81,29 @@ impl Copilot {
     /// Why the last question had no answer, while that stands.
     pub fn trouble(&self) -> Option<Failure> {
         held(&self.state).trouble.as_ref().map(|(why, _)| why.clone())
+    }
+
+    /// Whether an agent is ready, asked of it anew, with the models it has: what a product's settings show. No model is called, but where the agent has last refused a question for its sign-in and says it has one: a sign-in that has run out looks like one until it is tried, so a word is asked. Found ready, what stood in the way is forgotten and suggestions go on at once. It waits for the agent: call it off the window's thread.
+    pub fn look(&self, agent: Agent) -> Result<Offer, Failure> {
+        let mut offer = self.pool.offer(agent, true)?;
+        let Some((choice, why)) = ({
+            let s = held(&self.state);
+            s.choice.clone().filter(|c| c.agent == agent).zip(s.trouble.as_ref().map(|(why, _)| why.clone()))
+        }) else {
+            return Ok(offer);
+        };
+        if !offer.signed_in || !matches!(why, Failure::Missing | Failure::SignedOut | Failure::Old) {
+            return Ok(offer);
+        }
+        if why == Failure::SignedOut && self.pool.ask(&ask_of(&choice, "Yes?".into()), &Stop::default(), WAIT, &mut |_| true) == Err(Failure::SignedOut) {
+            offer.signed_in = false;
+            return Ok(offer);
+        }
+        let mut s = held(&self.state);
+        if s.choice.as_ref() == Some(&choice) {
+            s.trouble = None;
+        }
+        Ok(offer)
     }
 
     /// What every question so far has cost.

@@ -10,13 +10,14 @@ use crate::talk::{held, Answer, Ask, Failure, Stop, Talk};
 /// How long a process is kept with nothing asked of it.
 pub const REST: Duration = Duration::from_secs(180);
 
-/// What a process was started for. Claude Code's has its model and its system prompt from its command line; Codex's is told both with each question.
+/// What a process was started for. Claude Code's has its model and its system prompt from its command line, Antigravity's its system prompt; the rest is told with each question.
 type Kind = (Agent, Option<String>, String, bool);
 
 fn kind_of(ask: &Ask) -> Kind {
     match ask.agent {
         Agent::Claude => (ask.agent, ask.model.clone(), ask.system.clone(), ask.think),
         Agent::Codex => (ask.agent, None, String::new(), false),
+        Agent::Antigravity => (ask.agent, None, ask.system.clone(), false),
     }
 }
 

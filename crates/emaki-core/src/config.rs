@@ -327,6 +327,9 @@ pub struct Explain {
     pub model: String,
     /// The same for a Codex session.
     pub codex_model: String,
+    /// The Antigravity CLI's, which only the suggestions in a file are
+    /// asked of.
+    pub antigravity_model: String,
     /// `off`, `permission` (calls waiting on a card) or `all` (every new
     /// call in the conversation showing).
     pub scope: String,
@@ -343,6 +346,7 @@ impl Default for Explain {
             enabled: true,
             model: String::new(),
             codex_model: String::new(),
+            antigravity_model: String::new(),
             scope: "permission".into(),
             min_chars: 60,
             timeout_s: 25,
@@ -367,7 +371,8 @@ impl Explain {
     pub fn chosen(&self, agent: crate::model::AgentId) -> &str {
         match agent {
             crate::model::AgentId::Codex => self.codex_model.as_str(),
-            crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => "",
+            crate::model::AgentId::Antigravity => self.antigravity_model.as_str(),
+            crate::model::AgentId::Pi(_) => "",
             crate::model::AgentId::ClaudeCode if matches!(self.model.as_str(), "claude-haiku-4-5" | FAST_CLAUDE) => "",
             crate::model::AgentId::ClaudeCode => self.model.as_str(),
         }

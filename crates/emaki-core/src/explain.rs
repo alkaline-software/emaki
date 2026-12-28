@@ -295,7 +295,31 @@ pub fn studio_agent(agent: crate::model::AgentId) -> Option<copilot::Agent> {
     match agent {
         crate::model::AgentId::ClaudeCode => Some(copilot::Agent::Claude),
         crate::model::AgentId::Codex => Some(copilot::Agent::Codex),
-        crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => None,
+        crate::model::AgentId::Antigravity => Some(copilot::Agent::Antigravity),
+        crate::model::AgentId::Pi(_) => None,
+    }
+}
+
+/// And one of the copilot's as the window knows it.
+pub fn window_agent(agent: copilot::Agent) -> crate::model::AgentId {
+    match agent {
+        copilot::Agent::Claude => crate::model::AgentId::ClaudeCode,
+        copilot::Agent::Codex => crate::model::AgentId::Codex,
+        copilot::Agent::Antigravity => crate::model::AgentId::Antigravity,
+    }
+}
+
+/// The program an agent is asked through: where the window has it, or the
+/// one a probe names in its place (`STUDIO_CLAUDE`, `STUDIO_CODEX`,
+/// `STUDIO_ANTIGRAVITY`; `docs/probing.md`).
+fn program_of(agent: copilot::Agent) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(format!("STUDIO_{}", agent.key().to_uppercase())).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p)).filter(|p| p.is_file());
+    }
+    match agent {
+        copilot::Agent::Claude => driver::claude_binary(),
+        copilot::Agent::Codex => crate::codex::codex_binary(),
+        copilot::Agent::Antigravity => crate::antigravity::agy_binary(),
     }
 }
 
@@ -307,11 +331,10 @@ pub fn pool() -> &'static Arc<copilot::Pool> {
         copilot::Pool::new(copilot::House {
             name: "emaki",
             version: env!("CARGO_PKG_VERSION"),
-            program: Box::new(|agent| match agent {
-                copilot::Agent::Claude => driver::claude_binary(),
-                copilot::Agent::Codex => crate::codex::codex_binary(),
-            }),
-            env: Box::new(|| driver::child_env().into_iter().chain([("EMAKI_DISABLE".to_string(), "1".to_string())]).collect()),
+            program: Box::new(program_of),
+            // Started from inside a session of the Antigravity CLI's, a child
+            // would be handed that session's id and token.
+            env: Box::new(|| driver::child_env().into_iter().filter(|(k, _)| !k.starts_with("ANTIGRAVITY_")).chain([("EMAKI_DISABLE".to_string(), "1".to_string())]).collect()),
             folder: workdir(),
         })
     })

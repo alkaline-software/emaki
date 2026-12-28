@@ -657,6 +657,7 @@ fn main() {
         }
         match host {
             Some(words) => beside::follow(words, cx),
+            None if sys::behind() => cx.set_activation_policy(ActivationPolicy::Accessory),
             None => cx.activate(true),
         }
         open_handed(cx);
