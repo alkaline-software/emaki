@@ -189,12 +189,14 @@ impl WordPane {
                 this.tray_act(&key, act, window, cx);
             }))
         });
-        let acts: Vec<_> = acts.collect();
+        // A button takes none of the row's air, so a row that has one is as tall as a row that has none.
+        const AIR: f32 = 5.;
+        let acts: Vec<_> = acts.map(|act| act.my(px(2. - AIR))).collect();
         h_flex()
             .id(("word-tray-line", ix))
             .relative()
-            .min_h(px(30.))
-            .py(px(5.))
+            .min_h(px(button() + 4.))
+            .py(px(AIR))
             .pl(px(8.))
             .pr(px(4.))
             .gap(px(8.))

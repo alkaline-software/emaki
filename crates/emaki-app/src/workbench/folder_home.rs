@@ -394,7 +394,7 @@ impl Workbench {
             .child(self.folder_home_do("home-bar-done".into(), "icons/close.svg", t("Done"), cx, |this, _, cx| {
                 this.side_sessions.clear();
                 cx.notify();
-            }).rounded(px(7.)).bg(theme.border.opacity(over("home-bar-done"))));
+            }).rounded(px(7.)).bg(theme.foreground.opacity(0.08 * over("home-bar-done"))));
         let held = v_flex().w_full().flex_shrink_0().px(px(24.)).pt(px(BAR_AIR)).items_center().overflow_hidden();
         Some(match moving {
             Some((coming, _)) => {
