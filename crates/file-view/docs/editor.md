@@ -43,6 +43,15 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 - **Lines move by what they are in** (`traded`): an item with what is under it past its neighbor, a paragraph past the next, a line of code within its fences, a table's row under its head.
 - A word begun after a space is a step of undo of its own (`Doc::replace`), as in the raw editor.
 
+
+## A still text
+
+A file's top is drawn small, on a card that stands for it, by the editor's own reading, layout and rows: `live/editor/still.rs` is an element with no caret, no pointer and no keyboard, `pane/still.rs` what a product asks for (`top` off the window's thread, then `Sheet::new` and `Sheet::draw` with a size, a ground and the first picture). What the pane draws as a view of its own, a callout's formula, a block of HTML, is that view here too.
+
+- Never draw a file's words small by any other way: a second setting is always a little unlike the first, and the two are seen side by side.
+- The rooms round the words that are a number of points go down with them by `Look::k`; a new one in `layout.rs` is asked for through `Reader::by`, and one in a `paint_` function times `Over::k`.
+- A language's grammar is made ready off the window's thread before a still text is colored (`grammar`), since a page of them would stop for each.
+
 ## Several carets
 
 Both editors have them, with the same keys (`live/editor/many.rs`; the toolkit's `base/carets.rs`, `UPSTREAM.md` 169). ⌥ and a press puts a caret there or takes away the one there; ⌥⌘↑ and ⌥⌘↓ put one on the row over each or under it; ⌘D takes the word the caret is in and then, press by press, the next place it is; ⌘K ⌘D passes the last one over; ⇧⌘L takes them all; ⌥⇧ and a drag takes a column; ⌥↩ in the find takes every match, as the button at its end does. Escape goes back to one.

@@ -44,6 +44,7 @@ mod apple_build {
             "Pixels".into(),
             "Hsla".into(),
             "ContentMask".into(),
+            "SceneMask".into(),
             "Uniforms".into(),
             "AtlasTile".into(),
             "GlobalInputIndex".into(),
@@ -78,6 +79,7 @@ mod apple_build {
             gpui_dir.join("src/geometry.rs"),
             gpui_dir.join("src/color.rs"),
             gpui_dir.join("src/window.rs"),
+            gpui_dir.join("src/scene_mask.rs"),
             gpui_dir.join("src/platform.rs"),
         ];
 

@@ -39,6 +39,8 @@ use crate::ambient::BLINK;
 use crate::suggest::Grays as _;
 use crate::sublime;
 
+pub use still::{Still, StillElement};
+
 mod blocks;
 mod capitals;
 mod cells;
@@ -46,6 +48,7 @@ mod ghost;
 mod linking;
 mod making;
 mod many;
+mod still;
 mod touch;
 mod typing;
 mod whole;
@@ -330,6 +333,9 @@ pub struct Look {
     /// The face of a code block's language name, the window's own words.
     pub ui_family: SharedString,
     pub text_px: f32,
+    /// How large the rooms round the words are, by their own size: 1, and less
+    /// where a text is drawn small (`editor/still.rs`).
+    pub k: f32,
     /// Code's size in a block. Code among words is laid out at the words'
     /// size, in `inline_family` where there is one.
     pub mono_px: f32,
@@ -359,6 +365,7 @@ impl Look {
             inline_family: None,
             ui_family: theme.font_family.clone(),
             text_px,
+            k: 1.,
             mono_px: f32::from(theme.mono_font_size),
             line_px: (text_px * rhythm::LINE).round(),
             colors: Colors::of(theme),
@@ -369,7 +376,7 @@ impl Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { headings: None, cells: None, plain_head: false, strong: FontWeight::BOLD, text_family: "Inter".into(), text_fallbacks: None, mono_family: "JetBrains Mono".into(), mono_fallbacks: None, inline_family: None, ui_family: "Inter".into(), text_px: 16., mono_px: 14., line_px: 26., colors: Colors::default(), syntax: HighlightTheme::default_light() }
+        Self { headings: None, cells: None, plain_head: false, strong: FontWeight::BOLD, text_family: "Inter".into(), text_fallbacks: None, mono_family: "JetBrains Mono".into(), mono_fallbacks: None, inline_family: None, ui_family: "Inter".into(), text_px: 16., k: 1., mono_px: 14., line_px: 26., colors: Colors::default(), syntax: HighlightTheme::default_light() }
     }
 }
 
@@ -4091,22 +4098,30 @@ struct Controls {
 
 /// What paint takes out of the editor before it draws, since drawing
 /// needs the app the editor is read through.
+/// What the rows are drawn by: the inks, the scale of the rooms (`Look::k`),
+/// and what lies over the words.
+#[derive(Default)]
+struct Over {
+    inks: Colors,
+    k: f32,
+    sel: Sel,
+    /// What the carets beside the main one have selected, in the text's order.
+    others: Vec<(Pos, Pos)>,
+    marked: Option<(Pos, Pos)>,
+    find: Rc<Vec<(Pos, Pos)>>,
+}
+
 struct PaintInfo {
     focus: FocusHandle,
     pointer: Cursor,
-    inks: Colors,
+    over: Over,
     cache: Rc<RefCell<Cache>>,
     /// Each code block's first and last line, and where its plate begins.
     blocks: Vec<(usize, usize, f32)>,
     /// Each table's first and last line.
     tables: Vec<(usize, usize)>,
-    sel: Sel,
-    /// What the carets beside the main one have selected, in the text's order.
-    others: Vec<(Pos, Pos)>,
-    marked: Option<(Pos, Pos)>,
     /// Every caret there is to draw.
     carets: Vec<Bounds<Pixels>>,
-    find: Rc<Vec<(Pos, Pos)>>,
     /// The cell the caret is in, from the element's top left, and what
     /// shows of its table, which it is drawn inside.
     cell: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
@@ -4128,13 +4143,13 @@ struct PaintInfo {
 
 /// Words, with what stands behind and over them: chips, what a find
 /// found, the selection, and an input method's underline.
-fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, past_end: bool, info: &PaintInfo, window: &mut Window, cx: &mut App) {
+fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, past_end: bool, info: &Over, window: &mut Window, cx: &mut App) {
     let inks = &info.inks;
     let clear = transparent_black();
     let lh = flow.line_h;
     for (b, color) in flow.chips(origin) {
         let b = Bounds::new(point(b.origin.x - px(flow.pad), b.origin.y + px(lh * 0.08)), size(b.size.width + px(flow.pad * 2.), px(lh * 0.84)));
-        window.paint_quad(quad(b, px(4.), color, px(0.), clear, BorderStyle::default()));
+        window.paint_quad(quad(b, px(4. * info.k), color, px(0.), clear, BorderStyle::default()));
     }
     // The find's matches on this line, and the one it stands on, which is
     // what is selected and has no selection's color over its own.
@@ -4207,8 +4222,8 @@ pub const MARK_PX: f32 = 11.5;
 /// line, unless that is drawn over the rows (`line`: a table wider than
 /// its room, whose rows scroll under its frame).
 #[allow(clippy::too_many_arguments)]
-fn paint_plate(left: f32, top: f32, width: f32, height: f32, head: f32, line: bool, inks: &Colors, window: &mut Window) {
-    let r = px(TABLE_R);
+fn paint_plate(left: f32, top: f32, width: f32, height: f32, head: f32, line: bool, inks: &Colors, k: f32, window: &mut Window) {
+    let r = px(TABLE_R * k);
     let corners = Corners { top_left: r, top_right: r, bottom_left: px(0.), bottom_right: px(0.) };
     window.paint_quad(quad(Bounds::new(point(px(left), px(top)), size(px(width), px(head))), corners, inks.plate.opacity(0.7), px(0.), transparent_black(), BorderStyle::default()));
     if line {
@@ -4216,26 +4231,50 @@ fn paint_plate(left: f32, top: f32, width: f32, height: f32, head: f32, line: bo
     }
 }
 
+/// The sides of a table wider than its room, going out into the page where more
+/// of it lies past them, and its frame over that.
+fn paint_cut(frame: Bounds<Pixels>, left: bool, right: bool, inks: &Colors, k: f32, window: &mut Window) {
+    let w = px(TABLE_FADE * k).min(frame.size.width / 2.);
+    let clear = inks.ground.opacity(0.);
+    if left {
+        window.paint_quad(fill(Bounds::new(frame.origin, size(w, frame.size.height)), linear_gradient(90., linear_color_stop(inks.ground, 0.), linear_color_stop(clear, 1.))));
+    }
+    if right {
+        window.paint_quad(fill(Bounds::new(point(frame.right() - w, frame.origin.y), size(w, frame.size.height)), linear_gradient(90., linear_color_stop(clear, 0.), linear_color_stop(inks.ground, 1.))));
+    }
+    let r = px(TABLE_R * k);
+    window.with_content_mask(Some(ContentMask { bounds: frame }), |window| {
+        window.paint_quad(quad(frame.dilate(r), r * 2., clear_of(inks.ground), r, inks.ground, BorderStyle::default()));
+    });
+    window.paint_quad(quad(frame, r, clear_of(inks.border), px(1.), inks.border, BorderStyle::default()));
+}
+
+/// The plate behind a block of code.
+fn paint_code_plate(b: Bounds<Pixels>, inks: &Colors, k: f32, window: &mut Window) {
+    window.paint_quad(quad(b, px(8. * k), inks.plate, px(1.), inks.border, BorderStyle::default()));
+}
+
 /// One row at a place on the page.
 #[allow(clippy::too_many_arguments)]
-fn paint_row(row: &Row, ox: f32, oy: f32, height: f32, full_w: Pixels, line: usize, info: &PaintInfo, window: &mut Window, cx: &mut App) {
+fn paint_row(row: &Row, ox: f32, oy: f32, height: f32, full_w: Pixels, line: usize, info: &Over, window: &mut Window, cx: &mut App) {
     let inks = &info.inks;
     match row {
         Row::Text(r) => paint_text(r, ox, oy, height, line, info, window, cx),
         Row::Pad { lang, .. } => {
             if let Some((l, icon, color)) = lang {
+                let k = info.k;
                 // The mark sits in the plate's corner as far from its top as
                 // from its right, measured to what shows: the icon's top and
                 // the name's last letter. The name's capitals are centered on
                 // the icon, and its descenders stay in the fence's row.
                 let name_w = f32::from(l.width());
-                let x = f32::from(full_w) - name_w - (MARK_IN - MARK_BEARING);
-                let icon_top = oy + MARK_IN - MARK_ICON_PAD;
-                let cap = 0.727 * MARK_PX;
-                let baseline = icon_top + MARK_ICON / 2. + cap / 2.;
+                let x = f32::from(full_w) - name_w - (MARK_IN - MARK_BEARING) * k;
+                let icon_top = oy + (MARK_IN - MARK_ICON_PAD) * k;
+                let cap = 0.727 * MARK_PX * k;
+                let baseline = icon_top + MARK_ICON * k / 2. + cap / 2.;
                 let tall = l.ascent + l.descent;
                 let _ = l.paint(point(px(ox + x), px(baseline) - l.ascent), tall, TextAlign::Left, None, window, cx);
-                let ib = Bounds::new(point(px(ox + x - MARK_ICON - 5.), px(icon_top)), size(px(MARK_ICON), px(MARK_ICON)));
+                let ib = Bounds::new(point(px(ox + x - (MARK_ICON + 5.) * k), px(icon_top)), size(px(MARK_ICON * k), px(MARK_ICON * k)));
                 let _ = window.paint_svg(ib, icon.clone(), None, TransformationMatrix::unit(), *color, cx);
             }
         }
@@ -4264,7 +4303,7 @@ fn paint_row(row: &Row, ox: f32, oy: f32, height: f32, full_w: Pixels, line: usi
                     if c > 0 {
                         window.paint_quad(fill(Bounds::new(point(px(x), px(oy)), size(px(1.), px(t.height))), inks.border));
                     }
-                    paint_flow(flow, point(px(x + CELL_X), px(oy + t.cell_y)), line, false, info, window, cx);
+                    paint_flow(flow, point(px(x + CELL_X * info.k), px(oy + t.cell_y)), line, false, info, window, cx);
                 }
             });
         }
@@ -4272,7 +4311,7 @@ fn paint_row(row: &Row, ox: f32, oy: f32, height: f32, full_w: Pixels, line: usi
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_text(r: &TextRow, ox: f32, oy: f32, height: f32, line: usize, info: &PaintInfo, window: &mut Window, cx: &mut App) {
+fn paint_text(r: &TextRow, ox: f32, oy: f32, height: f32, line: usize, info: &Over, window: &mut Window, cx: &mut App) {
     let inks = &info.inks;
     let clear = transparent_black();
     let text_origin = point(px(ox + r.inset), px(oy + r.top_pad));
@@ -4293,11 +4332,11 @@ fn paint_text(r: &TextRow, ox: f32, oy: f32, height: f32, line: usize, info: &Pa
             Widget::Task { bounds: b, done } => {
                 let b = Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size);
                 if *done {
-                    window.paint_quad(quad(b, px(4.), inks.accent, px(0.), clear, BorderStyle::default()));
+                    window.paint_quad(quad(b, px(4. * info.k), inks.accent, px(0.), clear, BorderStyle::default()));
                     let inner = Bounds::new(point(b.origin.x + b.size.width * 0.15, b.origin.y + b.size.height * 0.15), size(b.size.width * 0.7, b.size.height * 0.7));
                     let _ = window.paint_svg(inner, "icons/check.svg".into(), None, TransformationMatrix::unit(), inks.on_accent, cx);
                 } else {
-                    window.paint_quad(quad(b, px(4.), clear_of(inks.muted), px(1.5), inks.muted.opacity(0.7), BorderStyle::default()));
+                    window.paint_quad(quad(b, px(4. * info.k), clear_of(inks.muted), px(1.5 * info.k), inks.muted.opacity(0.7), BorderStyle::default()));
                 }
             }
             Widget::Guide { x } => window.paint_quad(fill(Bounds::new(point(px(ox + x), px(oy)), size(px(1.), px(height))), inks.border)),
@@ -4454,7 +4493,7 @@ impl Element for EditorElement {
         let bounds = Bounds::new(editor.read(cx).origin, bounds.size);
         let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let info = editor.read(cx).paint_info();
-        let inks = info.inks;
+        let inks = info.over.inks;
         window.handle_input(&info.focus, ElementInputHandler::new(bounds, editor.clone()), cx);
         // The words' pointer over the room a press is taken in, and over
         // the box whatever the pointer is on there.
@@ -4474,13 +4513,13 @@ impl Element for EditorElement {
                 continue;
             }
             let b = Bounds::new(point(px(ox + inset), px(oy + top)), size(bounds.size.width - px(inset), px(bottom - top)));
-            window.paint_quad(quad(b, px(8.), inks.plate, px(1.), inks.border, BorderStyle::default()));
+            paint_code_plate(b, &inks, 1., window);
         }
         for &(first_line, last_line) in &info.tables {
             let (Some(top), Some(last), Some(last_top), Some(head)) = (cache.tops.get(first_line), cache.entries.get(last_line), cache.tops.get(last_line), cache.entries.get(first_line)) else { continue };
             let bottom = last_top + last.height;
             if let (Row::Table(t), true) = (&*head.row, visible(*top, bottom - top)) {
-                paint_plate(ox + t.inset, oy + top, t.grid.shown(), bottom - top, head.height, t.grid.slack() <= 0., &inks, window);
+                paint_plate(ox + t.inset, oy + top, t.grid.shown(), bottom - top, head.height, t.grid.slack() <= 0., &inks, 1., window);
                 // A stroke of the wheel across a table wider than its room
                 // is the table's.
                 if t.grid.slack() > 0. {
@@ -4504,7 +4543,7 @@ impl Element for EditorElement {
             if entry.height <= 0. || !visible(top, entry.height) {
                 continue;
             }
-            let mut row = |at: Point<Pixels>, window: &mut Window, cx: &mut App| paint_row(&entry.row, f32::from(at.x), f32::from(at.y), entry.height, bounds.size.width, line, &info, window, cx);
+            let mut row = |at: Point<Pixels>, window: &mut Window, cx: &mut App| paint_row(&entry.row, f32::from(at.x), f32::from(at.y), entry.height, bounds.size.width, line, &info.over, window, cx);
             let at = point(px(ox), px(oy + top));
             match &info.ghost {
                 // No further down than the line goes: a quote's bar is as tall as it.
@@ -4523,20 +4562,7 @@ impl Element for EditorElement {
         // scrolled under the edge showed over the line.
         let at = |b: Bounds<Pixels>| Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size);
         for &(frame, left, right) in &info.cuts {
-            let frame = at(frame);
-            let w = px(TABLE_FADE).min(frame.size.width / 2.);
-            let clear = inks.ground.opacity(0.);
-            if left {
-                window.paint_quad(fill(Bounds::new(frame.origin, size(w, frame.size.height)), linear_gradient(90., linear_color_stop(inks.ground, 0.), linear_color_stop(clear, 1.))));
-            }
-            if right {
-                window.paint_quad(fill(Bounds::new(point(frame.right() - w, frame.origin.y), size(w, frame.size.height)), linear_gradient(90., linear_color_stop(clear, 0.), linear_color_stop(inks.ground, 1.))));
-            }
-            let r = px(TABLE_R);
-            window.with_content_mask(Some(ContentMask { bounds: frame }), |window| {
-                window.paint_quad(quad(frame.dilate(r), r * 2., clear_of(inks.ground), r, inks.ground, BorderStyle::default()));
-            });
-            window.paint_quad(quad(frame, r, clear_of(inks.border), px(1.), inks.border, BorderStyle::default()));
+            paint_cut(at(frame), left, right, &inks, 1., window);
         }
         if let Some((b, frame)) = info.cell {
             let (b, frame) = (at(b), at(frame));
@@ -4927,18 +4953,14 @@ impl Editor {
         PaintInfo {
             focus: self.focus.clone(),
             pointer: self.pointer,
-            inks: self.look.colors,
+            over: Over { inks: self.look.colors, k: self.look.k, sel: self.sel, others: self.other_ranges().iter().filter(|(a, b)| a != b).copied().collect(), marked: self.marked, find: self.find.clone() },
             cache: self.cache.clone(),
             // A block a piece covers, shut, is the piece (a raw block of
             // HTML read as the page it makes): no plate of code behind it,
             // whose edge the piece's words stood against.
             blocks: self.analysis.code_blocks.iter().filter(|b| b.markup.is_none() && !self.shut.iter().any(|(f, l, _)| *f <= b.first && b.last <= *l)).filter_map(|b| Some((b.first, b.last, reader.column_of(self.analysis.lines.get(b.first)?)))).collect(),
             tables: self.analysis.tables.iter().map(|t| (t.first, t.last)).collect(),
-            sel: self.sel,
-            others: self.other_ranges().iter().filter(|(a, b)| a != b).copied().collect(),
-            marked: self.marked,
             carets,
-            find: self.find.clone(),
             cell,
             cuts,
             controls,

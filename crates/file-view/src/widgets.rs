@@ -563,11 +563,15 @@ pub fn weighted(words: impl Into<SharedString>, there: f32, on: Hsla, off: Hsla)
 }
 
 /// What lies past the round corners of a box, covered in the ground it stands
-/// on: a view clips what is in it to a square, and a white page showed there.
+/// on, where the engine clips to a square. On an Apple system a box that hides
+/// what is past it clips to its curves itself, and this paints nothing.
 pub fn round_corners(ground: Hsla, round: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, window, _| {
+            if cfg!(target_vendor = "apple") {
+                return;
+            }
             let r = px(round);
             window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
                 // Its inside is the same ink, clear: the curve is mixed of the two.

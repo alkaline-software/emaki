@@ -2,7 +2,7 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
+    AtlasTextureId, Bounds, SceneMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
     ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -1810,7 +1810,7 @@ enum PathTileInputIndex {
 #[repr(C)]
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -1933,7 +1933,7 @@ mod tests {
         let mut scene = Scene::default();
         scene.insert_primitive(gpui::Quad {
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: SceneMask::of(bounds),
             background: gpui::red().into(),
             ..Default::default()
         });
@@ -2026,7 +2026,7 @@ mod tests {
         scene.insert_primitive(PaintSurface {
             order: 0,
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: SceneMask::of(bounds),
             image_buffer: image_buffer.clone(),
         });
         drop(image_buffer);

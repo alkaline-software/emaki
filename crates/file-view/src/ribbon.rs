@@ -1080,7 +1080,11 @@ pub fn bar<V: Ribbon>(v: &V, whole: f32, aside: f32, left: (AnyElement, f32), ri
 /// The same, of tools made already (`made`).
 pub(crate) fn bar_of<V: Ribbon>(v: &V, made: Made<V>, whole: f32, aside: f32, left: (AnyElement, f32), right: (AnyElement, f32), cx: &mut Context<V>) -> AnyElement {
     let end = || h_flex().absolute().top_0().h(px(first_h()));
-    rows(v, Some(made), whole, aside, Some((left.1, right.1)), cx).child(end().left_0().child(left.0)).child(end().right_0().child(right.0)).into_any_element()
+    // The button to the other rows is the last of every file's, so it never
+    // moves from one kind to the next: what stands at this end is before it, and
+    // stays there where a page has no other rows.
+    let before = if right.1 > 0. { step() + APART / 2. } else { 0. };
+    rows(v, Some(made), whole, aside, Some((left.1, right.1)), cx).child(end().left_0().child(left.0)).child(end().right(px(before)).child(right.0)).into_any_element()
 }
 
 fn rows<V: Ribbon>(v: &V, made: Option<Made<V>>, whole: f32, aside: f32, ends: Option<(f32, f32)>, cx: &mut Context<V>) -> Div {
@@ -1104,7 +1108,7 @@ fn rows<V: Ribbon>(v: &V, made: Option<Made<V>>, whole: f32, aside: f32, ends: O
         turn_button(V::MORE, out, if out { t("Fewer Tools") } else { t("All Tools") }, &theme)
             .absolute()
             .top(px((first_h() - button()) / 2.))
-            .right(px(ends.map_or(0., |e| if e.1 > 0. { e.1 + APART / 2. } else { 0. })))
+            .right_0()
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.kept().turn_all();

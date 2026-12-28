@@ -20,7 +20,7 @@ use crate::{
     PromptButton, PromptLevel, Quad, ReadyPath, Render, RenderGlyphParams, RenderImage,
     RenderImageParams,
     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneMask, Shadow, SharedString, Size, SpriteAnimation,
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
@@ -1059,6 +1059,8 @@ pub(crate) struct LivePaint {
     paint: Rc<dyn Fn(&mut Window, &mut App)>,
     view: EntityId,
     content_mask: ContentMask<Pixels>,
+    #[cfg(target_vendor = "apple")]
+    round_clips: Vec<crate::RoundClip>,
     opacity: f32,
     text_style_stack: Vec<TextStyleRefinement>,
     rem_size: Pixels,
@@ -4071,12 +4073,10 @@ impl Window {
 
         let mut paint_span = |start, end| {
             self.next_frame.scene.insert_primitive(Underline {
-                content_mask: ContentMask {
-                    bounds: Bounds::from_corners(
-                        point(start, bounds.top()),
-                        point(end, bounds.bottom()),
-                    ),
-                },
+                content_mask: SceneMask::of(Bounds::from_corners(
+                    point(start, bounds.top()),
+                    point(end, bounds.bottom()),
+                )),
                 ..underline
             });
         };
@@ -4156,10 +4156,8 @@ impl Window {
     }
 
     #[inline]
-    fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
-        ContentMask {
-            bounds: self.cover_bounds(self.content_mask().bounds),
-        }
+    fn snapped_content_mask(&self) -> SceneMask {
+        SceneMask::of(self.cover_bounds(self.content_mask().bounds))
     }
 
     /// Call to prevent the default action of an event. Currently only used to prevent
@@ -5061,6 +5059,8 @@ impl Window {
             paint: Rc::new(again),
             view: self.current_view(),
             content_mask: self.content_mask(),
+            #[cfg(target_vendor = "apple")]
+            round_clips: self.next_frame.scene.round_clips.clone(),
             opacity: self.element_opacity,
             text_style_stack: self.text_style_stack.clone(),
             rem_size: self.rem_size(),
@@ -5108,12 +5108,16 @@ impl Window {
             self.element_opacity = live.opacity;
             self.text_style_stack.clone_from(&live.text_style_stack);
             self.in_live = true;
+            #[cfg(target_vendor = "apple")]
+            self.next_frame.scene.round_clips.clone_from(&live.round_clips);
             self.with_rendered_view(live.view, |window| {
                 window.with_content_mask(Some(live.content_mask), |window| {
                     window.with_rem_size(Some(live.rem_size), |window| (live.paint)(window, cx))
                 })
             });
             self.in_live = false;
+            #[cfg(target_vendor = "apple")]
+            self.next_frame.scene.round_clips.clear();
             let painted = mem::take(&mut self.next_frame.scene.paint_operations);
             // Whatever state was looked at is the frame's still.
             self.rendered_frame
@@ -5219,6 +5223,24 @@ impl Window {
         } else {
             f(self)
         }
+    }
+
+    /// Paint what is in a round box that clips, its corners cut to its curves on
+    /// an Apple system, and elsewhere to its rectangle. (Studio addition.)
+    pub(crate) fn with_round_clip<R>(
+        &mut self,
+        clip: Option<(Bounds<Pixels>, Corners<Pixels>, [Pixels; 4])>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        #[cfg(target_vendor = "apple")]
+        if let Some(clip) = clip.and_then(|(bounds, radii, borders)| crate::round_clip(bounds, radii, borders, self.scale_factor())) {
+            self.next_frame.scene.round_clips.push(clip);
+            let result = f(self);
+            self.next_frame.scene.round_clips.pop();
+            return result;
+        }
+        let _ = clip;
+        f(self)
     }
 
     /// Lay out what is in a box with round corners: what keeps clear of them
@@ -5884,9 +5906,7 @@ impl Window {
 
         if has_background {
             self.next_frame.scene.insert_primitive(Quad {
-                content_mask: ContentMask {
-                    bounds: quad.content_mask.bounds.intersect(&inner_bounds),
-                },
+                content_mask: quad.content_mask.within(quad.content_mask.bounds.intersect(&inner_bounds)),
                 border_widths: Edges::default(),
                 corner_radii: Corners::default(),
                 ..quad
@@ -5918,9 +5938,7 @@ impl Window {
 
         for strip in strips {
             self.next_frame.scene.insert_primitive(Quad {
-                content_mask: ContentMask {
-                    bounds: quad.content_mask.bounds.intersect(&strip),
-                },
+                content_mask: quad.content_mask.within(quad.content_mask.bounds.intersect(&strip)),
                 ..strip_quad
             });
         }

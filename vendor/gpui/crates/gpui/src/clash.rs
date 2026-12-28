@@ -1,8 +1,8 @@
 //! What a debug build says of two things drawn in one place.
 //! (Studio addition.)
 //!
-//! A clip is a rectangle, so whatever reaches a round box's corner is drawn
-//! past its curve; and a scroll bar lies over whatever a list lets run under
+//! What reaches a round box's corner is drawn past its curve, unless the box
+//! clips to it (`scene_mask.rs`, on an Apple system); and a scroll bar lies over whatever a list lets run under
 //! it. Neither is seen while the list is short or the bar is out of sight.
 //! Said on the standard error, once each, as they first happen.
 
@@ -18,6 +18,8 @@ const TOUCH: f32 = 1.5;
 struct Round {
     bounds: Bounds<Pixels>,
     radii: Corners<Pixels>,
+    /// It clips to its curves, and lets nothing past them.
+    clips: bool,
     past: Option<(f32, &'static str, Bounds<Pixels>)>,
 }
 
@@ -83,8 +85,8 @@ fn past(round: &Bounds<Pixels>, radii: &Corners<Pixels>, seen: &Bounds<Pixels>, 
 }
 
 impl Clash {
-    pub fn enter(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>) {
-        self.within.push(Round { bounds, radii, past: None });
+    pub fn enter(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>, clips: bool) {
+        self.within.push(Round { bounds, radii, clips, past: None });
     }
 
     pub fn leave(&mut self, ids: &[ElementId]) {
@@ -126,8 +128,16 @@ impl Clash {
             bottom_right: keep(r || b, radii.bottom_right),
             bottom_left: keep(l || b, radii.bottom_left),
         };
+        // One clip cuts what is drawn, the innermost it stands past, and leaves
+        // it as round as itself for the boxes further out.
+        let (mut bounds, mut radii, mut own, mut free) = (bounds, radii, own, true);
         for round in self.within.iter_mut().rev().take(4) {
-            if let Some((by, corner)) = past(&round.bounds, &round.radii, &seen, &own, &bounds, &radii)
+            let over = past(&round.bounds, &round.radii, &seen, &own, &bounds, &radii);
+            if round.clips && free && over.is_some() {
+                (bounds, radii, own, free) = (round.bounds, round.radii, round.radii, false);
+                continue;
+            }
+            if let Some((by, corner)) = over
                 && round.past.is_none_or(|(m, ..)| by > m)
             {
                 round.past = Some((by, corner, seen));
@@ -193,7 +203,7 @@ mod tests {
     fn what_covers_the_corners_answers_for_them() {
         let mut clash = Clash::default();
         let square = Corners::all(px(0.));
-        clash.enter(b(0., 0., 200., 100.), Corners::all(px(18.)));
+        clash.enter(b(0., 0., 200., 100.), Corners::all(px(18.)), false);
         clash.drawn(b(0., 0., 200., 300.), square, b(0., 0., 200., 100.), false);
         assert!(clash.within[0].past.is_some());
         clash.drawn(b(-18., -18., 236., 136.), Corners::all(px(36.)), b(0., 0., 200., 100.), true);
@@ -204,5 +214,18 @@ mod tests {
         // A strip cut from a rounder box is as round as the box it is of.
         clash.drawn(b(0., 0., 60., 100.), Corners::all(px(18.)), b(0., 0., 4., 100.), false);
         assert!(clash.within[0].past.is_none());
+    }
+
+    #[test]
+    fn a_box_that_clips_answers_for_its_own_corners_and_not_for_the_next_ones() {
+        let square = Corners::all(px(0.));
+        let mut clash = Clash::default();
+        clash.enter(b(0., 0., 200., 100.), Corners::all(px(18.)), true);
+        clash.drawn(b(0., 0., 200., 300.), square, b(0., 0., 200., 100.), false);
+        assert!(clash.within[0].past.is_none());
+        // One less round in its corner: what is cut to that stands past this.
+        clash.enter(b(0., 0., 100., 100.), Corners::all(px(6.)), true);
+        clash.drawn(b(0., 0., 100., 300.), square, b(0., 0., 100., 100.), false);
+        assert!(clash.within[1].past.is_none() && clash.within[0].past.is_some());
     }
 }

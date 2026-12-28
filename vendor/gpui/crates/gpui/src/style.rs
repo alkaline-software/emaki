@@ -633,6 +633,27 @@ impl Style {
         }
     }
 
+    /// The box this clips its insides to where it clips both ways and has round
+    /// corners, with those and its borders that show, from the top round.
+    /// (Studio addition.)
+    pub(crate) fn round_clip(
+        &self,
+        bounds: Bounds<Pixels>,
+        rem_size: Pixels,
+    ) -> Option<(Bounds<Pixels>, Corners<Pixels>, [Pixels; 4])> {
+        if self.overflow.x == Overflow::Visible || self.overflow.y == Overflow::Visible {
+            return None;
+        }
+        let radii = self.corner_radii.to_pixels(rem_size);
+        if radii == Corners::default() {
+            return None;
+        }
+        let shows = self.border_color.is_some_and(|color| !color.is_transparent());
+        let of = |width: AbsoluteLength| if shows { width.to_pixels(rem_size) } else { px(0.) };
+        let w = &self.border_widths;
+        Some((bounds, radii, [of(w.top), of(w.right), of(w.bottom), of(w.left)]))
+    }
+
     /// Get the content mask for this element style, based on the given bounds.
     /// If the element does not hide its overflow, this will return `None`.
     pub fn overflow_mask(

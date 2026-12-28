@@ -519,6 +519,9 @@ pub struct Cache {
     pub code_colors: HashMap<usize, (u64, Vec<Vec<(Range<usize>, Hsla)>>)>,
     /// A highlighter a language, kept: making one reads its grammar.
     pub highlighters: HashMap<String, gpui_component::highlighter::SyntaxHighlighter>,
+    /// The languages whose grammar is still being made ready elsewhere: their
+    /// blocks stand in one ink (`editor/still.rs`).
+    pub waits: Vec<String>,
     /// Each table's grid, by its first line, with the key it was made for.
     pub grids: HashMap<usize, (u64, Rc<Grid>)>,
     /// How many grids have been made, which numbers the next.
@@ -607,6 +610,11 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// One of the fixed rooms at the look's scale.
+    fn by(&self, room: f32) -> f32 {
+        room * self.look.k
+    }
+
     /// Whether the selection touches a line.
     pub fn on_line(&self, line: usize) -> bool {
         self.sel_among(line, line)
@@ -739,6 +747,7 @@ impl<'a> Reader<'a> {
         look.text_fallbacks.hash(&mut h);
         look.mono_fallbacks.hash(&mut h);
         look.text_px.to_bits().hash(&mut h);
+        look.k.to_bits().hash(&mut h);
         look.mono_px.to_bits().hash(&mut h);
         look.line_px.to_bits().hash(&mut h);
         look.strong.0.to_bits().hash(&mut h);
@@ -917,7 +926,7 @@ impl<'a> Reader<'a> {
         // key; read again only where its text changed.
         let mut was = std::mem::take(&mut cache.code_colors);
         for b in &self.analysis.code_blocks {
-            if b.lang.is_empty() || b.markup.is_some() {
+            if b.lang.is_empty() || b.markup.is_some() || cache.waits.contains(&b.lang) {
                 continue;
             }
             let last = if b.closed { b.last.saturating_sub(1) } else { b.last };
@@ -1365,7 +1374,7 @@ impl<'a> Reader<'a> {
                         let mark = super::langs::of(lang);
                         let font = Font { family: self.look.ui_family.clone(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
                         let run = TextRun { len: mark.name.len(), font, color: muted, background_color: None, underline: None, strikethrough: None };
-                        let line = window.text_system().shape_line(SharedString::from(mark.name.clone()), px(super::editor::MARK_PX), &[run], None);
+                        let line = window.text_system().shape_line(SharedString::from(mark.name.clone()), px(self.by(super::editor::MARK_PX)), &[run], None);
                         (line, mark.icon, gpui::rgb(mark.rgb).into())
                     });
                     return Row::Pad { lang, h: rhythm.code_line };
@@ -1393,7 +1402,7 @@ impl<'a> Reader<'a> {
 
         let inset = self.inset_of(info);
         let on_plate = matches!(info.kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose);
-        let wrap = (width - inset - if on_plate { PLATE_X } else { 0. }).max(40.);
+        let wrap = (width - inset - if on_plate { self.by(PLATE_X) } else { 0. }).max(40.);
         let len = self.doc.line(line).len();
         let flow = self.flow(line, 0..len, &styles, &links, hidden, font_px, line_h, wrap, TextAlign::Left, self.look.colors.ink, window);
         // With a tall formula in it, by the line as it came out.
@@ -1412,7 +1421,7 @@ impl<'a> Reader<'a> {
             let depth = m.depth as f32;
             // By the item's words, not by code a fence on its line sets in.
             let inset = self.column_of(info);
-            let x_mark = inset - LIST_INDENT * 0.5;
+            let x_mark = inset - self.by(LIST_INDENT) * 0.5;
             match m.kind {
                 // A hairline in the quiet ink, as the conversation's, shorter
                 // below the first level.
@@ -1447,7 +1456,7 @@ impl<'a> Reader<'a> {
         }
         for d in 0..info.quote_depth {
             let lists = info.quote_in.get(d).copied().unwrap_or(0).min(info.list_depth);
-            widgets.push(Widget::Bar { x: QUOTE_INDENT * d as f32 + LIST_INDENT * lists as f32 + 2., color: info.alert });
+            widgets.push(Widget::Bar { x: self.by(QUOTE_INDENT) * d as f32 + self.by(LIST_INDENT) * lists as f32 + self.by(2.), color: info.alert });
         }
         widgets
     }
@@ -1456,12 +1465,12 @@ impl<'a> Reader<'a> {
     /// around that level.
     fn guide_x(&self, info: &markdown::LineInfo, level: usize) -> f32 {
         let quotes = info.quote_in.iter().filter(|lists| **lists <= level).count();
-        QUOTE_INDENT * quotes as f32 + LIST_INDENT * level as f32 + LIST_INDENT * 0.5
+        self.by(QUOTE_INDENT) * quotes as f32 + self.by(LIST_INDENT) * (level as f32 + 0.5)
     }
 
     /// Where a line's words begin: in by its quotes and its list levels.
     pub fn base_inset(&self, info: &markdown::LineInfo) -> f32 {
-        QUOTE_INDENT * info.quote_depth as f32
+        self.by(QUOTE_INDENT) * info.quote_depth as f32
     }
 
     /// Where the words of a line's block begin: in by its quotes and its
@@ -1470,15 +1479,15 @@ impl<'a> Reader<'a> {
     pub fn column_of(&self, info: &markdown::LineInfo) -> f32 {
         let base = self.base_inset(info);
         match &info.list {
-            Some(m) => base + LIST_INDENT * (m.depth as f32 + 1.),
-            None => base + LIST_INDENT * info.list_depth as f32,
+            Some(m) => base + self.by(LIST_INDENT) * (m.depth as f32 + 1.),
+            None => base + self.by(LIST_INDENT) * info.list_depth as f32,
         }
     }
 
     /// Code and its fences stand in from the plate's edge.
     fn inset_of(&self, info: &markdown::LineInfo) -> f32 {
         let on_plate = matches!(info.kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose);
-        self.column_of(info) + if on_plate { PLATE_X } else { 0. }
+        self.column_of(info) + if on_plate { self.by(PLATE_X) } else { 0. }
     }
 
     // -- tables -------------------------------------------------------------
@@ -1620,9 +1629,10 @@ impl<'a> Reader<'a> {
                 least[ci] = least[ci].max(*word);
             }
         }
-        let pad = CELL_X * 2. + 1.;
-        let most: Vec<f32> = most.iter().map(|w| (w + pad).max(LEAST_COLUMN)).collect();
-        let word: Vec<f32> = least.iter().zip(&most).map(|(w, m)| (w + pad).max(LEAST_COLUMN).min(*m)).collect();
+        let pad = self.by(CELL_X) * 2. + 1.;
+        let narrow = self.by(LEAST_COLUMN);
+        let most: Vec<f32> = most.iter().map(|w| (w + pad).max(narrow)).collect();
+        let word: Vec<f32> = least.iter().zip(&most).map(|(w, m)| (w + pad).max(narrow).min(*m)).collect();
         // A person's shares are of the room, or of as much more as keeps
         // every column its longest word: then the table scrolls. A table
         // narrower than its room gives a column that asks for it more.
@@ -1632,9 +1642,9 @@ impl<'a> Reader<'a> {
                 return shares.iter().zip(&word).map(|(s, w)| (s / 100. * room).round().max(*w)).collect();
             }
             let across = shares.iter().zip(&word).map(|(s, w)| w / (s / total).max(0.01)).fold(room, f32::max);
-            return shares.iter().map(|s| (s / total * across).round().max(LEAST_COLUMN)).collect();
+            return shares.iter().map(|s| (s / total * across).round().max(narrow)).collect();
         }
-        shared(&most, &floors(&most, &word), room)
+        shared(&most, &floors(&most, &word, self.look.k), room)
     }
 
     /// A table's row on its grid. `was` is the key of what the row is
@@ -1671,7 +1681,7 @@ impl<'a> Reader<'a> {
                 Some(Align::Right) => TextAlign::Right,
                 _ => TextAlign::Left,
             };
-            let wrap = (col - CELL_X * 2.).max(10.);
+            let wrap = (col - self.by(CELL_X) * 2.).max(10.);
             let flow = self.flow(line, range, styles, links, hidden, rhythm.cell_px, rhythm.cell_line, wrap, align, self.look.colors.ink, window);
             tallest = tallest.max(flow.height);
             cells.push(Rc::new(flow));
@@ -1722,8 +1732,8 @@ fn raised(c: char, up: bool) -> Option<char> {
 /// How narrow each column gives way to: about two lines of its longest
 /// cell (`most`), held between `COLUMN_FLOOR`'s two, never under its
 /// longest word (`word`) and never over what it asks.
-pub fn floors(most: &[f32], word: &[f32]) -> Vec<f32> {
-    most.iter().zip(word).map(|(m, w)| (m / 2.).clamp(COLUMN_FLOOR.0, COLUMN_FLOOR.1).max(*w).min(*m)).collect()
+pub fn floors(most: &[f32], word: &[f32], k: f32) -> Vec<f32> {
+    most.iter().zip(word).map(|(m, w)| (m / 2.).clamp(COLUMN_FLOOR.0 * k, COLUMN_FLOOR.1 * k).max(*w).min(*m)).collect()
 }
 
 /// The widths of columns that want `most` and hold at `least`, in `room`.
@@ -1845,7 +1855,7 @@ mod tests {
     fn a_column_holds_at_two_lines_of_its_words() {
         // Half of what it asks, between the two bounds, never under its
         // longest word and never over what it asks.
-        assert_eq!(floors(&[100., 400., 2000., 300.], &[60., 80., 90., 260.]), vec![100., 200., 480., 260.]);
+        assert_eq!(floors(&[100., 400., 2000., 300.], &[60., 80., 90., 260.], 1.), vec![100., 200., 480., 260.]);
     }
 
     #[test]

@@ -316,28 +316,7 @@ impl Pane {
     /// behind it, at the pane's size; the reading view's headings, tables,
     /// strong words and room between blocks.
     pub(crate) fn doc_look(&self, cx: &App) -> live::Look {
-        let theme = cx.theme();
-        let size = self.cfg.preview;
-        let mut look = live::Look::of(theme);
-        look.text_family = crate::fonts::words_family(cx);
-        look.text_fallbacks = Some(crate::fonts::behind_words(cx));
-        look.mono_family = theme.mono_font_family.clone();
-        look.inline_family = Some(crate::fonts::inline_mono_family(cx));
-        look.text_px = size;
-        look.line_px = (size * 1.6).round();
-        // A block of code goes by the file's size, a little under it.
-        look.mono_px = crate::fonts::code_px(size);
-        look.colors.plate = theme.muted;
-        // What the words stand on is the file's pane, a step off the page:
-        // a table wider than the pane fades into that at a cut side, and
-        // its corners are cut in it.
-        look.colors.ground = crate::page().ground.unwrap_or_else(|| crate::look::sheet_ground(theme));
-        let h = |scale: f32| live::Heading { scale, line: 1.6, above: 0. };
-        look.headings = Some([h(1.7), h(1.5), h(1.25), h(1.125), h(1.), h(1.)]);
-        look.cells = Some((1., 1.4));
-        look.plain_head = true;
-        look.strong = FontWeight::SEMIBOLD;
-        look
+        look_at(self.cfg.preview, cx)
     }
 
     /// The lines the reading view draws, made again when the text or the
@@ -1026,6 +1005,31 @@ fn same_text(rope: &ropey::Rope, text: &str) -> bool {
         })
 }
 
+/// How a markdown file is drawn with its words at a size (`Pane::doc_look`).
+pub(super) fn look_at(size: f32, cx: &App) -> live::Look {
+    let theme = cx.theme();
+    let mut look = live::Look::of(theme);
+    look.text_family = crate::fonts::words_family(cx);
+    look.text_fallbacks = Some(crate::fonts::behind_words(cx));
+    look.mono_family = theme.mono_font_family.clone();
+    look.inline_family = Some(crate::fonts::inline_mono_family(cx));
+    look.text_px = size;
+    look.line_px = (size * 1.6).round();
+    // A block of code goes by the file's size, a little under it.
+    look.mono_px = crate::fonts::code_px(size);
+    look.colors.plate = theme.muted;
+    // What the words stand on is the file's pane, a step off the page:
+    // a table wider than the pane fades into that at a cut side, and
+    // its corners are cut in it.
+    look.colors.ground = crate::page().ground.unwrap_or_else(|| crate::look::sheet_ground(theme));
+    let h = |scale: f32| live::Heading { scale, line: 1.6, above: 0. };
+    look.headings = Some([h(1.7), h(1.5), h(1.25), h(1.125), h(1.), h(1.)]);
+    look.cells = Some((1., 1.4));
+    look.plain_head = true;
+    look.strong = FontWeight::SEMIBOLD;
+    look
+}
+
 /// The blocks of a markdown text the editor does not draw, which the
 /// reading view draws over their lines: the YAML header; a picture, a
 /// footnote, a block of HTML, a formula, anything in a fenced div (`:::`);
@@ -1187,7 +1191,7 @@ fn shows_picture(block: &str) -> bool {
 
 /// A GitHub alert's first line, `> [!NOTE]`, as its title for the reading view,
 /// which knows none: a quote with a formula in it showed the mark as written.
-fn alerted(words: String) -> String {
+pub(super) fn alerted(words: String) -> String {
     let Some((first, rest)) = words.split_once('\n') else { return words };
     let Some(at) = first.find("[!").filter(|at| first[..*at].contains('>') && first[..*at].trim_matches(['>', ' ']).is_empty()) else { return words };
     let (lead, mark) = (&first[..at], first[at..].trim());

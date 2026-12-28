@@ -48,6 +48,8 @@ mod path_winding;
 mod platform;
 mod platform_scheduler;
 mod scene;
+#[cfg(target_vendor = "apple")]
+mod scene_mask;
 mod shared_uri;
 mod spring;
 mod style;
@@ -141,6 +143,26 @@ pub use platform::*;
 pub use profiler::*;
 pub use refineable::*;
 pub use scene::*;
+#[cfg(target_vendor = "apple")]
+pub use scene_mask::SceneMask;
+#[cfg(target_vendor = "apple")]
+pub(crate) use scene_mask::{RoundClip, round_clip};
+/// What clips a primitive: a rectangle, on the systems whose shaders read no
+/// more. (Studio addition.)
+#[cfg(not(target_vendor = "apple"))]
+pub type SceneMask = ContentMask<ScaledPixels>;
+#[cfg(not(target_vendor = "apple"))]
+impl ContentMask<ScaledPixels> {
+    #[expect(missing_docs)]
+    pub fn of(bounds: Bounds<ScaledPixels>) -> Self {
+        Self { bounds }
+    }
+
+    #[expect(missing_docs)]
+    pub fn within(self, bounds: Bounds<ScaledPixels>) -> Self {
+        Self { bounds }
+    }
+}
 pub use shared_uri::*;
 pub use spring::*;
 pub use style::*;

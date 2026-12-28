@@ -49,6 +49,7 @@ mod page;
 mod read_keys;
 pub(crate) mod running;
 mod save;
+pub mod still;
 mod things;
 mod tools;
 mod turn;

@@ -54,6 +54,9 @@ pub(crate) const ROUND: f32 = 10.;
 /// from a corner takes the corner.
 const EDGE: f32 = 6.;
 const CORNER: f32 = 16.;
+/// How long the pointer is on an edge before the edge says so: one that only
+/// passes over it, on its way in or out, lights nothing.
+const RESTS: Duration = Duration::from_millis(110);
 /// The narrowest a drag leaves a picture, and a frame.
 const LEAST: (f32, f32) = (48., 160.);
 /// The ring round one that is selected: how far out, and how wide.
@@ -271,6 +274,8 @@ pub(crate) struct Figure {
     over: bool,
     bar: Glide,
     edge: Option<Edge>,
+    /// The edge the pointer came onto just now, and the wait before it is lit.
+    edge_due: Option<(Edge, Task<()>)>,
     drag: Option<Drag>,
     /// Where its box was last painted.
     at: Rc<Cell<Bounds<Pixels>>>,
@@ -352,6 +357,7 @@ impl Figure {
             over: false,
             bar: Glide::rest(0., BAR_IN).soft(),
             edge: None,
+            edge_due: None,
             drag: None,
             at: Default::default(),
             view: Default::default(),
@@ -568,9 +574,36 @@ impl Figure {
     fn pointed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let b = self.at.get();
         let edge = Edge::at(f32::from(at.x - b.left()), f32::from(at.y - b.top()), f32::from(b.size.width), f32::from(b.size.height)).filter(|_| self.changes && self.facts.sized() && self.over);
-        if edge != self.edge && self.drag.is_none() {
-            self.edge = edge;
-            cx.notify();
+        if self.drag.is_some() {
+            return;
+        }
+        match edge {
+            None => {
+                self.edge_due = None;
+                if self.edge.take().is_some() {
+                    cx.notify();
+                }
+            }
+            // From one part of the edge along to the next, there is no wait.
+            Some(edge) if self.edge.is_some() => {
+                if self.edge != Some(edge) {
+                    self.edge = Some(edge);
+                    cx.notify();
+                }
+            }
+            Some(edge) => match &mut self.edge_due {
+                Some((due, _)) => *due = edge,
+                None => {
+                    let wait = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(RESTS).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.edge = this.edge_due.take().map(|(edge, _)| edge);
+                            cx.notify();
+                        });
+                    });
+                    self.edge_due = Some((edge, wait));
+                }
+            },
         }
     }
 
@@ -851,7 +884,9 @@ impl Figure {
                 let most = if self.facts.own.0.max(self.facts.own.1) <= need * 1.25 { 0 } else { ((need / 512.).ceil() * 512.) as u32 };
                 let most = if self.drag.is_some() { self.most } else { most };
                 self.most = most;
-                img(crate::pictures::through(&self.kept, source.clone(), most)).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Fill).into_any_element()
+                // Half under the line round it: as large as that and as round, its own edge
+                // showed past the line at each corner, an arc in the picture's color.
+                div().absolute().inset(px(0.5)).child(img(crate::pictures::through(&self.kept, source.clone(), most)).size_full().rounded(px(ROUND - 0.5)).object_fit(ObjectFit::Fill)).into_any_element()
             }
             Body::Clip(player) => player.draw(place, window, cx),
             Body::Card(_) => self.draw_card(place, cx),
@@ -968,7 +1003,7 @@ impl Render for Figure {
         let bar = self.bar.now();
         let moves = !self.bar.done();
         let ground = theme.background;
-        let sheet = crate::look::sheet_ground(&theme);
+        let sheet = crate::page().ground.unwrap_or_else(|| crate::look::sheet_ground(&theme));
         let body = self.draw_body(place, window, cx);
         let head = (table || bar > 0.).then(|| self.draw_bar(place.w, window, cx));
         let edged = !picture && !table;
@@ -1021,8 +1056,8 @@ impl Render for Figure {
                 }))
             })
             .child(body)
-            // A box clips to a square, so what lies past its round corners is
-            // covered in the ground it stands on.
+            // Where a box clips to a square, what lies past its round corners
+            // is covered in the ground it stands on.
             .when(edged, |d| d.child(crate::widgets::round_corners(sheet, ROUND - 1.)));
         let edge_line = picture.then(|| div().absolute().inset_0().rounded(round).border_1().border_color(theme.border));
         let bar_el = head.map(|head| {
@@ -1067,6 +1102,7 @@ impl Render for Figure {
                         this.over = *on;
                         if !*on && this.drag.is_none() {
                             this.edge = None;
+                            this.edge_due = None;
                         }
                         cx.notify();
                     }))

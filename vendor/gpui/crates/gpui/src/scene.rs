@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ReadyPath, ScaledPixels, Size,
+    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ReadyPath, ScaledPixels, SceneMask, Size,
     TimedTransformation,
     bounds_tree::BoundsTree,
 };
@@ -59,6 +59,10 @@ struct Layer {
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    /// The round boxes that clip what is painted now, the innermost last.
+    /// (Studio addition.)
+    #[cfg(target_vendor = "apple")]
+    pub(crate) round_clips: Vec<crate::RoundClip>,
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree,
     layer_stack: Vec<usize>,
@@ -235,6 +239,13 @@ impl Scene {
         let clipped_bounds = primitive.clipped_bounds();
         if clipped_bounds.is_empty() {
             return false;
+        }
+
+        #[cfg(target_vendor = "apple")]
+        if !self.round_clips.is_empty()
+            && let Some(mask) = primitive.content_mask_mut()
+        {
+            mask.cut_by(&self.round_clips, &clipped_bounds);
         }
 
         let kind = primitive.kind();
@@ -707,7 +718,23 @@ impl Primitive {
             .intersect(&self.content_mask().bounds)
     }
 
-    pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
+    /// What clips it, but a view of the system's, which only its rectangle clips. (Studio addition.)
+    #[cfg(target_vendor = "apple")]
+    fn content_mask_mut(&mut self) -> Option<&mut SceneMask> {
+        Some(match self {
+            Primitive::Shadow(p) => &mut p.content_mask,
+            Primitive::Quad(p) => &mut p.content_mask,
+            Primitive::Path(p) => &mut p.paint.content_mask,
+            Primitive::Underline(p) => &mut p.content_mask,
+            Primitive::MonochromeSprite(p) => &mut p.content_mask,
+            Primitive::SubpixelSprite(p) => &mut p.content_mask,
+            Primitive::PolychromeSprite(p) => &mut p.content_mask,
+            Primitive::Surface(p) => &mut p.content_mask,
+            Primitive::NativeView(_) => return None,
+        })
+    }
+
+    pub fn content_mask(&self) -> &SceneMask {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
             Primitive::Quad(quad) => &quad.content_mask,
@@ -1028,7 +1055,7 @@ pub struct Quad {
     pub order: DrawOrder,
     pub border_style: BorderStyle,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub background: Background,
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
@@ -1048,7 +1075,7 @@ pub struct Underline {
     pub order: DrawOrder,
     pub pad: u32, // align to 8 bytes
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub color: Hsla,
     pub thickness: ScaledPixels,
     pub wavy: PaddedBool32,
@@ -1068,7 +1095,7 @@ pub struct Shadow {
     pub blur_radius: ScaledPixels,
     pub bounds: Bounds<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub color: Hsla,
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
@@ -1229,7 +1256,7 @@ pub struct MonochromeSprite {
     pub animation: SpriteAnimationId,
     pub tile: AtlasTile,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
 }
@@ -1294,7 +1321,7 @@ pub struct SubpixelSprite {
     pub pad: u32, // align to 8 bytes
     pub tile: AtlasTile,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
 }
@@ -1315,7 +1342,7 @@ pub struct PolychromeSprite {
     pub grayscale: PaddedBool32,
     pub opacity: f32,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub corner_radii: Corners<ScaledPixels>,
 }
 
@@ -1330,7 +1357,7 @@ impl From<PolychromeSprite> for Primitive {
 pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
 }
@@ -1357,7 +1384,7 @@ pub struct PaintNativeView {
     /// Where the view is laid out, before clipping.
     pub bounds: Bounds<ScaledPixels>,
     /// The clip applied to the view.
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     /// The color to show where the view has not caught up with these bounds,
     /// or a transparent color for none.
     pub background: Hsla,
@@ -1387,7 +1414,7 @@ pub struct PathCurve {
 pub struct PathPaint {
     /// The path's bounds, in device pixels.
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: SceneMask,
     pub color: Background,
     pub even_odd: PaddedBool32,
     pub pad: u32, // align to 8 bytes
@@ -1426,7 +1453,7 @@ impl PaintedPath {
         content_mask: ContentMask<Pixels>,
         color: Background,
     ) -> Self {
-        let content_mask = content_mask.scale(scale_factor);
+        let content_mask = SceneMask::of(content_mask.scale(scale_factor).bounds);
         let mut tiles = path.bin(scale_factor);
         tiles.retain_visible(content_mask.bounds);
         Self::of(Arc::new(tiles), path.even_odd(), content_mask, color)
@@ -1440,7 +1467,7 @@ impl PaintedPath {
         content_mask: ContentMask<Pixels>,
         color: Background,
     ) -> Self {
-        let content_mask = content_mask.scale(scale_factor);
+        let content_mask = SceneMask::of(content_mask.scale(scale_factor).bounds);
         let tiles = if path.tiles.all_visible(content_mask.bounds) {
             path.tiles.clone()
         } else {
@@ -1454,7 +1481,7 @@ impl PaintedPath {
     fn of(
         tiles: Arc<PathTiles>,
         even_odd: bool,
-        content_mask: ContentMask<ScaledPixels>,
+        content_mask: SceneMask,
         color: Background,
     ) -> Self {
         let paint = PathPaint {
@@ -1515,7 +1542,7 @@ mod tests {
     fn quad(x: f32) -> Quad {
         Quad {
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: SceneMask::of(square(x)),
             ..Default::default()
         }
     }
@@ -1525,7 +1552,7 @@ mod tests {
             order: 0,
             pad: 0,
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: SceneMask::of(square(x)),
             color: Hsla::default(),
             thickness: ScaledPixels(1.),
             wavy: false.into(),
@@ -1547,7 +1574,7 @@ mod tests {
             id: NativeViewId::for_test(1),
             hitbox_id: HitboxId::placeholder(),
             bounds: square(0.),
-            content_mask: ContentMask { bounds: square(0.) },
+            content_mask: SceneMask::of(square(0.)),
             background: Hsla::default(),
         });
         scene.insert_primitive(quad(0.));
@@ -1567,7 +1594,7 @@ mod tests {
             id: NativeViewId::for_test(1),
             hitbox_id,
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: SceneMask::of(square(x)),
             background: Hsla::default(),
         };
         let first_hitbox = HitboxId::placeholder();

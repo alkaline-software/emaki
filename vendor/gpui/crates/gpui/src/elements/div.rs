@@ -2676,7 +2676,8 @@ impl Interactivity {
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
                                 |window| {
-                                    window.with_tab_group(tab_group, |window| {
+                                    let round = style.round_clip(bounds, window.rem_size());
+                                    window.with_round_clip(round, |window| window.with_tab_group(tab_group, |window| {
                                         // Register the container's own focus handle *inside* its
                                         // tab group, so that focusing the container and then
                                         // calling `focus_next` descends into this group's first
@@ -2746,7 +2747,8 @@ impl Interactivity {
                                         let round = {
                                             let radii = style.round_corners(bounds, window.rem_size());
                                             let seen = style.is_seen() || radii.top_left.max(radii.bottom_right) >= px(12.);
-                                            (radii != Default::default() && seen).then(|| window.clash.enter(bounds, radii)).is_some()
+                                            let clips = cfg!(target_vendor = "apple") && style.round_clip(bounds, window.rem_size()).is_some();
+                                            (radii != Default::default() && seen).then(|| window.clash.enter(bounds, radii, clips)).is_some()
                                         };
 
                                         f(&style, window, cx);
@@ -2768,7 +2770,7 @@ impl Interactivity {
                                                 GroupHitboxes::pop(group, cx);
                                             }
                                         }
-                                    })
+                                    }))
                                 },
                             );
                         });
