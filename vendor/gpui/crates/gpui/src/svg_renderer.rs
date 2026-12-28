@@ -290,10 +290,24 @@ impl SvgRenderer {
         &self,
         params: &RenderSvgParams,
         bytes: Option<&[u8]>,
-    ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
+    ) -> Result<Option<(Size<DevicePixels>, AlphaMask)>> {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
         let render_pixmap = |bytes| {
+            // (Studio addition.) A large one is drawn in pages of its own.
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
+                let (width, height, transform) = raster_size(&tree, SvgSize::Size(params.size));
+                if let Some(mut pages) = Pages::for_pixels(width as usize * height as usize)
+                    && let Some(mut pixmap) =
+                        resvg::tiny_skia::PixmapMut::from_bytes(&mut pages, width, height)
+                {
+                    resvg::render(&tree, transform, &mut pixmap);
+                    let size = Size::new(DevicePixels(width as i32), DevicePixels(height as i32));
+                    return Ok(Some((size, AlphaMask::Pages(pages.into_alpha()))));
+                }
+            }
             let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
 
             // Convert the pixmap's pixels into an alpha mask.
@@ -307,7 +321,7 @@ impl SvgRenderer {
                 .map(|p| p.alpha())
                 .collect::<Vec<_>>();
 
-            Ok(Some((size, alpha_mask)))
+            Ok(Some((size, AlphaMask::Kept(alpha_mask))))
         };
 
         if let Some(bytes) = bytes {
@@ -325,7 +339,100 @@ impl SvgRenderer {
     }
 }
 
-fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+/// How each of a picture's pixels covers what is under it. (Studio addition.)
+pub(crate) enum AlphaMask {
+    Kept(Vec<u8>),
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    Pages(Pages),
+}
+
+impl std::ops::Deref for AlphaMask {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            AlphaMask::Kept(bytes) => bytes,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            AlphaMask::Pages(pages) => pages,
+        }
+    }
+}
+
+/// Room for a large picture while it is drawn, from the system and given back
+/// to it. The allocator of macOS keeps what is freed, written pages and all, for
+/// as long as the app runs, and asking it to let go lets go of nothing: one
+/// drawing across a window held 18 MB. (Studio addition.)
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) struct Pages {
+    at: std::ptr::NonNull<u8>,
+    mapped: usize,
+    len: usize,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Pages {
+    /// The least it is worth it for, in bytes.
+    const LEAST: usize = 1 << 20;
+
+    /// Room for as many pixels, clear; none for a few, which are the
+    /// allocator's.
+    fn for_pixels(pixels: usize) -> Option<Self> {
+        let len = pixels.checked_mul(4).filter(|len| *len >= Self::LEAST)?;
+        // SAFETY: new pages of no file, at a place the system chooses.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        let at = (at != libc::MAP_FAILED).then_some(at)?;
+        Some(Self { at: std::ptr::NonNull::new(at.cast())?, mapped: len, len })
+    }
+
+    /// The fourth byte of each pixel, all in a row.
+    fn into_alpha(mut self) -> Self {
+        let pixels = self.len / 4;
+        let all: &mut [u8] = &mut self;
+        for pixel in 0..pixels {
+            all[pixel] = all[pixel * 4 + 3];
+        }
+        self.len = pixels;
+        self
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl std::ops::Deref for Pages {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: mapped for as long as this is, and written through it alone.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl std::ops::DerefMut for Pages {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and held by no other.
+        unsafe { std::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: the whole of what was mapped, once.
+        unsafe { libc::munmap(self.at.as_ptr().cast(), self.mapped) };
+    }
+}
+
+/// How large a tree is drawn, and what brings it to that size.
+fn raster_size(tree: &usvg::Tree, size: SvgSize) -> (u32, u32, resvg::tiny_skia::Transform) {
     // Cap the size of the rendered pixmap to avoid texture allocation panics
     // Related issue: #56466
     const MAX_SIZE: f32 = 8192.0;
@@ -350,14 +457,19 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     width *= scale;
     height *= scale;
 
-    // Render the SVG to a pixmap with the specified width and height.
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
-        .ok_or(usvg::Error::InvalidSize)?;
-
     let transform = resvg::tiny_skia::Transform::from_scale(
         width / svg_size.width(),
         height / svg_size.height(),
     );
+    (width as u32, height as u32, transform)
+}
+
+fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+    let (width, height, transform) = raster_size(tree, size);
+
+    // Render the SVG to a pixmap with the specified width and height.
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(width, height).ok_or(usvg::Error::InvalidSize)?;
 
     resvg::render(tree, transform, &mut pixmap.as_mut());
 
@@ -862,6 +974,25 @@ mod tests {
         fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
             Ok(Vec::new())
         }
+    }
+
+    /// (Studio addition.)
+    #[test]
+    fn a_large_mask_is_the_drawing_s_alpha() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="60"><g opacity="0.6"><circle cx="90" cy="30" r="25"/><path d="M5 5 L395 52" stroke="black" stroke-width="1.3"/></g></svg>"#;
+        for width in [200, 4000] {
+            let size = Size::new(DevicePixels(width), DevicePixels(width * 60 / 400));
+            let params = RenderSvgParams { path: "a.svg".into(), size };
+            let (found, mask) = renderer.render_alpha_mask(&params, Some(svg))?.unwrap();
+            let pixmap = renderer.render_pixmap(svg, SvgSize::Size(size))?;
+            assert_eq!(found, size);
+            assert!(mask.iter().any(|alpha| *alpha > 0));
+            assert!(pixmap.pixels().iter().map(|p| p.alpha()).eq(mask.iter().copied()));
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            assert_eq!(matches!(mask, AlphaMask::Pages(_)), width == 4000);
+        }
+        Ok(())
     }
 
     fn rasterized_text_width(renderer: &SvgRenderer, text: &str) -> Result<f32> {

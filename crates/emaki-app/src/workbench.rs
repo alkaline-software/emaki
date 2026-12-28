@@ -2900,6 +2900,8 @@ pub struct Workbench {
     /// (`copilot::Offer`), and which is being asked.
     pub(crate) suggest_said: HashMap<::copilot::Agent, Result<::copilot::Offer, ::copilot::Failure>>,
     pub(crate) suggest_asking: Option<::copilot::Agent>,
+    /// The one last found ready, and when.
+    suggest_ready: Option<(::copilot::Agent, Instant)>,
     /// What stands at the suggestions' Model row in Settings, as it changes.
     pub(crate) suggest_stands: file_view::widgets::Swap<settings::Stands>,
     /// Whether the panel showed before the last press and after, when,
@@ -5418,6 +5420,7 @@ impl Workbench {
             explain_flip: None,
             suggest_said: HashMap::new(),
             suggest_asking: None,
+            suggest_ready: None,
             suggest_stands: Default::default(),
             side_term_anim: None,
             side_term_poll: None,
@@ -6251,11 +6254,24 @@ impl Workbench {
                 if this.suggest_asking == Some(agent) {
                     this.suggest_asking = None;
                 }
+                this.suggest_ready = said.as_ref().is_ok_and(|o| o.signed_in).then(|| (agent, Instant::now()));
                 this.suggest_said.insert(agent, said);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// `suggest_look` as the window comes to the front, but of one found ready
+    /// a moment ago that nothing has gone wrong with since: asking starts the
+    /// agent's program, some 130 MB of one.
+    pub(crate) fn suggest_look_again(&mut self, cx: &mut Context<Self>) {
+        const READY: Duration = Duration::from_secs(60);
+        let agent = crate::copilot::agent_of(&self.cfg);
+        let ready = self.suggest_ready.is_some_and(|(a, at)| a == agent && at.elapsed() < READY);
+        if !ready || crate::copilot::trouble().is_some() {
+            self.suggest_look(cx);
+        }
     }
 
     /// What stands in the way of the suggestions.
@@ -14685,7 +14701,7 @@ impl Workbench {
             let tint = phase.unwrap_or(theme.muted_foreground);
             let name = p.clone();
             // The folder itself, from the newest session that still has it.
-            let folder_cwd = list.iter().map(|r| r.folder().to_string()).find(|c| emaki_core::remote::is_there(c));
+            let folder_cwd = list.iter().map(|r| r.folder()).find(|c| self.folder_there(c)).map(str::to_string);
             // A project's archived sessions in a row of its own: no pin
             // and no new session there.
             let archived_row = is_archived_entry(&p);
@@ -14798,7 +14814,9 @@ impl Workbench {
                             .w(px(SIDE_END_STEP + SIDE_ICON_COL))
                             .h(px(18.))
                             .flex_shrink_0()
-                            .child(div().absolute().right_0().top_0().w(px(SIDE_ICON_COL)).h_full().flex().items_center().justify_center().text_size(px(11.)).text_color(theme.muted_foreground).when(plus_cwd.is_some(), |d| d.opacity(1. - over(group.clone()))).child(list.len().to_string()))
+                            // Three figures are too wide for the middle: they end
+                            // before the scroll bar.
+                            .child(div().absolute().right_0().top_0().w(px(SIDE_ICON_COL)).h_full().flex().items_center().justify_center().text_size(px(11.)).text_color(theme.muted_foreground).when(list.len() > 99, |d| d.justify_end().pr(px(4.))).when(plus_cwd.is_some(), |d| d.opacity(1. - over(group.clone()))).child(list.len().to_string()))
                             // The pin, left of the plus and shown with
                             // it: the room for both is always kept.
                             .children((!archived_row).then(|| {
@@ -17735,8 +17753,7 @@ impl Workbench {
             let close_key = key.clone();
             let hover_bg = plate_bg.opacity(0.5);
             let ghost = title.clone();
-            // The same menu the session has in the sidebar.
-            let menu = self.session_menu(&key, RenameAt::Tab);
+            let menu_key = key.clone();
             let naming = self.rename_at == RenameAt::Tab && self.renaming.as_deref() == Some(key.as_str());
             // The name's look, the same as it is written over.
             let (name_weight, name_ink) = if active { (FontWeight::MEDIUM, theme.foreground) } else { (FontWeight::NORMAL, theme.muted_foreground) };
@@ -17760,7 +17777,14 @@ impl Workbench {
                 .when(!active, |d| d.lights(light(ElementId::Name(format!("tab-{key}").into())), hover_bg))
                 .when(dragged, |d| d.opacity(0.45))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
-                .when(!menu.is_empty(), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, menu.clone(), cx))))
+                // The same menu the session has in the sidebar, made as it is
+                // asked for: it looks for the agent's program on the disk.
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let menu = this.session_menu(&menu_key, RenameAt::Tab);
+                    if !menu.is_empty() {
+                        this.open_menu(ev.position, menu, cx);
+                    }
+                }))
                 .on_drag(DragTab(key.clone()), move |_, _, _, cx| cx.new(|_| TabGhost(ghost.clone())))
                 // A click goes to the tab; a second writes its name on it.
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -18544,15 +18568,25 @@ impl Workbench {
             }
         }
 
-        let refs: Vec<SessionRef> = self.scoped_refs().into_iter().cloned().collect();
+        let refs = self.scoped_refs();
         let count = refs.len();
-        let mut folders: Vec<(String, Vec<SessionRef>)> = Vec::new();
+        // A folder is asked its project once, however many sessions are in
+        // it.
+        let mut folders: Vec<(String, Vec<&SessionRef>)> = Vec::new();
+        let (mut by_folder, mut by_project): (HashMap<&str, usize>, HashMap<String, usize>) = Default::default();
         for r in refs {
-            let p = r.project();
-            match folders.iter_mut().find(|(name, _)| *name == p) {
-                Some((_, list)) => list.push(r),
-                None => folders.push((p, vec![r])),
-            }
+            let folder = r.folder();
+            let known = by_folder.get(folder).copied().filter(|_| !folder.is_empty());
+            let ix = known.unwrap_or_else(|| {
+                let p = r.project();
+                let ix = *by_project.entry(p.clone()).or_insert_with(|| {
+                    folders.push((p, Vec::new()));
+                    folders.len() - 1
+                });
+                by_folder.insert(folder, ix);
+                ix
+            });
+            folders[ix].1.push(r);
         }
         // What the line over the list counts: the sessions an agent
         // still has and the ones kept here alone, and the projects each
@@ -18563,7 +18597,7 @@ impl Workbench {
         // dash. It comes in and goes out with the header.
         let manage = self.manage;
         let moving = self.presence("manage-bar", manage, cx);
-        let all_keys: Vec<String> = folders.iter().flat_map(|(_, list)| list.iter().map(key_of)).collect();
+        let all_keys: Vec<String> = if manage || moving.is_some() { folders.iter().flat_map(|(_, list)| list.iter().map(|r| key_of(r))).collect() } else { Vec::new() };
         let state_of = |keys: &[String]| match keys.iter().filter(|k| self.picked.contains(*k)).count() {
             0 => 0u8,
             n if n == keys.len() => 1,
@@ -18605,18 +18639,18 @@ impl Workbench {
         // own, so a project with both stands in each; the old projects,
         // whose folders are gone, and the temporary ones, whole; and the
         // Trash.
-        type Rows = Vec<(String, Vec<SessionRef>)>;
+        type Rows<'a> = Vec<(String, Vec<&'a SessionRef>)>;
         let (mut active, mut archived, mut old, mut temporary): (Rows, Rows, Rows, Rows) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (p, list) in folders {
             if is_temp_list(&list) {
                 temporary.push((p, list));
                 continue;
             }
-            if self.is_old_list(&list) {
+            if self.is_old_list(list.iter().copied()) {
                 old.push((p, list));
                 continue;
             }
-            let (gone, kept): (Vec<SessionRef>, Vec<SessionRef>) = list.into_iter().partition(|r| r.archived);
+            let (gone, kept): (Vec<&SessionRef>, Vec<&SessionRef>) = list.into_iter().partition(|r| r.archived);
             if !kept.is_empty() {
                 active.push((p.clone(), kept));
             }
@@ -18718,16 +18752,47 @@ impl Workbench {
                         .into_any_element()
             }));
             }
+            // Where the section's rows begin in what scrolls, as they were last
+            // drawn: a project far out of sight is room alone. Before that is
+            // known, once, all of them are drawn.
+            let place = format!("page-projects-{section}");
+            let lead = self.rows_at.borrow().get(&place).copied();
+            let mut skipped = 0;
+            // The room of those passed over, as one.
+            let pass = |skipped: &mut usize, rows: &mut Vec<AnyElement>, tall: &mut f32| {
+                if *skipped > 0 {
+                    let h = *skipped as f32 * (PAGE_PROJECT_H + PAGE_ROW_GAP) - PAGE_ROW_GAP;
+                    rows.push(div().w_full().flex_shrink_0().h(px(h)).into_any_element());
+                    *tall += h;
+                    *skipped = 0;
+                }
+            };
             for (p, list) in list {
+                let open = self.sessions_open.contains(&p);
+                let anim = self.sessions_anim.as_ref().filter(|(name, _, at, _)| *name == p && at.elapsed() < FOLDER_ANIM).map(|(_, opening, at, _)| (*opening, *at));
+                // Only choosing asks for them.
+                let choosing = manage || moving.is_some();
+                let keys: Vec<String> = if choosing { list.iter().map(|r| key_of(r)).collect() } else { Vec::new() };
+                if choosing {
+                    self.page_proj_drawn.borrow_mut().push((p.clone(), keys.clone()));
+                }
+                let top = sec_h + sec_rows.len() as f32 * PAGE_ROW_GAP + skipped as f32 * (PAGE_PROJECT_H + PAGE_ROW_GAP);
+                // Some rows more than are in sight, as `rows_placed` has.
+                let far = lead.is_some_and(|lead| file_view::scroll::sight(&self.sessions_scroll, lead + top - PAGE_PROJECT_H * 6., PAGE_PROJECT_H * 13., 1).is_empty());
+                if far && !open && anim.is_none() && self.sessions_goto.as_ref() != Some(&p) {
+                    skipped += 1;
+                    continue;
+                }
+                pass(&mut skipped, &mut sec_rows, &mut sec_h);
                 // A project wears what the sidebar's does: its icon in
                 // the accent while a session of its is live, and the
                 // most pressing of their states as a chip.
                 let theme = cx.theme().clone();
                 let newest = list.iter().map(|r| r.active).fold(0., f64::max);
-                let live: Vec<(&SessionRef, Column)> = list.iter().filter_map(|r| self.dot_of(r).map(|col| (r, col))).collect();
+                let live: Vec<(&SessionRef, Column)> = list.iter().filter_map(|r| self.dot_of(r).map(|col| (*r, col))).collect();
                 let chip = Column::LIVE.iter().find(|c| live.iter().any(|(_, col)| col == *c)).map(|c| (*c, self.column_color(*c, cx)));
                 let tint = if live.is_empty() { theme.muted_foreground } else { theme.link };
-                let folder_cwd = list.iter().map(|r| r.folder().to_string()).find(|c| emaki_core::remote::is_there(c));
+                let folder_cwd = list.iter().map(|r| r.folder()).find(|c| self.folder_there(c)).map(str::to_string);
                 let list_n = list.len();
                 let mut sub = vec![crate::i18n::count(list_n, "{n} session", "{n} sessions")];
                 if let Some(c) = list.iter().map(|r| r.folder()).find(|c| !c.is_empty()) {
@@ -18739,11 +18804,7 @@ impl Workbench {
                     sub.push(place_words(c, &home));
                 }
                 let remote = list.first().and_then(|r| remote_name(r.folder()));
-                let open = self.sessions_open.contains(&p);
-                let anim = self.sessions_anim.as_ref().filter(|(name, _, at, _)| *name == p && at.elapsed() < FOLDER_ANIM).map(|(_, opening, at, _)| (*opening, *at));
                 let name = p.clone();
-                let keys: Vec<String> = list.iter().map(key_of).collect();
-                self.page_proj_drawn.borrow_mut().push((p.clone(), keys.clone()));
                 let project_box = pick_box(state_of(&keys), &theme);
                 let chevron_of = p.clone();
                 // Come to from the sidebar, the page is brought to this
@@ -18831,14 +18892,14 @@ impl Workbench {
                 // rows so that the opening has a height to run to. A
                 // live row carries its state as a chip.
                 let body_h = f32::from(PAGE_SESSION_H) * list.len() as f32;
-                self.page_sess_drawn.borrow_mut().extend(list.iter().map(key_of));
+                self.page_sess_drawn.borrow_mut().extend(list.iter().map(|r| key_of(r)));
                 // The one its name is written in is drawn wherever it is.
                 let naming = list.iter().position(|r| self.rename_at == RenameAt::Page && self.renaming.as_deref() == Some(key_of(r).as_str()));
                 let rows = self.rows_placed(&p, f32::from(PAGE_SESSION_H), 0., list.len(), naming, cx, |this, ix, cx| {
-                    let r = &list[ix];
+                    let r = list[ix];
                     let key = key_of(r);
                     let card = this.card_for(r);
-                    let dot = this.live_color(&r, cx);
+                    let dot = this.live_color(r, cx);
                     let working = this.mark_turns(r);
                     let glyph_color = if dot.is_some() { agent_color(r.agent, &theme) } else { theme.muted_foreground.opacity(0.75) };
                     let menu_key = key.clone();
@@ -18880,7 +18941,7 @@ impl Workbench {
                                                     d.child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(this.unnamed(r), |d| d.italic()).child(r.title.clone()))
                                                 }
                                             })
-                                            .children(this.rename_mark(&r, "page", cx))
+                                            .children(this.rename_mark(r, "page", cx))
                                             // Under "Archived" every row is.
                                             .when(r.archived && section != 1, |d| d.child(badge(t("archived"), theme.muted, theme.muted_foreground)))
                                             .when(r.agent != AgentId::ClaudeCode, |d| d.child(badge(r.agent.display_name(), theme.muted, theme.muted_foreground))),
@@ -18907,10 +18968,11 @@ impl Workbench {
                 sec_h += body_h;
                 sec_rows.push(if follow { v_flex().w_full().flex_shrink_0().child(body).child(follow_foot(&self.sessions_scroll, body_h + PAGE_PROJECT_H)).into_any_element() } else { body });
             }
+            pass(&mut skipped, &mut sec_rows, &mut sec_h);
             sec_h += PAGE_ROW_GAP * sec_rows.len().saturating_sub(1) as f32;
             // The room after an open section is inside its box and goes
             // to nothing with it, in step with the height.
-            let block = v_flex().w_full().flex_shrink_0().gap(px(PAGE_ROW_GAP)).children(sec_rows);
+            let block = v_flex().relative().w_full().flex_shrink_0().gap(px(PAGE_ROW_GAP)).children(sec_rows).child(self.place_kept(&self.sessions_scroll, &place, lead, cx));
             rows.push(match moving {
                 Some((coming, _)) => {
                     let t = Self::amount_of(coming, self.progress(&format!("page-section-{section}")));
@@ -19070,6 +19132,33 @@ impl Workbench {
             )),
         ).children(float))
     }
+
+    /// A mark of no size at the head of a list, which keeps where that is in
+    /// what `scroll` scrolls, under `key`: found another than `at`, it is
+    /// drawn again.
+    fn place_kept(&self, scroll: &ScrollHandle, key: &str, at: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (scroll, me, key) = (scroll.clone(), cx.entity().downgrade(), key.to_string());
+        canvas(
+            move |bounds, _, cx| {
+                let now = f32::from(bounds.top() - scroll.bounds().top() - scroll.offset().y);
+                if at.is_some_and(|at| (at - now).abs() < 0.5) {
+                    return;
+                }
+                cx.defer(move |cx| {
+                    let _ = me.update(cx, |this, cx| {
+                        this.rows_at.borrow_mut().insert(key, now);
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
+    }
+
     /// The rows of a list that stands somewhere down the sessions' page, or a
     /// folder's home, those in sight alone (`file_view::scroll::rows_in_sight`): `len` of
     /// them, each `each` high with `gap` between two. Where the list stands
@@ -19090,22 +19179,7 @@ impl Workbench {
         // place is found again: a few rows more are there meanwhile.
         let seen = seen.start.saturating_sub(6)..(seen.end + 6).min(len);
         let seen = always.map_or(seen.clone(), |ix| seen.start.min(ix)..seen.end.max(ix + 1));
-        let (scroll, me, key) = (scroll.clone(), cx.entity().downgrade(), key.to_string());
-        let find = canvas(
-            move |bounds, _, cx| {
-                let now = f32::from(bounds.top() - scroll.bounds().top() - scroll.offset().y);
-                if at.is_some_and(|at| (at - now).abs() < 0.5) {
-                    return;
-                }
-                cx.defer(move |cx| {
-                    let _ = me.update(cx, |this, cx| {
-                        this.rows_at.borrow_mut().insert(key, now);
-                        cx.notify();
-                    });
-                });
-            },
-            |_, _, _, _| {},
-        );
+        let find = self.place_kept(scroll, key, at, cx);
         v_flex()
             .relative()
             .w_full()
@@ -19113,7 +19187,7 @@ impl Workbench {
             .h(px((len as f32 * each - gap).max(0.)))
             .pt(px(seen.start as f32 * each))
             .gap(px(gap))
-            .child(find.absolute().top_0().left_0().size_0())
+            .child(find)
             .children(seen.map(|ix| row(self, ix, cx)))
             .into_any_element()
     }

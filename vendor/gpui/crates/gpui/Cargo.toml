@@ -414,7 +414,7 @@ optional = true
 version = "2.5"
 default-features = false
 
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.libc]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies.libc]
 version = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies.scap]

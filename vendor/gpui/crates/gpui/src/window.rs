@@ -6236,6 +6236,8 @@ impl Window {
             }),
         };
 
+        // Held here while the atlas copies it. (Studio addition.)
+        let mask = std::cell::OnceCell::new();
         let Some(tile) =
             self.sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
@@ -6243,7 +6245,7 @@ impl Window {
                     else {
                         return Ok(None);
                     };
-                    Ok(Some((size, Cow::Owned(bytes))))
+                    Ok(Some((size, Cow::Borrowed(&**mask.get_or_init(|| bytes)))))
                 })?
         else {
             return Ok(());

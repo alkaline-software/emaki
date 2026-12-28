@@ -80,6 +80,7 @@ fn only_the_new_end_of_a_file_is_read() {
     assert_eq!(sum(&ix, A).output, 28);
     d.append("a.jsonl", &format!("{}\n", &half[40..]));
     // Another launch takes it up from there.
+    ix.save();
     let mut ix = d.index();
     assert_eq!(sum(&ix, A).output, 28);
     assert!(ix.sync(&[claude("a", &p)]));
@@ -235,6 +236,91 @@ fn two_emakis_on_one_index_count_once() {
     two.sync(&[claude("a", &p)]);
     assert!(one.sync(&[claude("a", &p)]), "what the other found is news to this one");
     assert_eq!((sum(&one, A).output, sum(&two, A).output), (11, 11));
+}
+
+#[test]
+fn what_a_session_at_work_says_is_counted_at_once_and_written_later() {
+    let d = Dir::new();
+    let p = d.write("a.jsonl", &[reply("m1", 5, 1)]);
+    let mut ix = d.index();
+    ix.sync(&[claude("a", &p)]);
+    let written = ix.revision().unwrap();
+    for n in 2..6 {
+        d.append("a.jsonl", &format!("{}\n", reply(&format!("m{n}"), 10, 1)));
+        assert!(ix.sync(&[claude("a", &p)]));
+    }
+    // A fork of it begins with rows not written down yet.
+    let b = d.write("b.jsonl", &[reply("m1", 5, 1), reply("m5", 10, 1), reply("n1", 100, 1)]);
+    assert_eq!((sum(&ix, A).output, ix.revision().unwrap(), ix.settle()), (45, written, true));
+    ix.sync(&[claude("a", &p), claude("b", &b)]);
+    assert_eq!((sum(&ix, A).output, sum(&ix, "claude-code:b").output), (45, 100));
+    let kept = d.index();
+    assert_eq!(kept.book(), ix.book());
+    assert!(!ix.settle(), "nothing waits");
+    // One that never wrote what it had read is made up for by the next.
+    d.append("a.jsonl", &format!("{}\n", reply("m6", 10, 1)));
+    ix.sync(&[claude("a", &p), claude("b", &b)]);
+    let mut next = d.index();
+    assert_eq!(sum(&next, A).output, 45);
+    next.sync(&[claude("a", &p), claude("b", &b)]);
+    assert_eq!(sum(&next, A).output, 55);
+}
+
+#[test]
+fn two_that_read_the_same_rows_write_them_once() {
+    let d = Dir::new();
+    let p = d.write("a.jsonl", &[reply("m1", 5, 1)]);
+    let (mut one, mut two) = (d.index(), d.index());
+    one.sync(&[claude("a", &p)]);
+    two.sync(&[claude("a", &p)]);
+    d.append("a.jsonl", &format!("{}\n{}\n", reply("m2", 6, 1), reply("m3", 1, 1)));
+    one.sync(&[claude("a", &p)]);
+    d.append("a.jsonl", &format!("{}\n{}\n", reply("m3", 4, 1), reply("m4", 7, 2)));
+    two.sync(&[claude("a", &p)]);
+    assert_eq!((sum(&one, A).output, sum(&two, A).output), (12, 22));
+    one.save();
+    two.save();
+    assert_eq!(sum(&two, A).output, 22);
+    two.save();
+    one.sync(&[claude("a", &p)]);
+    one.save();
+    assert_eq!((sum(&one, A).output, sum(&d.index(), A).output), (22, 22));
+}
+
+#[test]
+fn a_file_that_becomes_anothers_is_counted_for_it() {
+    let d = Dir::new();
+    let dir = "sessions/2026/12/01";
+    let rows = |id: &str, more: Value, n: u64| [meta(id, more), turn("gpt-6.2-sol"), count([n, 0, 1], [n, 0, 1])];
+    let child = d.write(&format!("{dir}/rollout-2-sub.jsonl"), &rows("sub", json!({"parent_thread_id": "t1"}), 7));
+    let sub = of(AgentId::Codex, "sub", &child, "2");
+    let mut ix = d.index();
+    ix.sync(&[sub.clone()]);
+    assert_eq!(sum(&ix, "codex:sub").input, 7);
+    // The one that started it is listed later, in the same folder.
+    let p = d.write(&format!("{dir}/rollout-1-t1.jsonl"), &rows("t1", json!({}), 100));
+    let parent = of(AgentId::Codex, "t1", &p, "1");
+    ix.sync(&[sub.clone(), parent.clone()]);
+    assert_eq!((sum(&ix, "codex:sub").input, sum(&ix, "codex:t1").input), (0, 107));
+    // Another it starts is found as its own file grows.
+    d.write(&format!("{dir}/rollout-3-two.jsonl"), &rows("two", json!({"parent_thread_id": "t1"}), 30));
+    d.append(&format!("{dir}/rollout-1-t1.jsonl"), &format!("{}\n", count([150, 0, 2], [50, 0, 1])));
+    ix.sync(&[sub, of(AgentId::Codex, "t1", &p, "1")]);
+    assert_eq!(sum(&ix, "codex:t1").input, 187);
+    ix.save();
+    assert_eq!(d.index().book(), ix.book());
+}
+
+#[test]
+fn tables_of_another_shape_are_made_again() {
+    let d = Dir::new();
+    let p = d.write("a.jsonl", &[reply("m1", 5, 1)]);
+    let old = Connection::open(d.at("search.db")).unwrap();
+    old.execute_batch("CREATE TABLE tok_files (id INTEGER PRIMARY KEY, key TEXT UNIQUE, owner TEXT, at INTEGER, mark BLOB, state TEXT); CREATE TABLE tok_rev (one INTEGER PRIMARY KEY, n INTEGER); INSERT INTO tok_rev VALUES (1, 4); CREATE TABLE docs (x); INSERT INTO docs VALUES (1);").unwrap();
+    let mut ix = d.index();
+    ix.sync(&[claude("a", &p)]);
+    assert_eq!(sum(&d.index(), A).output, 5);
+    assert_eq!(old.query_row("SELECT COUNT(*) FROM docs", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "the search's own are left");
 }
 
 fn line(model: &str, day: i32, flags: u8, tokens: Tokens) -> Line {

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, NaiveDate};
 use memchr::memmem;
@@ -178,19 +179,26 @@ fn price_of(model: &str) -> Option<&'static Price> {
 /// What a line costs in dollars, or nothing for a model whose price is not
 /// known.
 pub fn cost(line: &Line) -> Option<f64> {
+    kinds_cost(line).map(|k| k.iter().sum())
+}
+
+/// The same by kind: the input, the output, what was written to the cache
+/// and what was read from it.
+fn kinds_cost(line: &Line) -> Option<[f64; 4]> {
     let p = price_of(&line.model)?;
     let mut rate = p.rate;
-    if let Some((_, later)) = p.from.range(..=date_of(line.day)).next_back() {
-        rate = *later;
+    if !p.from.is_empty() {
+        if let Some((_, later)) = p.from.range(..=date_of(line.day)).next_back() {
+            rate = *later;
+        }
     }
     if let Some(over) = p.over.as_ref().filter(|o| LENGTHS.iter().position(|l| *l == o.prompt).is_some_and(|i| (line.flags >> 2) as usize > i)) {
         rate = over.rate;
     }
     let t = &line.tokens;
     let write = rate.write.unwrap_or(rate.input);
-    let sum = t.input as f64 * rate.input + t.output as f64 * rate.output + t.read as f64 * rate.read + t.write as f64 * write + t.write_long as f64 * rate.write_long.unwrap_or(write);
-    let times = if line.flags & FAST != 0 { p.fast.unwrap_or(1.) } else { 1. } * if line.flags & US != 0 { p.us.unwrap_or(1.) } else { 1. };
-    Some(sum * times / 1e6)
+    let times = if line.flags & FAST != 0 { p.fast.unwrap_or(1.) } else { 1. } * if line.flags & US != 0 { p.us.unwrap_or(1.) } else { 1. } / 1e6;
+    Some([t.input as f64 * rate.input, t.output as f64 * rate.output, t.write as f64 * write + t.write_long as f64 * rate.write_long.unwrap_or(write), t.read as f64 * rate.read].map(|d| d * times))
 }
 
 // ------------------------------------------------------------------ sums
@@ -212,11 +220,21 @@ impl Sum {
     }
 
     fn line(&mut self, l: &Line) {
+        self.priced_line(l, cost(l));
+    }
+
+    fn priced_line(&mut self, l: &Line, cost: Option<f64>) {
         self.tokens.add(&l.tokens);
-        match cost(l) {
+        match cost {
             Some(c) => self.dollars += c,
             None => self.unpriced += l.tokens.total() + l.tokens.read,
         }
+    }
+
+    pub fn add(&mut self, o: &Sum) {
+        self.tokens.add(&o.tokens);
+        self.dollars += o.dollars;
+        self.unpriced += o.unpriced;
     }
 
     /// Whether any of it has a price.
@@ -231,6 +249,10 @@ pub fn by_model<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<(String, S
     for l in lines {
         all.entry(&l.model).or_default().line(l);
     }
+    most_first(all)
+}
+
+fn most_first(all: impl IntoIterator<Item = (impl ToString, Sum)>) -> Vec<(String, Sum)> {
     let mut all: Vec<_> = all.into_iter().map(|(m, s)| (m.to_string(), s)).collect();
     all.sort_by_key(|(_, s)| std::cmp::Reverse((s.tokens.total(), s.tokens.read)));
     all
@@ -240,15 +262,16 @@ pub fn by_model<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<(String, S
 /// from it, each with what it costs.
 pub fn by_kind<'a>(lines: impl IntoIterator<Item = &'a Line>) -> [(u64, f64); 4] {
     let mut out = [(0, 0.); 4];
-    for l in lines {
-        let t = l.tokens;
-        let kinds = [Tokens { input: t.input, ..Default::default() }, Tokens { output: t.output, ..Default::default() }, Tokens { write: t.write, write_long: t.write_long, ..Default::default() }, Tokens { read: t.read, ..Default::default() }];
-        for (at, tokens) in out.iter_mut().zip(kinds) {
-            at.0 += tokens.total() + tokens.read;
-            at.1 += cost(&Line { tokens, ..l.clone() }).unwrap_or(0.);
-        }
-    }
+    lines.into_iter().for_each(|l| kinds_add(&mut out, l, kinds_cost(l)));
     out
+}
+
+fn kinds_add(out: &mut [(u64, f64); 4], l: &Line, cost: Option<[f64; 4]>) {
+    let t = l.tokens;
+    for (at, (n, c)) in out.iter_mut().zip([t.input, t.output, t.written(), t.read].into_iter().zip(cost.unwrap_or_default())) {
+        at.0 += n;
+        at.1 += c;
+    }
 }
 
 /// A folder's row in a report.
@@ -299,33 +322,39 @@ pub fn is_shelf(folder: &str) -> bool {
 /// `sessions` are the keys and the folders of the sessions there are.
 pub fn report<'a>(book: &Book, sessions: impl IntoIterator<Item = (&'a str, &'a str)>, scope: Option<&str>, since: Option<i32>) -> Report {
     let mut out = Report::default();
-    let mut lines: Vec<&Line> = Vec::new();
-    let mut each: Vec<(&str, Sum)> = Vec::new();
+    // Each line is priced once, and each folder looked at once: a session
+    // that grows under the page has all of it added up again.
+    let mut days: BTreeMap<i32, Sum> = BTreeMap::new();
+    let mut models: HashMap<&str, Sum> = HashMap::new();
+    let mut folders: HashMap<&str, (usize, Sum)> = HashMap::new();
     let mut seen = HashSet::new();
     for (key, folder) in sessions {
         if scope.is_some_and(|s| !under(folder, s)) || !seen.insert(key) {
             continue;
         }
-        let Some(all) = book.get(key) else { continue };
-        let from = lines.len();
-        lines.extend(all.iter().filter(|l| since.is_none_or(|d| l.day >= d)));
-        if lines.len() > from {
-            let sum = Sum::of(lines[from..].iter().copied());
-            each.push((folder, sum.clone()));
-            out.heavy.push((key.to_string(), sum));
+        let mut own: Option<Sum> = None;
+        for l in book.get(key).into_iter().flat_map(|all| all.iter()).filter(|l| since.is_none_or(|d| l.day >= d)) {
+            let kinds = kinds_cost(l);
+            let cost = kinds.map(|k| k.iter().sum());
+            kinds_add(&mut out.kinds, l, kinds);
+            own.get_or_insert_default().priced_line(l, cost);
+            days.entry(l.day).or_default().priced_line(l, cost);
+            models.entry(&l.model).or_default().priced_line(l, cost);
         }
+        let Some(own) = own else { continue };
+        out.sessions += 1;
+        out.sum.add(&own);
+        let of = folders.entry(folder).or_default();
+        of.0 += 1;
+        of.1.add(&own);
+        out.heavy.push((key.to_string(), own));
     }
-    out.sessions = each.len();
-    out.sum = Sum::of(lines.iter().copied());
-    let mut days: BTreeMap<i32, Sum> = BTreeMap::new();
-    lines.iter().for_each(|l| days.entry(l.day).or_default().line(l));
     out.days = days.into_iter().collect();
-    out.models = by_model(lines.iter().copied());
-    out.kinds = by_kind(lines.iter().copied());
-    out.heavy.sort_by_key(|(_, s)| std::cmp::Reverse((s.tokens.total(), s.tokens.read)));
+    out.models = most_first(models);
+    out.heavy.sort_by(|(a, s), (b, t)| (t.tokens.total(), t.tokens.read).cmp(&(s.tokens.total(), s.tokens.read)).then_with(|| a.cmp(b)));
     // A folder's row is the highest folder with sessions over it.
     let same = |a: &str, b: &str| a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']);
-    let mut tops: Vec<&str> = each.iter().map(|(f, _)| *f).filter(|f| match scope { Some(s) => !same(f, s), None => !is_shelf(f) }).collect();
+    let mut tops: Vec<&str> = folders.keys().copied().filter(|f| match scope { Some(s) => !same(f, s), None => !is_shelf(f) }).collect();
     tops.sort_by_key(|f| f.len());
     let mut roots: Vec<&str> = Vec::new();
     for f in tops {
@@ -334,13 +363,11 @@ pub fn report<'a>(book: &Book, sessions: impl IntoIterator<Item = (&'a str, &'a 
         }
     }
     let mut rows: BTreeMap<(&str, bool), (usize, Sum)> = BTreeMap::new();
-    for (folder, sum) in &each {
+    for (folder, (sessions, sum)) in &folders {
         let at = roots.iter().find(|r| under(folder, r)).map_or((*folder, true), |r| (*r, false));
         let row = rows.entry(at).or_default();
-        row.0 += 1;
-        row.1.tokens.add(&sum.tokens);
-        row.1.dollars += sum.dollars;
-        row.1.unpriced += sum.unpriced;
+        row.0 += sessions;
+        row.1.add(sum);
     }
     if rows.keys().any(|(_, own)| !own) || scope.is_none() {
         out.folders = rows.into_iter().map(|((folder, own), (sessions, sum))| FolderSum { folder: folder.to_string(), own, sessions, sum }).collect();
@@ -395,7 +422,7 @@ struct State {
     forked: bool,
 }
 
-const LAST: usize = 8;
+const LAST: usize = 4;
 
 impl State {
     /// Takes in a request; the row said again gives what it has grown by.
@@ -566,10 +593,10 @@ fn read_row(agent: AgentId, line: &[u8], state: &mut State, out: &mut Vec<New>) 
 
 /// What a file has past `from`, by whole rows: the requests, and where the
 /// next read begins with the bytes before it.
-fn read_new(agent: AgentId, path: &Path, from: u64, state: &mut State) -> std::io::Result<(Vec<New>, u64)> {
-    let mut f = std::fs::File::open(path)?;
+fn read_new(agent: AgentId, f: &std::fs::File, from: u64, size: u64, state: &mut State) -> std::io::Result<(Vec<New>, u64)> {
+    let mut f = f;
     f.seek(SeekFrom::Start(from))?;
-    let mut f = BufReader::with_capacity(1 << 20, f);
+    let mut f = BufReader::with_capacity((size.saturating_sub(from) as usize).clamp(1 << 12, 1 << 20), f);
     let (mut calls, mut at, mut line) = (Vec::new(), from, Vec::new());
     loop {
         line.clear();
@@ -585,11 +612,11 @@ fn read_new(agent: AgentId, path: &Path, from: u64, state: &mut State) -> std::i
 /// What the bytes just before `at` come to, by which a file that grew is
 /// told from one written anew. Enough of them for a row's own id and time:
 /// the end of every row is the same few fields.
-fn mark(path: &Path, at: u64) -> std::io::Result<Vec<u8>> {
+fn mark(f: &std::fs::File, at: u64) -> std::io::Result<Vec<u8>> {
     let from = at.saturating_sub(4096);
-    let mut f = std::fs::File::open(path)?;
+    let mut f = f;
     f.seek(SeekFrom::Start(from))?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity((at - from) as usize);
     f.take(at - from).read_to_end(&mut buf)?;
     Ok(sha1_smol::Sha1::from(&buf).digest().bytes().to_vec())
 }
@@ -600,6 +627,14 @@ fn mark(path: &Path, at: u64) -> std::io::Result<Vec<u8>> {
 struct Source {
     key: String,
     path: PathBuf,
+    /// Its size and its time, by which one not written to is passed over.
+    stamp: Stamp,
+}
+
+type Stamp = (u64, f64);
+
+fn stamp_of(path: &Path) -> Stamp {
+    std::fs::metadata(path).map_or((0, 0.), |st| (st.len(), crate::transcript::mtime_secs(&st)))
 }
 
 fn key_of(r: &SessionRef) -> String {
@@ -609,14 +644,15 @@ fn key_of(r: &SessionRef) -> String {
 /// Every transcript under a session's own folder, by its path in it.
 fn beside(dir: &Path, into: &str, out: &mut Vec<Source>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut all: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
-    all.sort();
-    for p in all {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if p.is_dir() {
-            beside(&p, &format!("{into}/{name}"), out);
-        } else if name.ends_with(".jsonl") {
-            out.push(Source { key: format!("{into}/{name}"), path: p });
+    let mut all: Vec<std::fs::DirEntry> = rd.filter_map(Result::ok).collect();
+    all.sort_by_key(|e| e.file_name());
+    for e in all {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".jsonl") {
+            let path = e.path();
+            out.push(Source { key: format!("{into}/{name}"), stamp: stamp_of(&path), path });
+        } else if e.file_type().is_ok_and(|t| t.is_dir()) {
+            beside(&e.path(), &format!("{into}/{name}"), out);
         }
     }
 }
@@ -641,25 +677,76 @@ fn head_of(path: &Path) -> Option<Head> {
 
 // ------------------------------------------------------------------ the index
 
+/// How long what was read of a session at work waits to be written. It is
+/// counted at once: what a launch does not find written it reads again, from
+/// where the last writing ended. Written at every row, an agent at work wrote
+/// forty kilobytes for each.
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// So many files are written together. Each by itself, the first count of
+/// some thousands of sessions was a transaction for each.
+const TOGETHER: usize = 256;
+
+/// The tables, as this Emaki has them. Ones of another shape are made again
+/// and counted anew.
+const SHAPE: &str = r#"
+    CREATE TABLE IF NOT EXISTS tok_files (id INTEGER PRIMARY KEY, key TEXT UNIQUE, owner TEXT, size INTEGER, mtime REAL, at INTEGER, mark BLOB, state TEXT);
+    CREATE INDEX IF NOT EXISTS tok_owner ON tok_files (owner);
+    CREATE TABLE IF NOT EXISTS tok_lines (file INTEGER, day INTEGER, model TEXT, flags INTEGER, input INTEGER, output INTEGER, read INTEGER, write INTEGER, write_long INTEGER, PRIMARY KEY (file, day, model, flags)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS tok_calls (id INTEGER PRIMARY KEY, file INTEGER);
+    CREATE TABLE IF NOT EXISTS tok_copies (file INTEGER, of INTEGER, PRIMARY KEY (file, of)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS tok_rev (one INTEGER PRIMARY KEY, n INTEGER, shape INTEGER);
+"#;
+
 pub struct Usage {
     conn: Connection,
     book: Book,
-    /// Each session's transcript as it was last read in this run.
-    read: HashMap<String, (PathBuf, u64, f64)>,
-    /// Codex's rollouts, by their paths: a rollout's first row never
-    /// changes.
+    /// The sessions as they were last looked at, by agent and id.
+    listed: HashMap<AgentId, HashMap<String, Listed>>,
+    /// The sessions that are another's: the one it went on in, or the
+    /// thread that started it.
+    next: HashMap<String, String>,
+    /// Every file counted, by its key: how it was when it was last read,
+    /// and whose it is.
+    files: HashMap<String, (Stamp, String)>,
+    /// The files read in this run and written to since, or not yet written
+    /// down, and the keys of the latter in the order they came.
+    open: HashMap<String, Open>,
+    waits: Vec<String>,
+    since: Option<Instant>,
+    /// The requests among what waits, and whose they are.
+    claimed: HashMap<i64, String>,
+    /// Codex's rollouts, by their paths, and the folders they are in: a
+    /// rollout's first row never changes, nor a folder's names but with its
+    /// time.
     heads: HashMap<PathBuf, Head>,
+    folders: HashMap<PathBuf, (f64, Vec<PathBuf>, Vec<PathBuf>)>,
     /// How many times the counts were written, by whichever Emaki.
     rev: i64,
 }
 
-/// What of a file the database has.
-struct Known {
-    id: i64,
+struct Listed {
+    path: PathBuf,
+    stamp: Stamp,
+    next: String,
+}
+
+/// A file as far as it was read, and what of that is not written down.
+struct Open {
+    agent: AgentId,
+    path: PathBuf,
+    /// Its row in the database, none before its first writing, and how far
+    /// it was read by what that says.
+    id: Option<i64>,
+    kept: u64,
     owner: String,
+    stamp: Stamp,
     at: u64,
     mark: Vec<u8>,
     state: State,
+    found: Vec<New>,
+    /// What was counted of it goes first: it was written anew.
+    anew: bool,
 }
 
 impl Usage {
@@ -673,24 +760,29 @@ impl Usage {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(30))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS tok_files (id INTEGER PRIMARY KEY, key TEXT UNIQUE, owner TEXT, at INTEGER, mark BLOB, state TEXT);
-            CREATE TABLE IF NOT EXISTS tok_lines (file INTEGER, day INTEGER, model TEXT, flags INTEGER, input INTEGER, output INTEGER, read INTEGER, write INTEGER, write_long INTEGER, PRIMARY KEY (file, day, model, flags)) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS tok_calls (id INTEGER PRIMARY KEY, file INTEGER);
-            CREATE INDEX IF NOT EXISTS tok_calls_file ON tok_calls (file);
-            CREATE TABLE IF NOT EXISTS tok_rev (one INTEGER PRIMARY KEY, n INTEGER);
-            INSERT OR IGNORE INTO tok_rev(one, n) VALUES (1, 0);
-            CREATE TABLE IF NOT EXISTS tok_copies (file INTEGER, of INTEGER, PRIMARY KEY (file, of)) WITHOUT ROWID;
-            "#,
-        )?;
-        let mut me = Self { conn, book: Book::new(), read: HashMap::new(), heads: HashMap::new(), rev: 0 };
+        let shape = id_of(&[SHAPE]);
+        if conn.query_row("SELECT shape FROM tok_rev", [], |r| r.get::<_, i64>(0)).ok() != Some(shape) {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another Emaki may have made them meanwhile.
+            if tx.query_row("SELECT shape FROM tok_rev", [], |r| r.get::<_, i64>(0)).ok() != Some(shape) {
+                tx.execute_batch("DROP TABLE IF EXISTS tok_files; DROP TABLE IF EXISTS tok_lines; DROP TABLE IF EXISTS tok_calls; DROP TABLE IF EXISTS tok_copies; DROP TABLE IF EXISTS tok_rev;")?;
+                tx.execute_batch(SHAPE)?;
+                tx.execute("INSERT INTO tok_rev(one, n, shape) VALUES (1, 0, ?1)", params![shape])?;
+            }
+            tx.commit()?;
+        }
+        let mut me = Self { conn, book: Book::new(), listed: HashMap::new(), next: HashMap::new(), files: HashMap::new(), open: HashMap::new(), waits: Vec::new(), since: None, claimed: HashMap::new(), heads: HashMap::new(), folders: HashMap::new(), rev: 0 };
         me.rev = me.revision()?;
         me.book = me.load(None)?;
+        {
+            let mut all = me.conn.prepare("SELECT key, size, mtime, owner FROM tok_files")?;
+            let rows = all.query_map([], |r| Ok((r.get(0)?, ((r.get::<_, i64>(1)? as u64, r.get(2)?), r.get(3)?))))?;
+            me.files = rows.collect::<rusqlite::Result<_>>()?;
+        }
         Ok(me)
     }
 
@@ -702,15 +794,17 @@ impl Usage {
         self.conn.prepare_cached("SELECT n FROM tok_rev")?.query_row([], |r| r.get(0))
     }
 
-    /// The lines of every session, or of one.
+    /// The lines of every session, or of one, as they are written down.
     fn load(&self, owner: Option<&str>) -> rusqlite::Result<Book> {
-        let mut read = self.conn.prepare_cached(
-            "SELECT f.owner, l.day, l.model, l.flags, SUM(l.input), SUM(l.output), SUM(l.read), SUM(l.write), SUM(l.write_long)
-             FROM tok_lines l JOIN tok_files f ON f.id=l.file WHERE ?1 IS NULL OR f.owner=?1 GROUP BY 1, 2, 3, 4",
-        )?;
+        const ALL: &str = "SELECT f.owner, l.day, l.model, l.flags, SUM(l.input), SUM(l.output), SUM(l.read), SUM(l.write), SUM(l.write_long) FROM tok_lines l JOIN tok_files f ON f.id=l.file GROUP BY 1, 2, 3, 4";
+        const ONE: &str = "SELECT f.owner, l.day, l.model, l.flags, SUM(l.input), SUM(l.output), SUM(l.read), SUM(l.write), SUM(l.write_long) FROM tok_files f JOIN tok_lines l ON l.file=f.id WHERE f.owner=?1 GROUP BY 1, 2, 3, 4";
+        let mut read = self.conn.prepare_cached(if owner.is_some() { ONE } else { ALL })?;
         let mut models: HashMap<String, Arc<str>> = HashMap::new();
         let mut book: HashMap<String, Vec<Line>> = HashMap::new();
-        let mut rows = read.query(params![owner])?;
+        let mut rows = match owner {
+            Some(o) => read.query(params![o])?,
+            None => read.query([])?,
+        };
         while let Some(r) = rows.next()? {
             let model: String = r.get(2)?;
             let model = models.entry(model.clone()).or_insert_with(|| model.into()).clone();
@@ -723,92 +817,169 @@ impl Usage {
 
     /// Brings the counts up to date with the sessions there are. True when
     /// any changed.
+    ///
+    /// Asked at every row an agent writes, over every session there is: what
+    /// is the same as the last time is told by a look at each, and only the
+    /// session written to is gone into.
     pub fn sync(&mut self, refs: &[SessionRef]) -> bool {
-        let fresh = |r: &&SessionRef| !r.path.as_os_str().is_empty() && self.read.get(&key_of(r)) != Some(&(r.path.clone(), r.size, r.mtime));
-        if refs.iter().filter(|r| r.agent == AgentId::Codex).any(|r| fresh(&r)) {
-            self.look_at_rollouts(refs);
-        }
-        let keys: HashSet<String> = refs.iter().map(key_of).collect();
-        // One that went on under another id is that one's
-        // (`continued_in`), and a subagent's is its parent's.
-        let went = refs.iter().filter(|r| !r.continued_in.is_empty()).map(|r| (key_of(r), format!("{}:{}", r.agent.as_str(), r.continued_in)));
-        let started = self.heads.values().filter(|h| !h.parent.is_empty()).map(|h| (format!("codex:{}", h.id), format!("codex:{}", h.parent)));
-        let next: HashMap<String, String> = went.chain(started).filter(|(_, to)| keys.contains(to)).collect();
-        let owner = |key: &str| {
-            let mut at = key;
-            for _ in 0..next.len() {
-                match next.get(at) {
-                    Some(to) => at = to,
-                    None => break,
+        let mut changed = self.catch_up();
+        let mut same = refs.len() == self.listed.values().map(HashMap::len).sum::<usize>();
+        let mut fresh: Vec<&SessionRef> = Vec::new();
+        for r in refs {
+            match self.listed.get(&r.agent).and_then(|all| all.get(r.session_id.as_str())) {
+                Some(l) => {
+                    same &= l.next == r.continued_in;
+                    if l.stamp != (r.size, r.mtime) || l.path != r.path {
+                        fresh.push(r);
+                    }
+                }
+                None => {
+                    same = false;
+                    fresh.push(r);
                 }
             }
-            at.to_string()
-        };
-        let owners: HashSet<String> = keys.iter().map(|k| owner(k)).collect();
-        let mut touched = self.prune(&owners).unwrap_or_default();
+        }
+        if same && fresh.is_empty() {
+            return changed;
+        }
+        if fresh.iter().any(|r| r.agent == AgentId::Codex) {
+            same &= !self.look_at_rollouts(refs);
+        }
+        if !same {
+            // Everything in is written down first, for what goes to be found
+            // whole.
+            changed |= self.save();
+            let keys: HashSet<String> = refs.iter().map(key_of).collect();
+            // One that went on under another id is that one's
+            // (`continued_in`), and a subagent's is its parent's.
+            let went = refs.iter().filter(|r| !r.continued_in.is_empty()).map(|r| (key_of(r), format!("{}:{}", r.agent.as_str(), r.continued_in)));
+            let started = self.heads.values().filter(|h| !h.parent.is_empty()).map(|h| (format!("codex:{}", h.id), format!("codex:{}", h.parent)));
+            self.next = went.chain(started).filter(|(_, to)| keys.contains(to)).collect();
+            let owners: HashSet<String> = keys.iter().map(|k| self.owner(k)).collect();
+            if self.prune(&owners).unwrap_or(false) {
+                // What is to be read again may be any session's.
+                changed = true;
+                self.listed.clear();
+                fresh = refs.iter().collect();
+            } else {
+                let mut there: HashMap<AgentId, HashSet<&str>> = HashMap::new();
+                for r in refs {
+                    there.entry(r.agent).or_default().insert(&r.session_id);
+                }
+                self.listed.retain(|a, all| {
+                    all.retain(|id, _| there.get(a).is_some_and(|t| t.contains(id.as_str())));
+                    !all.is_empty()
+                });
+            }
+        }
         // The older first: a request copied into a fork is the session's
         // it was made in.
-        let mut order: Vec<&SessionRef> = refs.iter().collect();
-        order.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.session_id.cmp(&b.session_id)));
-        for r in order {
-            let key = key_of(r);
-            let now = (r.path.clone(), r.size, r.mtime);
-            if r.path.as_os_str().is_empty() || self.read.get(&key) == Some(&now) {
-                continue;
-            }
+        fresh.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.session_id.cmp(&b.session_id)));
+        for r in fresh {
+            let to = self.owner(&key_of(r));
             let mut all_read = true;
-            let to = owner(&key);
-            for source in self.sources(r) {
-                match self.read_source(r.agent, &source, &to) {
-                    Ok(changed) => touched.extend(changed),
-                    Err(_) => all_read = false,
+            if !r.path.as_os_str().is_empty() {
+                for source in self.sources(r) {
+                    match self.read_source(r.agent, source, &to) {
+                        Ok(more) => changed |= more,
+                        Err(_) => all_read = false,
+                    }
                 }
             }
             if all_read {
-                self.read.insert(key, now);
+                self.listed.entry(r.agent).or_default().insert(r.session_id.clone(), Listed { path: r.path.clone(), stamp: (r.size, r.mtime), next: r.continued_in.clone() });
+            }
+            if self.waits.len() >= TOGETHER {
+                changed |= self.save();
             }
         }
-        // Another Emaki counted meanwhile: what it found is read whole.
-        let ours = self.revision().is_ok_and(|n| n == self.rev);
-        if !ours {
-            let (rev, book) = (self.revision(), self.load(None));
-            if let (Ok(rev), Ok(book)) = (rev, book) {
-                self.rev = rev;
-                let changed = book != self.book;
-                self.book = book;
-                return changed;
-            }
+        // A session seen for the first time is written down now; one that
+        // goes on, in its time (`settle`).
+        if self.waits.iter().any(|k| self.open.get(k).is_some_and(|o| o.id.is_none() || o.anew)) {
+            changed |= self.save();
         }
-        for key in &touched {
-            match self.load(Some(key)).ok().and_then(|mut b| b.remove(key)) {
-                Some(lines) => drop(self.book.insert(key.clone(), lines)),
-                None => drop(self.book.remove(key)),
-            }
-        }
-        !touched.is_empty()
+        changed
     }
 
-    /// The first row of each rollout beside the sessions listed.
-    fn look_at_rollouts(&mut self, refs: &[SessionRef]) {
-        let homes: HashSet<PathBuf> = refs
+    /// Writes down what has waited long enough. True while something waits:
+    /// it is to be asked again.
+    pub fn settle(&mut self) -> bool {
+        if self.since.is_some_and(|at| at.elapsed() >= SAVE_EVERY) {
+            self.save();
+        }
+        self.since.is_some()
+    }
+
+    fn owner(&self, key: &str) -> String {
+        let mut at = key;
+        for _ in 0..self.next.len() {
+            match self.next.get(at) {
+                Some(to) => at = to,
+                None => break,
+            }
+        }
+        at.to_string()
+    }
+
+    /// The first row of each rollout beside the sessions listed. True when
+    /// one is new or gone. A folder is read again once its time is another.
+    fn look_at_rollouts(&mut self, refs: &[SessionRef]) -> bool {
+        let homes: HashSet<&Path> = refs
             .iter()
             .filter(|r| r.agent == AgentId::Codex)
-            .filter_map(|r| r.path.ancestors().find(|a| a.file_name().is_some_and(|n| n == "sessions" || n == "archived_sessions")).and_then(Path::parent).map(Path::to_path_buf))
+            .filter_map(|r| r.path.ancestors().find(|a| a.file_name().is_some_and(|n| n == "sessions" || n == "archived_sessions")).and_then(Path::parent))
             .collect();
-        let all: Vec<PathBuf> = homes.iter().flat_map(|h| crate::adapters::codex::rollouts(h)).collect();
+        let mut at: Vec<PathBuf> = homes.iter().flat_map(|h| [h.join("sessions"), h.join("archived_sessions")]).collect();
+        let (mut there, mut other): (HashSet<PathBuf>, bool) = (HashSet::new(), false);
+        while let Some(dir) = at.pop() {
+            let Ok(st) = std::fs::metadata(&dir) else { continue };
+            let time = crate::transcript::mtime_secs(&st);
+            // One written to this moment may be again in the same tick of the
+            // disk's clock.
+            let settled = st.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|gone| gone > Duration::from_secs(2));
+            if !settled || self.folders.get(&dir).is_none_or(|(was, ..)| *was != time) {
+                let (mut dirs, mut files) = (Vec::new(), Vec::new());
+                for e in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+                    let path = e.path();
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        dirs.push(path);
+                    } else if crate::adapters::codex::is_rollout(&path) {
+                        files.push(path);
+                    } else if path.is_dir() {
+                        dirs.push(path);
+                    }
+                }
+                self.folders.insert(dir.clone(), (time, dirs, files));
+                other = true;
+            }
+            if let Some((_, dirs, _)) = self.folders.get(&dir) {
+                at.extend(dirs.iter().cloned());
+            }
+            there.insert(dir);
+        }
+        let folders = self.folders.len();
+        self.folders.retain(|dir, _| there.contains(dir));
+        if !other && folders == self.folders.len() {
+            return false;
+        }
+        let all: HashSet<&PathBuf> = self.folders.values().flat_map(|(_, _, files)| files).collect();
+        let was = self.heads.len();
         self.heads.retain(|p, _| all.contains(p));
+        let mut other = was != self.heads.len();
         for path in all {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.heads.entry(path) {
-                if let Some(h) = head_of(e.key()) {
-                    e.insert(h);
+            if !self.heads.contains_key(path) {
+                if let Some(h) = head_of(path) {
+                    self.heads.insert(path.clone(), h);
+                    other = true;
                 }
             }
         }
+        other
     }
 
     fn sources(&self, r: &SessionRef) -> Vec<Source> {
         let key = key_of(r);
-        let mut out = vec![Source { key: key.clone(), path: r.path.clone() }];
+        let mut out = vec![Source { key: key.clone(), path: r.path.clone(), stamp: (r.size, r.mtime) }];
         match r.agent {
             AgentId::ClaudeCode => beside(&crate::transcript::subagent_dir(&r.path), &key, &mut out),
             AgentId::Codex => {
@@ -817,7 +988,7 @@ impl Usage {
                     for (path, head) in self.heads.iter().filter(|(_, h)| h.parent == parent) {
                         let key = format!("codex:{}", head.id);
                         if !out.iter().any(|s| s.key == key) {
-                            out.push(Source { key, path: path.clone() });
+                            out.push(Source { key, path: path.clone(), stamp: stamp_of(path) });
                             from.push(head.id.clone());
                         }
                     }
@@ -830,7 +1001,7 @@ impl Usage {
                         let key = format!("antigravity:{id}");
                         let path = if live.is_file() { live } else { crate::adapters::antigravity::subagent_copy(&r.path, &id) };
                         if path.is_file() && !out.iter().any(|s| s.key == key) {
-                            out.push(Source { key, path });
+                            out.push(Source { key, stamp: stamp_of(&path), path });
                         }
                     }
                     at += 1;
@@ -841,55 +1012,156 @@ impl Usage {
         out
     }
 
-    fn known(conn: &Connection, key: &str) -> rusqlite::Result<Option<Known>> {
-        conn.prepare_cached("SELECT id, owner, at, mark, state FROM tok_files WHERE key=?1")?
-            .query_row(params![key], |r| {
-                let state: String = r.get(4)?;
-                Ok(Known { id: r.get(0)?, owner: r.get(1)?, at: r.get::<_, i64>(2)? as u64, mark: r.get(3)?, state: serde_json::from_str(&state).unwrap_or_default() })
+    /// A file as the database has it.
+    fn known(&self, agent: AgentId, source: &Source, owner: &str) -> rusqlite::Result<Option<Open>> {
+        self.conn
+            .prepare_cached("SELECT id, owner, at, mark, state FROM tok_files WHERE key=?1")?
+            .query_row(params![source.key], |r| {
+                let (state, at): (String, i64) = (r.get(4)?, r.get(2)?);
+                let was: String = r.get(1)?;
+                // Another session's until now, it is counted again as this one's.
+                let anew = was != owner;
+                Ok(Open { agent, path: source.path.clone(), id: Some(r.get(0)?), kept: at as u64, owner: was, stamp: source.stamp, at: at as u64, mark: r.get(3)?, state: serde_json::from_str(&state).unwrap_or_default(), found: Vec::new(), anew })
             })
             .optional()
     }
 
-    /// Reads what is new in one file and adds it. The file is read with the
-    /// database free; another Emaki that read it meanwhile is seen, and it
-    /// is left for the next pass. Whose counts changed.
-    fn read_source(&mut self, agent: AgentId, source: &Source, owner: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let size = std::fs::metadata(&source.path)?.len();
-        let known = Self::known(&self.conn, &source.key)?;
-        let grown = match &known {
-            Some(k) => size >= k.at && mark(&source.path, k.at)? == k.mark,
-            None => false,
-        };
-        let (from, mut state) = known.as_ref().filter(|_| grown).map_or((0, State::default()), |k| (k.at, k.state.clone()));
-        if grown && size == from && known.as_ref().is_some_and(|k| k.owner == owner) {
-            return Ok(Vec::new());
+    /// Reads what is new in one file and counts it. True when any was found.
+    fn read_source(&mut self, agent: AgentId, source: Source, owner: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        if self.files.get(&source.key).is_some_and(|(stamp, o)| *stamp == source.stamp && o == owner) {
+            return Ok(false);
         }
-        if state.thread.is_empty() {
-            (state.thread, state.forked) = match agent {
+        let f = std::fs::File::open(&source.path)?;
+        let size = f.metadata()?.len();
+        if self.open.get(&source.key).is_some_and(|o| o.owner != owner) {
+            self.save();
+        }
+        let was = match self.open.remove(&source.key).filter(|o| o.owner == owner) {
+            Some(o) => Some(o),
+            None => self.known(agent, &source, owner)?,
+        };
+        let mut o = was.unwrap_or_else(|| Open { agent, path: source.path.clone(), id: None, kept: 0, owner: owner.into(), stamp: source.stamp, at: 0, mark: Vec::new(), state: State::default(), found: Vec::new(), anew: false });
+        if o.at > 0 && (size < o.at || mark(&f, o.at)? != o.mark) || o.anew {
+            (o.anew, o.at, o.state) = (o.id.is_some(), 0, State::default());
+            self.let_go(&source.key, &mut o);
+            o.owner = owner.into();
+        }
+        if o.state.thread.is_empty() {
+            (o.state.thread, o.state.forked) = match agent {
                 AgentId::Codex => self.forked_from(&source.path),
                 _ => (source.key.clone(), false),
             };
         }
-        let (calls, at) = read_new(agent, &source.path, from, &mut state)?;
-        let mark = mark(&source.path, at)?;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = Self::known(&tx, &source.key)?;
-        if now.as_ref().map(|k| (k.id, k.at)) != known.as_ref().map(|k| (k.id, k.at)) {
-            return Err("read by another".into());
+        let from = o.at;
+        let (found, at) = read_new(agent, &f, from, size, &mut o.state)?;
+        (o.at, o.path, o.stamp) = (at, source.path, source.stamp);
+        if at != from || o.mark.is_empty() {
+            o.mark = mark(&f, at)?;
         }
-        let id = match &known {
-            Some(k) => {
-                if !grown {
-                    forget(&tx, k.id)?;
+        self.files.insert(source.key.clone(), (source.stamp, owner.into()));
+        let mut changed = o.anew;
+        for new in &found {
+            changed |= self.count(&source.key, &o, new);
+        }
+        o.found.extend(found);
+        if o.id.is_none() || o.anew || o.at != o.kept {
+            if !self.waits.contains(&source.key) {
+                self.waits.push(source.key.clone());
+            }
+            self.since.get_or_insert_with(Instant::now);
+        }
+        self.open.insert(source.key, o);
+        Ok(changed)
+    }
+
+    /// Takes a file written anew out of what is counted: what the database
+    /// has of it, and what waits.
+    fn let_go(&mut self, key: &str, o: &mut Open) {
+        o.found.clear();
+        self.claimed.retain(|_, whose| whose != key);
+        let Some(id) = o.id else { return };
+        let gone: Vec<Line> = self
+            .conn
+            .prepare_cached("SELECT day, model, flags, input, output, read, write, write_long FROM tok_lines WHERE file=?1")
+            .and_then(|mut q| {
+                let n = |r: &rusqlite::Row, i: usize| r.get::<_, i64>(i).map(|v| v as u64);
+                let rows = q.query_map(params![id], |r| Ok(Line { day: r.get(0)?, model: r.get::<_, String>(1)?.into(), flags: r.get(2)?, tokens: Tokens { input: n(r, 3)?, output: n(r, 4)?, read: n(r, 5)?, write: n(r, 6)?, write_long: n(r, 7)? } }))?;
+                rows.collect()
+            })
+            .unwrap_or_default();
+        if let Some(lines) = self.book.get_mut(&o.owner).map(Arc::make_mut) {
+            for g in &gone {
+                if let Some(l) = lines.iter_mut().find(|l| (l.day, l.flags) == (g.day, g.flags) && l.model == g.model) {
+                    l.tokens = l.tokens.less(&g.tokens);
                 }
-                k.id
             }
+            lines.retain(|l| !l.tokens.is_empty());
+            if lines.is_empty() {
+                self.book.remove(&o.owner);
+            }
+        }
+    }
+
+    /// Counts a request just read, unless another file has it, or this one
+    /// further back. True when it was.
+    fn count(&mut self, key: &str, o: &Open, new: &New) -> bool {
+        let (New::Call(c) | New::More(c)) = new;
+        let first = matches!(new, New::Call(_));
+        match self.claimed.get(&c.id) {
+            Some(whose) if whose != key || first => return false,
+            Some(_) => {}
             None => {
-                tx.execute("INSERT INTO tok_files(key, owner, at, mark, state) VALUES (?1,'',0,x'','')", params![source.key])?;
-                tx.last_insert_rowid()
+                let file: Option<i64> = self.conn.prepare_cached("SELECT file FROM tok_calls WHERE id=?1").and_then(|mut q| q.query_row(params![c.id], |r| r.get(0)).optional()).ok().flatten();
+                match file {
+                    // What is written down of a file written anew is on its
+                    // way out.
+                    Some(file) if Some(file) != o.id || first && !o.anew => return false,
+                    _ if first => drop(self.claimed.insert(c.id, key.to_string())),
+                    _ => {}
+                }
             }
-        };
+        }
+        if !self.book.contains_key(&o.owner) {
+            self.book.insert(o.owner.clone(), Arc::default());
+        }
+        let Some(lines) = self.book.get_mut(&o.owner).map(Arc::make_mut) else { return false };
+        match lines.iter_mut().find(|l| (l.day, l.flags) == (c.day, c.flags) && *l.model == *c.model) {
+            Some(l) => l.tokens.add(&c.tokens),
+            None => lines.push(Line { day: c.day, model: c.model.as_str().into(), flags: c.flags, tokens: c.tokens }),
+        }
+        true
+    }
+
+    /// Writes down all that waits, in the order it came. True when what is
+    /// counted changed by it: another Emaki had written the same file, and
+    /// its count is taken.
+    fn save(&mut self) -> bool {
+        if self.waits.is_empty() {
+            self.since = None;
+            return false;
+        }
+        match self.written() {
+            Ok(clash) => {
+                self.since = None;
+                self.claimed.clear();
+                clash && self.catch_up()
+            }
+            // Kept as it is, for the next time.
+            Err(_) => {
+                self.since = Some(Instant::now());
+                false
+            }
+        }
+    }
+
+    fn written(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut done: Vec<(String, i64)> = Vec::new();
+        let mut clash = false;
         {
+            let mut row = tx.prepare_cached("SELECT id, at FROM tok_files WHERE key=?1")?;
+            let mut begin = tx.prepare_cached("INSERT INTO tok_files(key, at) VALUES (?1, 0)")?;
+            let mut keep = tx.prepare_cached("UPDATE tok_files SET owner=?2, size=?3, mtime=?4, at=?5, mark=?6, state=?7 WHERE id=?1")?;
             let mut whose = tx.prepare_cached("SELECT file FROM tok_calls WHERE id=?1")?;
             let mut claim = tx.prepare_cached("INSERT INTO tok_calls(id, file) VALUES (?1,?2)")?;
             let mut copy = tx.prepare_cached("INSERT OR IGNORE INTO tok_copies(file, of) VALUES (?1,?2)")?;
@@ -897,29 +1169,95 @@ impl Usage {
                 "INSERT INTO tok_lines(file, day, model, flags, input, output, read, write, write_long) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
                  ON CONFLICT(file, day, model, flags) DO UPDATE SET input=input+excluded.input, output=output+excluded.output, read=read+excluded.read, write=write+excluded.write, write_long=write_long+excluded.write_long",
             )?;
-            for new in &calls {
-                let (New::Call(c) | New::More(c)) = new;
-                match whose.query_row(params![c.id], |r| r.get::<_, i64>(0)).optional()? {
-                    None => drop(claim.execute(params![c.id, id])?),
-                    // A copy of what another file has.
-                    Some(file) if file != id => {
-                        copy.execute(params![id, file])?;
-                        continue;
-                    }
-                    // Counted already, further back in this one.
-                    Some(_) if matches!(new, New::Call(_)) => continue,
-                    Some(_) => {}
+            for key in &self.waits {
+                let Some(o) = self.open.get(key) else { continue };
+                let now: Option<(i64, i64)> = row.query_row(params![key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                if now != o.id.map(|id| (id, o.kept as i64)) {
+                    clash = true;
+                    continue;
                 }
-                let t = &c.tokens;
-                add.execute(params![id, c.day, c.model, c.flags, t.input as i64, t.output as i64, t.read as i64, t.write as i64, t.write_long as i64])?;
+                let id = match o.id {
+                    Some(id) => id,
+                    None => {
+                        begin.execute(params![key])?;
+                        tx.last_insert_rowid()
+                    }
+                };
+                if o.anew {
+                    forget(&tx, id)?;
+                }
+                // A line of its own a day and a model is one writing, however
+                // many requests are in it.
+                let mut lines: BTreeMap<(i32, &str, u8), Tokens> = BTreeMap::new();
+                for new in &o.found {
+                    let (New::Call(c) | New::More(c)) = new;
+                    match whose.query_row(params![c.id], |r| r.get::<_, i64>(0)).optional()? {
+                        None => drop(claim.execute(params![c.id, id])?),
+                        // A copy of what another file has.
+                        Some(file) if file != id => {
+                            copy.execute(params![id, file])?;
+                            continue;
+                        }
+                        // Counted already, further back in this one.
+                        Some(_) if matches!(new, New::Call(_)) => continue,
+                        Some(_) => {}
+                    }
+                    lines.entry((c.day, &c.model, c.flags)).or_default().add(&c.tokens);
+                }
+                for ((day, model, flags), t) in lines {
+                    add.execute(params![id, day, model, flags, t.input as i64, t.output as i64, t.read as i64, t.write as i64, t.write_long as i64])?;
+                }
+                keep.execute(params![id, o.owner, o.stamp.0 as i64, o.stamp.1, o.at as i64, o.mark, serde_json::to_string(&o.state)?])?;
+                done.push((key.clone(), id));
             }
         }
-        tx.execute("UPDATE tok_files SET owner=?2, at=?3, mark=?4, state=?5 WHERE id=?1", params![id, owner, at as i64, mark, serde_json::to_string(&state)?])?;
-        written(&tx)?;
+        tx.execute("UPDATE tok_rev SET n=n+1", [])?;
         tx.commit()?;
         self.rev += 1;
-        let was = known.map(|k| k.owner).filter(|o| !o.is_empty() && o != owner);
-        Ok(if calls.is_empty() && grown && was.is_none() { Vec::new() } else { was.into_iter().chain([owner.to_string()]).collect() })
+        self.waits.clear();
+        for (key, id) in done {
+            let Some(o) = self.open.get_mut(&key) else { continue };
+            // One read for the first time is let go of: it may never be
+            // written to again.
+            if o.id.is_none() || o.anew {
+                self.open.remove(&key);
+                continue;
+            }
+            (o.id, o.kept, o.anew) = (Some(id), o.at, false);
+            o.found = Vec::new();
+        }
+        if clash {
+            // What this one read of them is read again, from where the other
+            // left off.
+            self.rev -= 1;
+        }
+        Ok(clash)
+    }
+
+    /// What another Emaki has written since is taken: its counts, and the
+    /// files both read. True when what is counted changed.
+    fn catch_up(&mut self) -> bool {
+        let Ok(now) = self.revision() else { return false };
+        if now == self.rev {
+            return false;
+        }
+        let was = std::mem::take(&mut self.book);
+        let Ok(book) = self.load(None) else {
+            self.book = was;
+            return false;
+        };
+        (self.rev, self.book) = (now, book);
+        self.claimed.clear();
+        self.waits.clear();
+        self.since = None;
+        // A file at work here is taken up again from what is written down.
+        let open: Vec<(String, Open)> = self.open.drain().collect();
+        for (key, o) in open {
+            self.files.remove(&key);
+            let source = Source { key, path: o.path, stamp: o.stamp };
+            let _ = self.read_source(o.agent, source, &o.owner);
+        }
+        self.book != was
     }
 
     /// The thread a rollout's rows are told by, the first of those it is a
@@ -941,48 +1279,59 @@ impl Usage {
 
     /// Lets go of the sessions that are no longer there. A file that has
     /// copies of what one of them made is read again whole: they are its
-    /// own from then on.
-    fn prune(&mut self, owners: &HashSet<String>) -> rusqlite::Result<HashSet<String>> {
-        let gone: Vec<(i64, String)> = {
-            let mut all = self.conn.prepare_cached("SELECT id, owner FROM tok_files")?;
-            let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.filter_map(Result::ok).filter(|(_, o): &(i64, String)| !owners.contains(o)).collect()
-        };
-        let mut touched = HashSet::new();
+    /// own from then on. True when any went.
+    fn prune(&mut self, owners: &HashSet<String>) -> rusqlite::Result<bool> {
+        let gone: Vec<String> = self.files.iter().filter(|(_, (_, o))| !owners.contains(o)).map(|(k, _)| k.clone()).collect();
         if gone.is_empty() {
-            return Ok(touched);
+            return Ok(false);
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut again: HashSet<i64> = HashSet::new();
-        for (id, owner) in &gone {
+        let (mut out, mut again): (HashSet<i64>, HashSet<i64>) = Default::default();
+        for key in &gone {
+            let Some(id) = tx.prepare_cached("SELECT id FROM tok_files WHERE key=?1")?.query_row(params![key], |r| r.get::<_, i64>(0)).optional()? else { continue };
             again.extend(tx.prepare_cached("SELECT file FROM tok_copies WHERE of=?1")?.query_map(params![id], |r| r.get::<_, i64>(0))?.filter_map(Result::ok));
-            forget(&tx, *id)?;
-            tx.execute("DELETE FROM tok_files WHERE id=?1", params![id])?;
-            touched.insert(owner.clone());
+            out.insert(id);
         }
-        for id in again.iter().filter(|id| !gone.iter().any(|(g, _)| g == *id)) {
-            forget(&tx, *id)?;
-            tx.execute("UPDATE tok_files SET at=0, mark=x'', state='' WHERE id=?1", params![id])?;
+        let again: Vec<i64> = again.difference(&out).copied().collect();
+        forget_all(&tx, out.iter().chain(&again).copied())?;
+        for id in &out {
+            tx.prepare_cached("DELETE FROM tok_files WHERE id=?1")?.execute(params![id])?;
         }
-        written(&tx)?;
+        for id in &again {
+            tx.prepare_cached("UPDATE tok_files SET size=0, mtime=0, at=0, mark=x'', state='' WHERE id=?1")?.execute(params![id])?;
+        }
+        tx.execute("UPDATE tok_rev SET n=n+1", [])?;
         tx.commit()?;
         self.rev += 1;
-        // Whatever is to be read again is looked at anew.
-        self.read.clear();
-        Ok(touched)
+        self.open.clear();
+        self.files = {
+            let mut all = self.conn.prepare_cached("SELECT key, size, mtime, owner FROM tok_files")?;
+            let rows = all.query_map([], |r| Ok((r.get(0)?, ((r.get::<_, i64>(1)? as u64, r.get(2)?), r.get(3)?))))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        self.book = self.load(None)?;
+        Ok(true)
     }
-}
-
-fn written(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute("UPDATE tok_rev SET n=n+1", [])
 }
 
 /// Takes out all that was counted of a file.
 fn forget(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM tok_lines WHERE file=?1", params![id])?;
-    conn.execute("DELETE FROM tok_calls WHERE file=?1", params![id])?;
-    conn.execute("DELETE FROM tok_copies WHERE file=?1 OR of=?1", params![id])?;
-    Ok(())
+    forget_all(conn, [id])
+}
+
+/// The same of several, whose requests are found in one going over of them
+/// all: which are a file's is asked only here, and kept in order it would be
+/// written at every request.
+fn forget_all(conn: &Connection, ids: impl IntoIterator<Item = i64>) -> rusqlite::Result<()> {
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS tok_gone (id INTEGER PRIMARY KEY); DELETE FROM tok_gone;")?;
+    for id in ids {
+        conn.prepare_cached("INSERT OR IGNORE INTO tok_gone(id) VALUES (?1)")?.execute(params![id])?;
+    }
+    conn.execute_batch(
+        "DELETE FROM tok_lines WHERE file IN (SELECT id FROM tok_gone);
+         DELETE FROM tok_calls WHERE file IN (SELECT id FROM tok_gone);
+         DELETE FROM tok_copies WHERE file IN (SELECT id FROM tok_gone) OR of IN (SELECT id FROM tok_gone);",
+    )
 }
 
 #[cfg(test)]

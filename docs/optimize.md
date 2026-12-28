@@ -12,6 +12,8 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **A lookup a row makes at every frame is answered from memory.** A small file the window reads per row (`state/remotes.json`, a remote's `probe.json`) is held in memory (`remote::kept`, `remote::probed`): this process's own writes go into the memory as they go to the disk (`remote::save`, `remote::keep_probe`), and the disk is looked at no more than every half second (`LOOK_AGAIN`), for another process's write. A read that answers with a shared list (`Arc`) copies nothing; `find` copies one remote, not the list.
 - **Whether a folder is there is asked of memory while a frame is built.** The home page's projects and the opening panel's Recent ask it of each folder at every draw: a remote's from its saved devices (`remote::is_there`), one here from what the disk said less than a second ago (`Workbench::folder_there`). A remote's folder is never looked for on this disk, and whether an "@" names one of its files is asked of a set of its list's paths, made once as the list comes (`files::path_set`), not of a walk of the list.
 - **What a row asks of its list is not a walk of the list.** A row's place among the rows is found only where it is needed (a chosen row, for whether the rows beside it are chosen), and what is counted to key a cache is counted, not built: in a folder of 3,000 rows, a walk a row was millions of comparisons a frame.
+- **News of one session is a look at each in memory.** Every row an agent writes tells each index of all the sessions, so what an index does with the news is compare a size and a time it holds. A question to the disk or the database for each of them took longer than the row.
+- **What can be read again is written now and then.** A count kept of a transcript is held in memory and written with the others every half minute; a launch that finds it short reads on from where the last writing ended.
 - **A long list builds only the rows in sight**, with room for the rest above and below, as the opening panel's views do: a row built is its closures, its words shaped and its strings made, at every draw, for rows nobody sees. A list in motion may build whole for the motion's length.
 - **A path is a name, not a look at the disk.** `paths::root` starts every path the app names, many times a frame; the move from the old folder name is looked for once a run, not at every call.
 - **A picture belongs to the place that shows it.** gpui keeps every picture it decodes from a path or from bytes (`ImageSource::Resource`, `ImageSource::Image`), and its copy on the GPU, for as long as the app runs, and a day of pasted screenshots looked at held 2.4 GB. So each place that shows pictures has a `pictures::Kept` (a conversation's `Detail::pictures`, the composer's, the lightbox's, the file pane's, the comparison's), and a picture is drawn through it (`pictures::through`, or an `image_cache` of it around a markdown view, which catches the pictures it shows). When the place goes, its `Kept` goes, and every picture in it is let go with `drop_image`, its GPU copy too; one made from bytes goes as soon as nothing else holds those bytes (`Kept::sweep`), so a PDF's pages drawn again at a new width leave no copies behind. A thumbnail is decoded no larger than `THUMB_PX` on its longer side, twice the largest box one is drawn in: handed the whole picture, the GPU kept all of it and drew it jagged. `remove_asset` is not a way to let a picture go: it frees the decoded copy and leaves the GPU's.
@@ -43,6 +45,51 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 ## Log
 
+Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
+
+### v0.8.4, the tokens and the Usage page, 2026-12-29
+
+Covers `7257896..` the commit that adds this one: the tokens' index (`usage.rs`), the Usage page, the figure under the composer and on All Sessions, the openers as handles or buttons, the agents' marks, the readers of a CLI's screen, a subagent told of again, the Antigravity CLI's suggestions. Timed on a made-up home, debug builds, turn about: 5,701 sessions in 300 projects over a year, 700 of them Codex's, and one of 219 MB with 300 subagents. "Before" is the commit the pass began at; where v0.8.4 without tokens (`7257896`) can be timed too, it is beside.
+
+| Counting | Before | After |
+|---|---|---|
+| First count of all | 9.2 to 9.4 s, 330 MB written | 0.6 s, 29 MB written |
+| A look with nothing new | 4.2 ms | 0.3 ms |
+| The long session grown by a reply | 17 ms, 20 KB written | 2.1 ms, written once in half a minute |
+| One Codex session written to | 25 ms | 0.8 ms |
+| A second launch | 248 ms | 30 to 34 ms |
+| The sums of everything, all time | 7.6 ms | 2.4 ms |
+| The search index's look with nothing new | 12.4 ms | 0.3 ms |
+
+| A draw of the window | `7257896` | Before | After |
+|---|---|---|---|
+| A session | 13.6 ms | 12.3 to 14.3 ms | 12.5 ms |
+| All Sessions | 30.6 ms | 27.8 to 31.9 ms | 18.5 to 20.5 ms |
+| Usage, everything | | 74 to 87 ms | 12 to 13 ms |
+| Usage, a folder | | 28 to 33 ms | 13.5 ms |
+
+| The long session written to each second, for half a minute | `7257896` | Before | After |
+|---|---|---|---|
+| Its conversation showing | 15.4% of a core | 13.5%, 876 KB written | 8.1%, 216 KB written |
+| Usage showing | | 28.8% | 9.0% |
+
+With nothing going on: 0.95% of a core in `7257896`, 1.00% before, 1.02% after, 6 wakeups a second and no draw in all three, and no process under Emaki. The counting alone holds 256 MB before and 259 after; the whole app's memory was read once a build (407, 316 and 422 MB), too few times to say anything of. The person's own transcripts count to the same tokens and dollars in both builds, session by session.
+
+- **The tokens' index asked the disk about every session at every row.** A look is now at each session's size and time in memory, and only one that differs is gone into (`Usage::sync`). Codex's folders were walked whole for a subagent's rollout; they are listed again when their time changes.
+- **Each row an agent wrote was a transaction.** What a session at work says is counted in memory at once and written with the rest every half minute (`settle`); a first count writes 256 files at a time.
+- **The search index asked its database about each session** at the same news. It holds which are indexed as they are (`SearchIndex::seen`) and asks again after something else wrote the database.
+- **The Usage page looked for each session among all of them at every draw**, and drew every project. What goes by every session is worked out when it changes (`Shown`), a line is priced once, and the projects in sight are built.
+- **All Sessions copied every session at every draw**, asked the disk for each project's folder, and built every project. It borrows them, asks memory (`folder_there`), and a project far out of sight is room alone.
+- **A tab made its right-click menu at every draw**, which read `config.json` and looked for Claude Code on the disk. It is made at the press.
+- `paths::is_temp_dir`, asked of every session at every draw, copies nothing.
+- **Settings, Writing started the agent's program each time its window came to the front**, to ask whether it is ready. One found ready is asked again after a minute (`suggest_look_again`); one that is not is asked each time, so a sign-in done elsewhere is seen at once. Read in the code, and not timed.
+- **The engine draws a large SVG in pages it gives back, and a picture's edge from its own texels** (`vendor/gpui/UPSTREAM.md`, 37 and 38), from Onyx's pass.
+- Seen on the way: a project's count of three figures ran under the sidebar's scroll bar.
+
+Looked at and left: the readers of a CLI's screen, 0.12 ms a look for Codex (0.09 before) and 0.05 for Claude Code, once a second; the figure under the composer, a sum of a session's few lines; the agents' marks, a color each; `build.rs`'s ends of a subagent, kept only as one is told; the Antigravity CLI's process, let go of after three minutes at rest as the others are. The last three were read in the code and not timed, and neither were the openers as buttons beside the handles. The archive's `state.json` is written whole at each copy (1.3 MB on this Mac), which a session at work has once in five minutes.
+
+Left for later: the sidebar builds every project at each draw of its own (300 here, 18 in sight); and what the entries below left.
+
 ### v0.8.4, round clips and the settings, 2026-12-28
 
 Covers from the entry below to the commit that adds this one: the settings on `settings-panel`, and the shared engine and file parts. A box cuts what it holds to its curves in the engine now (`vendor/gpui`, `scene_mask.rs`), which asks of everything drawn whether it reaches a round corner. Timed in Sekai, three builds turn about (`sekai/docs/optimize.md`): no frame is longer for it. With the settings open on the page with the panels' picture, 0.03 s of the processor in ten seconds, and no `gpui: waste`.
@@ -54,8 +101,6 @@ Left for later: what the entries below left.
 Covers from the entry below to the commit that adds this one: names written where they stand, the limits asked of the account, the pages and players under the window's own drawing, what fades staying where it is, and the shared crates' new tools. The status line's script, which Claude Code runs at each redraw, takes as long as it did (54 ms before, 55 after, fifteen runs each, turn about). The account is asked only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes: one short run of Claude Code, 0.6 seconds, no model called. A video or a page under the window's drawing is let go of with its file, as before. The crates and the engine were timed in Sekai (`sekai/docs/optimize.md`): a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest.
 
 Left for later: what the entries below left.
-
-Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
 ### v0.8.4, the file pane's foot, 2026-12-27
 

@@ -53,10 +53,36 @@ pub(crate) struct UsageView {
     /// The turns the page has taken since it was opened: each fades in.
     pub(crate) turn: usize,
     pub(crate) scroll: ScrollHandle,
-    /// The reports last made, by what they are of.
-    made: std::cell::RefCell<HashMap<(Option<String>, Option<i32>), (u64, i32, Rc<Report>)>>,
-    /// Each folder's tokens with all that is under it, for the sessions page.
-    folders: std::cell::RefCell<Option<(u64, HashMap<String, u64>)>>,
+    /// What was last worked out for the page, and from what: the counts and
+    /// the sessions as they were then, the day, the folder and the time.
+    made: std::cell::RefCell<Option<(Of, Rc<Shown>)>>,
+    /// Each folder's tokens, and those with all that is under it of the
+    /// ones asked for, for the sessions page.
+    folders: std::cell::RefCell<(u64, HashMap<String, u64>, HashMap<String, u64>)>,
+    /// How many times the sessions were listed, and where each one was in
+    /// the list the last time the page asked.
+    pub(super) lists: u64,
+    places: std::cell::RefCell<(u64, HashMap<String, usize>)>,
+}
+
+#[derive(PartialEq)]
+struct Of {
+    rev: u64,
+    day: i32,
+    scope: Option<String>,
+    days: Option<i32>,
+}
+
+/// All that the page draws which goes by every session: worked out once, and
+/// again when it changes, never at a frame.
+struct Shown {
+    report: Report,
+    bars: Vec<Bar>,
+    /// The projects the folder shown is in, the outermost first.
+    over: Vec<String>,
+    /// Which of the report's sessions are listed: one in the Trash was used,
+    /// and is no way to anywhere.
+    listed: Vec<usize>,
 }
 
 /// A bar of the chart: its days, first and last, and what was used on them.
@@ -197,29 +223,44 @@ impl Workbench {
         }
     }
 
-    /// The report on a folder over some days, made again once the counts,
-    /// the sessions or the day change. What is in the Trash was used too.
-    fn usage_report(&self, scope: Option<&str>, days: Option<i32>) -> Rc<Report> {
-        let today = usage::today();
-        let key = (scope.map(str::to_string), days);
-        if let Some((rev, day, r)) = self.usage.made.borrow().get(&key) {
-            if (*rev, *day) == (self.usage.rev, today) {
-                return r.clone();
-            }
+    /// What the page shows, made again once the counts, the sessions or the
+    /// day change. What is in the Trash was used too.
+    fn usage_shown(&self) -> Rc<Shown> {
+        let (rev, day, scope, days) = (self.usage.rev, usage::today(), self.usage.scope.as_deref(), self.usage.days);
+        let mut made = self.usage.made.borrow_mut();
+        if let Some((_, shown)) = made.as_ref().filter(|(of, _)| (of.rev, of.day, of.scope.as_deref(), of.days) == (rev, day, scope, days)) {
+            return shown.clone();
         }
         let all: Vec<(String, &str)> = self.refs.iter().chain(&self.trashed).map(|r| (key_of(r), counted(r.folder()))).collect();
-        let made = Rc::new(usage::report(&self.usage.book, all.iter().map(|(k, f)| (k.as_str(), *f)), scope, days.map(|d| today - d + 1)));
-        let mut kept = self.usage.made.borrow_mut();
-        kept.retain(|_, (rev, day, _)| (*rev, *day) == (self.usage.rev, today));
-        kept.insert(key, (self.usage.rev, today, made.clone()));
-        made
+        let since = days.map(|d| day - d + 1);
+        let report = usage::report(&self.usage.book, all.iter().map(|(k, f)| (k.as_str(), *f)), scope, since);
+        let trash: HashSet<&str> = all[self.refs.len()..].iter().map(|(k, _)| k.as_str()).collect();
+        let listed = (0..report.heavy.len()).filter(|ix| !trash.contains(report.heavy[*ix].0.as_str())).collect();
+        let mut over: Vec<&str> = scope.map_or(Vec::new(), |scope| self.refs.iter().map(|r| r.folder()).filter(|f| !f.is_empty() && f.len() < scope.len() && emaki_core::paths::is_within(scope, f)).collect());
+        over.sort_unstable_by_key(|f| (f.len(), *f));
+        over.dedup();
+        over.retain(|f| !usage::is_shelf(f));
+        let shown = Rc::new(Shown { bars: bars(&report.days, since, day), over: over.into_iter().map(str::to_string).collect(), listed, report });
+        *made = Some((Of { rev, day, scope: scope.map(str::to_string), days }, shown.clone()));
+        shown
+    }
+
+    /// A session of the list by its key, found where it was the last time.
+    fn usage_ref(&self, key: &str) -> Option<&SessionRef> {
+        let mut places = self.usage.places.borrow_mut();
+        if places.0 != self.usage.lists {
+            *places = (self.usage.lists, self.refs.iter().enumerate().map(|(ix, r)| (key_of(r), ix)).collect());
+        }
+        places.1.get(key).and_then(|ix| self.refs.get(*ix)).filter(|r| is_key(r, key)).or_else(|| self.refs.iter().find(|r| is_key(r, key)))
     }
 
     /// The sessions there are, looked at anew: what was added up over them
     /// stands until they or their folders change.
     pub(super) fn usage_sessions(&mut self) {
         use std::hash::{Hash as _, Hasher as _};
+        self.usage.lists += 1;
         let mut h = std::hash::DefaultHasher::new();
+        self.refs.len().hash(&mut h);
         self.refs.iter().chain(&self.trashed).for_each(|r| (&r.session_id, r.folder()).hash(&mut h));
         if std::mem::replace(&mut self.usage_of, h.finish()) != self.usage_of {
             self.usage.rev += 1;
@@ -229,19 +270,32 @@ impl Workbench {
     /// The tokens of a project with all that is under its folder, or nothing
     /// where none are recorded.
     pub(super) fn usage_of_folder(&self, folder: &str) -> Option<u64> {
+        if folder.is_empty() {
+            return None;
+        }
         let mut kept = self.usage.folders.borrow_mut();
-        if kept.as_ref().is_none_or(|(rev, _)| *rev != self.usage.rev) {
-            let mut of: HashMap<String, u64> = HashMap::new();
+        let (rev, each, asked) = &mut *kept;
+        if *rev != self.usage.rev {
+            (*rev, *each, *asked) = (self.usage.rev, HashMap::new(), HashMap::new());
             for r in self.refs.iter().chain(&self.trashed) {
                 if let Some(lines) = self.usage.book.get(&key_of(r)) {
-                    *of.entry(r.folder().to_string()).or_default() += lines.iter().map(|l| l.tokens.total()).sum::<u64>();
+                    let n = lines.iter().map(|l| l.tokens.total()).sum::<u64>();
+                    match each.get_mut(r.folder()) {
+                        Some(of) => *of += n,
+                        None => drop(each.insert(r.folder().to_string(), n)),
+                    }
                 }
             }
-            *kept = Some((self.usage.rev, of));
         }
-        let (_, of) = kept.as_ref()?;
-        let n: u64 = of.iter().filter(|(f, _)| emaki_core::paths::is_within(f, folder)).map(|(_, n)| n).sum();
-        (n > 0 && !folder.is_empty()).then_some(n)
+        let n = match asked.get(folder) {
+            Some(n) => *n,
+            None => {
+                let n = each.iter().filter(|(f, _)| emaki_core::paths::is_within(f, folder)).map(|(_, n)| n).sum();
+                asked.insert(folder.to_string(), n);
+                n
+            }
+        };
+        (n > 0).then_some(n)
     }
 
     fn usage_label(&self, folder: &str) -> String {
@@ -258,25 +312,26 @@ impl Workbench {
         let theme = cx.theme().clone();
         let w = (f32::from(self.pane_w) - 48.).clamp(0., f32::from(CONTENT_W));
         let narrow = w < NARROW;
-        let report = self.usage_report(self.usage.scope.as_deref(), self.usage.days);
+        let shown = self.usage_shown();
+        let report = &shown.report;
         let body = if report.sessions == 0 {
             div().pt(px(48.)).text_size(px(13.)).text_color(theme.muted_foreground).child(t("No tokens recorded"))
         } else {
             v_flex()
                 .w_full()
-                .child(self.usage_figures(&report, &theme))
-                .child(self.usage_chart(&report, w, &theme))
-                .child(self.usage_kinds(&report, narrow, &theme))
-                .children((!report.folders.is_empty()).then(|| self.usage_folders(&report, narrow, cx)))
-                .child(self.usage_models(&report, narrow, &theme, cx))
-                .child(self.usage_heavy(&report, cx))
+                .child(self.usage_figures(report, &theme))
+                .child(self.usage_chart(&shown.bars, w, &theme))
+                .child(self.usage_kinds(report, narrow, &theme))
+                .children((!report.folders.is_empty()).then(|| self.usage_folders(report, narrow, cx)))
+                .child(self.usage_models(report, narrow, &theme, cx))
+                .child(self.usage_heavy(&shown, cx))
         };
         // A folder or a time chosen fades in under the page's head, which
         // stays; the page itself as it opens, whole.
         let turn = self.usage.turn;
         let body = if turn > 0 { body.with_animation(ElementId::Name(format!("usage-turn-{turn}").into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element() } else { body.into_any_element() };
         let scroll = &self.usage.scroll;
-        let inside = v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(48.)).child(self.usage_head(narrow, cx)).child(body);
+        let inside = v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(48.)).child(self.usage_head(&shown.over, narrow, cx)).child(body);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -298,15 +353,12 @@ impl Workbench {
 
     /// The page's name and, one after another, the folders down to the one
     /// shown, each a way back to it; at the right the time.
-    fn usage_head(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn usage_head(&self, over: &[String], narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let display = crate::fonts::display_family(cx);
         let mut way: Vec<(Option<String>, String)> = vec![(None, t("Usage").into())];
         if let Some(scope) = &self.usage.scope {
-            let mut over: Vec<&str> = self.refs.iter().map(|r| r.folder()).filter(|f| !f.is_empty() && f.len() < scope.len() && !usage::is_shelf(f) && emaki_core::paths::is_within(scope, f)).collect();
-            over.sort_by_key(|f| f.len());
-            over.dedup();
-            way.extend(over.into_iter().map(|f| (Some(f.to_string()), self.usage_label(f))));
+            way.extend(over.iter().map(|f| (Some(f.clone()), self.usage_label(f))));
             way.push((Some(scope.clone()), self.usage_label(scope)));
         }
         let last = way.len() - 1;
@@ -347,9 +399,8 @@ impl Workbench {
 
     /// A bar a day, with the day and what was used on it under the pointer,
     /// anywhere over its column.
-    fn usage_chart(&self, r: &Report, w: f32, theme: &gpui_component::Theme) -> Div {
+    fn usage_chart(&self, bars: &[Bar], w: f32, theme: &gpui_component::Theme) -> Div {
         let today = usage::today();
-        let bars = bars(&r.days, self.usage.days.map(|d| today - d + 1), today);
         let most = bars.iter().map(|b| b.sum.tokens.total()).max().unwrap_or(0).max(1);
         let year = usage::date_of(today).year();
         let said = |day: i32| { let d = usage::date_of(day); date(&d, d.year() != year) };
@@ -456,27 +507,23 @@ impl Workbench {
     fn usage_folders(&self, r: &Report, narrow: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let whole = r.sum.tokens.total();
-        let rows: Vec<AnyElement> = r
-            .folders
-            .iter()
-            .enumerate()
-            .map(|(ix, f)| {
-                let id = format!("usage-folder-{ix}");
-                // The folder shown is no way to itself.
-                let to = Some(f.folder.clone()).filter(|p| !p.is_empty() && Some(p) != self.usage.scope.as_ref());
-                let icon = match f.folder.as_str() { TEMP => "icons/hourglass.svg", _ if f.own => "icons/folder-open.svg", _ => "icons/folder.svg" };
-                let line = if to.is_some() { self.usage_row(&id, cx) } else { h_flex().id(SharedString::from(id.clone())).h(px(ROW_H)).gap(px(10.)).flex_shrink_0().items_center() };
-                line.when_some(to, |d, to| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.show_usage(Some(to.clone()), cx))))
-                    .child(Icon::default().path(icon).with_size(px(15.)).flex_shrink_0().text_color(theme.muted_foreground))
-                    .child(
-                        beside_words(h_flex().flex_1().min_w_0().gap(px(8.)), 20., div().min_w_0().truncate().text_size(px(14.)).child(self.usage_label(&f.folder)), (f.own && !f.folder.is_empty()).then(|| div().text_size(px(12.)).text_color(theme.muted_foreground).child(t("this folder only"))), 1.)
-                            .children(remote_name(&f.folder).map(|n| remote_chip(n, &theme))),
-                    )
-                    .child(self.usage_ends(id, &f.sum, whole, narrow, &theme))
-                    .into_any_element()
-            })
-            .collect();
-        v_flex().w_full().child(self.usage_heading(phrase("Projects"), cx)).children(rows)
+        let rows = self.rows_placed_in(&self.usage.scroll, "usage-folders", ROW_H, 0., r.folders.len(), None, cx, |this, ix, cx| {
+            let f = &r.folders[ix];
+            let id = format!("usage-folder-{ix}");
+            // The folder shown is no way to itself.
+            let to = Some(f.folder.clone()).filter(|p| !p.is_empty() && Some(p) != this.usage.scope.as_ref());
+            let icon = match f.folder.as_str() { TEMP => "icons/hourglass.svg", _ if f.own => "icons/folder-open.svg", _ => "icons/folder.svg" };
+            let line = if to.is_some() { this.usage_row(&id, cx) } else { h_flex().id(SharedString::from(id.clone())).h(px(ROW_H)).gap(px(10.)).flex_shrink_0().items_center() };
+            line.when_some(to, |d, to| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.show_usage(Some(to.clone()), cx))))
+                .child(Icon::default().path(icon).with_size(px(15.)).flex_shrink_0().text_color(theme.muted_foreground))
+                .child(
+                    beside_words(h_flex().flex_1().min_w_0().gap(px(8.)), 20., div().min_w_0().truncate().text_size(px(14.)).child(this.usage_label(&f.folder)), (f.own && !f.folder.is_empty()).then(|| div().text_size(px(12.)).text_color(theme.muted_foreground).child(t("this folder only"))), 1.)
+                        .children(remote_name(&f.folder).map(|n| remote_chip(n, &theme))),
+                )
+                .child(this.usage_ends(id, &f.sum, whole, narrow, &theme))
+                .into_any_element()
+        });
+        v_flex().w_full().child(self.usage_heading(phrase("Projects"), cx)).child(rows)
     }
 
     fn usage_models(&self, r: &Report, narrow: bool, theme: &gpui_component::Theme, cx: &App) -> Div {
@@ -499,15 +546,16 @@ impl Workbench {
 
     /// The sessions that used the most, each a way to it; the rest at a
     /// press.
-    fn usage_heavy(&self, r: &Report, cx: &mut Context<Self>) -> Div {
+    fn usage_heavy(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let listed: Vec<(&SessionRef, &Sum)> = r.heavy.iter().filter_map(|(k, s)| Some((self.refs.iter().find(|r| is_key(r, k))?, s))).collect();
+        let (r, listed) = (&shown.report, &shown.listed);
         let shown = if self.usage.more { listed.len() } else { listed.len().min(HEAVY) };
         let rest = listed.len() - shown;
         let several = self.usage.scope.is_none() || !r.folders.is_empty();
         let rows = self.rows_placed_in(&self.usage.scroll, "usage-sessions", ROW_H, 0., shown, None, cx, |this, ix, cx| {
-            let (r, s) = listed[ix];
-            let key = key_of(r);
+            let (key, s) = &r.heavy[listed[ix]];
+            let Some(r) = this.usage_ref(key) else { return div().h(px(ROW_H)).into_any_element() };
+            let key = key.clone();
             this.usage_row(&format!("usage-session-{ix}"), cx)
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| this.open_and_focus(&key, window, cx)))

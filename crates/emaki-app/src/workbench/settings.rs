@@ -271,7 +271,7 @@ impl Workbench {
         if moved {
             self.settings_scroll.set_offset(point(px(0.), px(0.)));
             self.close_settings_lists(cx);
-            self.agents_asked(cx);
+            self.agents_asked(false, cx);
         }
         cx.notify();
     }
@@ -279,13 +279,15 @@ impl Workbench {
     /// What the section showing says of the agents, asked of them: whether
     /// the suggestions' is ready, and the models of one never heard, which
     /// has no list to choose from until a session of its own is begun. No
-    /// model is called.
-    fn agents_asked(&mut self, cx: &mut Context<Self>) {
+    /// model is called. `back` as the window comes to the front again.
+    fn agents_asked(&mut self, back: bool, cx: &mut Context<Self>) {
         if !matches!(self.settings_section, "writing" | "agents") {
             return;
         }
-        if self.settings_section == "writing" {
-            self.suggest_look(cx);
+        match (self.settings_section, back) {
+            ("writing", true) => self.suggest_look_again(cx),
+            ("writing", false) => self.suggest_look(cx),
+            _ => {}
         }
         for agent in [AgentId::Codex, AgentId::Antigravity] {
             if self.new_options(agent).models.is_empty() {
@@ -321,7 +323,7 @@ impl Workbench {
         let machine = crate::sys::user_first_name();
         self.see_you(cx);
         self.formatters_look(cx);
-        self.agents_asked(cx);
+        self.agents_asked(false, cx);
         self.ask_notify(false, cx);
         let saved = self.you.name.clone();
         let name_input = cx.new(|cx| {
@@ -419,7 +421,7 @@ impl Workbench {
             } else if this.settings_section == "files" {
                 this.formatters_look(cx);
             } else if this.settings_section == "writing" {
-                this.agents_asked(cx);
+                this.agents_asked(true, cx);
             } else if this.settings_section == "devices" {
                 // Back from the system's settings: Remote Login may have
                 // been turned on or off there.
@@ -729,7 +731,7 @@ impl Workbench {
                         if key == "files" {
                             this.formatters_look(cx);
                         }
-                        this.agents_asked(cx);
+                        this.agents_asked(false, cx);
                         this.settings_scroll.set_offset(point(px(0.), px(0.)));
                         this.close_settings_lists(cx);
                     }

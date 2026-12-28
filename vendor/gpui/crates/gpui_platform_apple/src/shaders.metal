@@ -732,6 +732,10 @@ fragment float4 monochrome_sprite_fragment(
 struct PolychromeSpriteFragmentInput {
   float4 position [[position]];
   float2 tile_position;
+  // (Studio addition.) The middles of the tile's first texel and its last. A
+  // picture drawn larger than it is reads past them at its edge, where the
+  // atlas has another picture.
+  float4 tile_middles [[flat]];
   uint sprite_id [[flat]];
   float opacity [[flat]];
 };
@@ -751,11 +755,15 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       to_device_position_impl(clipped.position, viewport_size);
   float2 tile_position =
       to_tile_position(clipped.unit_vertex, sprite.tile, atlas_size);
+  float2 half_texel = 0.5 / float2((float)atlas_size->width, (float)atlas_size->height);
+  float4 tile_middles = float4(to_tile_position(float2(0.), sprite.tile, atlas_size) + half_texel,
+                               to_tile_position(float2(1.), sprite.tile, atlas_size) - half_texel);
   bool simple =
       !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u && !is_cut_round(sprite.content_mask);
   return PolychromeSpriteFragmentInput{
       device_position,
       tile_position,
+      tile_middles,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
       sprite.opacity};
 }
@@ -767,7 +775,8 @@ fragment float4 polychrome_sprite_fragment(
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
   float4 color =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+      atlas_texture.sample(atlas_texture_sampler,
+                           clamp(input.tile_position, input.tile_middles.xy, input.tile_middles.zw));
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return float4(color.rgb, color.a * input.opacity);
   }

@@ -235,13 +235,16 @@ pub fn is_temp_dir(path: &str) -> bool {
     if let Some((_, there)) = crate::remote::split(path) {
         return ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"].iter().any(|root| there == *root || there.starts_with(&format!("{root}/")));
     }
-    let p = path.replace('\\', "/");
+    // Asked of every session at every draw of a list of them: the system's
+    // own place is asked for once, and nothing is copied.
+    static SYSTEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let system = SYSTEM.get_or_init(|| std::env::temp_dir().to_string_lossy().replace('\\', "/"));
+    let p = if path.contains('\\') { std::borrow::Cow::Owned(path.replace('\\', "/")) } else { path.into() };
     let under = |root: &str| {
         let root = root.trim_end_matches('/');
-        !root.is_empty() && (p == root || p.starts_with(&format!("{root}/")))
+        !root.is_empty() && p.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    let system = std::env::temp_dir().to_string_lossy().replace('\\', "/");
-    under(&system) || ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"].iter().any(|root| under(root))
+    under(system) || ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"].iter().any(|root| under(root))
 }
 
 /// Create the whole tree with private permissions. Idempotent.

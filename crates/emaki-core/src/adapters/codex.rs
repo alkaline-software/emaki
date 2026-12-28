@@ -65,7 +65,7 @@ impl Default for CodexAdapter {
     }
 }
 
-fn is_rollout(path: &Path) -> bool {
+pub fn is_rollout(path: &Path) -> bool {
     path.extension().map(|e| e == "jsonl").unwrap_or(false)
         && path.file_name().map(|n| n.to_string_lossy().starts_with("rollout-")).unwrap_or(false)
 }
@@ -81,15 +81,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
-}
-
-/// Every rollout in Codex's home at `home`, its archived ones too.
-pub fn rollouts(home: &Path) -> Vec<PathBuf> {
-    let mut all = Vec::new();
-    for root in CodexAdapter::at(home.to_path_buf()).roots {
-        walk(&root, &mut all);
-    }
-    all
 }
 
 impl Adapter for CodexAdapter {

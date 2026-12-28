@@ -6,6 +6,7 @@
 //! `~/.alkaline/emaki/search.db`, separate from the Python daemon's `index.db` so the
 //! two never fight over a schema version.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::adapters;
-use crate::model::{Item, Round, Session};
+use crate::model::{AgentId, Item, Round, Session};
 use crate::paths;
 use crate::transcript::SessionRef;
 
@@ -101,6 +102,12 @@ pub const QUIET_AFTER: f64 = 10.;
 
 pub struct SearchIndex {
     conn: Connection,
+    /// The sessions found indexed as they are, by agent and id: their path,
+    /// size and time. Every session is looked at at each row an agent writes,
+    /// and asked of the database each time some thousands took it longer than
+    /// the row. Good for as long as no one else writes the database.
+    seen: HashMap<AgentId, HashMap<String, (PathBuf, u64, f64)>>,
+    written: i64,
 }
 
 fn now() -> f64 {
@@ -123,7 +130,7 @@ impl SearchIndex {
         // The log beside the database goes back to this once it is written
         // in, or it stays as large as the first index made it.
         conn.pragma_update(None, "journal_size_limit", 16 << 20)?;
-        let me = Self { conn };
+        let me = Self { conn, seen: HashMap::new(), written: 0 };
         me.ensure_schema()?;
         Ok(me)
     }
@@ -310,8 +317,21 @@ impl SearchIndex {
     fn sync_with(&mut self, refs: &[SessionRef], force: bool, paced: Option<f64>) -> SyncReport {
         let started = now();
         let mut report = SyncReport::default();
+        let written = self.conn.pragma_query_value(None, "data_version", |r| r.get(0)).unwrap_or(-1);
+        if std::mem::replace(&mut self.written, written) != written || written < 0 {
+            self.seen.clear();
+        }
+        // None gone and none new, there is nothing to let go of.
+        let mut same = refs.len() == self.seen.values().map(HashMap::len).sum::<usize>();
         for r in refs {
+            let seen = self.seen.get(&r.agent).and_then(|all| all.get(r.session_id.as_str()));
+            same &= seen.is_some();
+            if !force && seen.is_some_and(|(path, size, mtime)| *size == r.size && *mtime == r.mtime && *path == r.path) {
+                report.skipped += 1;
+                continue;
+            }
             if !force && !self.needs_reindex(r) {
+                self.saw(r);
                 report.skipped += 1;
                 continue;
             }
@@ -324,19 +344,29 @@ impl SearchIndex {
             }
             match self.index_ref(r, None) {
                 Ok(n) => {
+                    self.saw(r);
                     report.indexed += 1;
                     report.documents += n;
                 }
                 Err(_) => report.failed += 1,
             }
         }
-        self.prune(refs);
+        if !same {
+            self.prune(refs);
+        }
         report.seconds = now() - started;
         report
     }
 
+    fn saw(&mut self, r: &SessionRef) {
+        self.seen.entry(r.agent).or_default().insert(r.session_id.clone(), (r.path.clone(), r.size, r.mtime));
+    }
+
     fn prune(&mut self, refs: &[SessionRef]) {
         let alive: std::collections::HashSet<String> = refs.iter().map(Self::key).collect();
+        for (agent, all) in &mut self.seen {
+            all.retain(|id, _| alive.contains(&format!("{}:{id}", agent.as_str())));
+        }
         let known: Vec<String> = self
             .conn
             .prepare("SELECT key FROM sources")
@@ -553,5 +583,29 @@ mod tests {
         check(&ix, &kb, &["uno", "dos"]);
         ix.index_ref(&a, Some(&said(&["back"]))).unwrap();
         check(&ix, &ka, &["back"]);
+    }
+
+    /// What was found indexed is not asked of the database again, until
+    /// another has written it.
+    #[test]
+    fn a_session_is_looked_for_again_once_another_wrote_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        std::fs::write(&path, "{\"type\":\"user\",\"uuid\":\"u\",\"timestamp\":\"2026-12-01T12:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"lantern\"}}\n").unwrap();
+        let of = |id: &str| SessionRef { session_id: id.into(), path: path.clone(), size: std::fs::metadata(&path).unwrap().len(), mtime: 1., ..Default::default() };
+        let db = dir.path().join("s.db");
+        let (mut one, all) = (SearchIndex::open_at(&db).unwrap(), [of("a"), of("b")]);
+        let sync = |ix: &mut SearchIndex, refs: &[SessionRef]| { let r = ix.sync(refs, false); (r.indexed, r.skipped) };
+        let found = |ix: &SearchIndex| ix.search("lantern", 50, 4).sessions.len();
+        assert_eq!((sync(&mut one, &all), sync(&mut one, &all), found(&one)), ((2, 0), (0, 2), 2));
+        // Another lets one go, and it is indexed again here.
+        let mut two = SearchIndex::open_at(&db).unwrap();
+        assert_eq!((sync(&mut two, &all[..1]), found(&two)), ((0, 1), 1));
+        assert_eq!((sync(&mut one, &all), found(&one)), ((1, 1), 2));
+        // One gone from the list goes, and one that moved is read again.
+        assert_eq!((sync(&mut one, &all[..1]), found(&one)), ((0, 1), 1));
+        std::fs::copy(&path, dir.path().join("b.jsonl")).unwrap();
+        let moved = SessionRef { path: dir.path().join("b.jsonl"), ..of("a") };
+        assert_eq!((sync(&mut one, &[moved.clone()]), sync(&mut one, &[moved])), ((1, 0), (0, 1)));
     }
 }

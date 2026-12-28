@@ -674,8 +674,11 @@ impl Hub {
                 // looks again every few seconds with no new request.
                 let mut refs: Vec<SessionRef> = Vec::new();
                 let mut waiting = false;
+                // The same of what was counted and is not written down yet
+                // (`Usage::settle`).
+                let mut counted = false;
                 loop {
-                    let got = if waiting {
+                    let got = if waiting || counted {
                         match rx.recv_timeout(Duration::from_secs(5)) {
                             Ok(newest) => Some(newest),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -695,10 +698,14 @@ impl Hub {
                     while let Ok(newer) = rx.try_recv() {
                         refs = newer;
                     }
-                    if let Some(u) = usage.as_mut().filter(|_| news) {
-                        if u.sync(&refs) {
+                    if let Some(u) = usage.as_mut() {
+                        if news && u.sync(&refs) {
                             told(u.book());
                         }
+                        counted = u.settle();
+                    }
+                    if !news && !waiting {
+                        continue;
                     }
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.);
                     waiting = index.sync_paced(&refs, now).deferred > 0;
