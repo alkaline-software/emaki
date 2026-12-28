@@ -1318,6 +1318,14 @@ impl Editor {
         cx.notify();
     }
 
+    /// A press that is the words' and not in them: under a finger the system's
+    /// keyboard comes for it too.
+    pub(crate) fn asks_for_keys(&mut self, window: &mut Window) {
+        if crate::touch::ON {
+            self.call_keys(window);
+        }
+    }
+
     /// The caret at the end, and the view with it. A table the text ends in
     /// gets a line under it to write on: there is no other place there.
     pub fn move_to_end(&mut self, cx: &mut Context<Self>) {

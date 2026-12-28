@@ -360,7 +360,7 @@ impl Pane {
         match what {
             "where" => {
                 let e = editor.read(cx);
-                eprintln!("where {:?} {:?} scroll {}", e.caret_place(), e.selection_bytes(), f32::from(self.scroll.offset().y));
+                eprintln!("where {:?} {:?} scroll {} keys {}", e.caret_place(), e.selection_bytes(), f32::from(self.scroll.offset().y), gpui::Focusable::focus_handle(e, cx).is_focused(window));
             }
             "sel" => eprintln!("sel {:?}", editor.read(cx).copied_text()),
             "text" => eprintln!("text<<<{}>>>", self.text(cx).unwrap_or_default()),

@@ -696,9 +696,12 @@ impl Pane {
         editor.update(cx, |e, cx| {
             window.focus(&e.focus_handle(cx), cx);
             e.move_to_end(cx);
+            e.asks_for_keys(window);
         });
-        // Or the pane, which the press goes on to, takes the keyboard back.
+        // The press is the words': the pane, or what the product stands it in,
+        // would take the keyboard back, and the caret went as it came.
         window.prevent_default();
+        crate::widgets::swallow_click(window, cx);
     }
 
     /// Esc in the file: the keyboard goes back to the pane, and the file
