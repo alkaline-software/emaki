@@ -46,7 +46,7 @@ use objc2_ui_kit::{
 };
 use objc2_ui_kit::{
     UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIPress, UIPressesEvent, UIRectCorner, UIRectEdge, UIScreen,
+    UICoordinateSpace, UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIPress, UIPressesEvent, UIRectCorner, UIRectEdge, UIScreen,
     UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
@@ -417,7 +417,10 @@ impl IosWindow {
         let window_scene = window_scene.as_deref();
         let (window, screen_bounds_cg, scale) = if let Some(scene) = window_scene {
             let screen = scene.screen();
-            let bounds = screen.bounds();
+            // (Studio change.) The scene's own size, which on an iPad whose apps are in windows is
+            // less than the screen's: a window made as large as the screen stayed
+            // so, with no layout to say otherwise, until the person resized it.
+            let bounds = UICoordinateSpace::bounds(&*scene.coordinateSpace());
             let window = UIWindow::initWithWindowScene(UIWindow::alloc(main_thread), scene);
             window.setFrame(bounds);
             (window, bounds, screen.scale())
