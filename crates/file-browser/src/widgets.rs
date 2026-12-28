@@ -68,11 +68,22 @@ impl Glide {
     }
 
     /// Off for `to` from where it stands, unless it is going there. Asked
-    /// at every draw.
+    /// at every draw. As it sets off the window has another frame, whatever
+    /// is drawn of it (`drawing`): at its first it stands where it stood, and
+    /// what is drawn only once it is partly there asked for none.
     pub fn head(&mut self, to: f32) {
-        if (self.to - to).abs() > 0.01 {
+        if self.turn(to) {
+            BEGUN.with(|b| b.borrow_mut().insert((HERE.get(), "a motion".into())));
+        }
+    }
+
+    /// The same for a light, whose layer asks for the frames (`hover_layer`).
+    fn turn(&mut self, to: f32) -> bool {
+        let off = (self.to - to).abs() > 0.01;
+        if off {
             *self = Self { from: self.now(), to, at: Some(clock()), ..*self };
         }
+        off
     }
 
     pub fn now(&self) -> f32 {
@@ -240,7 +251,7 @@ pub fn strength(key: &str, to: f32) -> f32 {
         let mut all = l.borrow_mut();
         let on = all.entry(HERE.get()).or_default().entry(key.to_string().into()).or_default().on.get_or_insert(Glide::rest(to, HOVER).soft());
         if on.to() != to {
-            on.head(to);
+            on.turn(to);
             if !on.done() {
                 BEGUN.with(|b| b.borrow_mut().insert((HERE.get(), key.to_string().into())));
             }
@@ -318,7 +329,7 @@ pub fn hover_layer(key: impl Into<SharedString>) -> AnyElement {
                     let mut all = l.borrow_mut();
                     let Some(light) = all.get_mut(&here).and_then(|l| l.get_mut(&key)) else { return false };
                     let was = light.hover.to();
-                    light.hover.head(if on { 1. } else { 0. });
+                    light.hover.turn(if on { 1. } else { 0. });
                     if on && was < 0.5 && !STILL.get() {
                         light.play();
                     }
