@@ -72,6 +72,9 @@ const server = createServer((q, a) => {
 await new Promise((r) => server.once('listening', r));
 const profile = mkdtempSync(join(tmpdir(), 'icons-'));
 const browser = spawn(chrome, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', `http://127.0.0.1:${server.address().port}/`], { stdio: ['ignore', 'ignore', 'pipe'] });
+// It goes with this script, however that ends.
+process.on('exit', () => browser.kill());
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(1));
 try {
   const port = await new Promise((r, no) => { let s = ''; browser.stderr.on('data', (d) => { s += d; const m = s.match(/127\.0\.0\.1:(\d+)\/devtools/); if (m) r(m[1]); }); setTimeout(() => no(new Error('the browser did not start')), 15000); });
   let tab;
