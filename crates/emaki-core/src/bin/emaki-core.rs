@@ -801,8 +801,31 @@ fn main() {
                 _ => eprintln!("usage: emaki-core codex options [cwd] | codex drive <cwd> [--resume <id>] [--mode <m>] [--model <m>] [--effort <e>] [--deny] [--stop <secs>] <message> | agy options [cwd] | agy usage | agy drive <cwd> [--resume <id>] [--mode <m>] [--model <m>] [--effort <e>] [--allow] [--stop <secs>] <message>"),
             }
         }
+        // The tokens each project used and what they would cost, and with
+        // --sessions each session.
+        "usage" => {
+            let refs = adapters::index_all(200, &cfg.agents);
+            let began = std::time::Instant::now();
+            let mut index = emaki_core::usage::Usage::open().expect("the index's database");
+            index.sync(&refs);
+            let took = began.elapsed();
+            let keys: Vec<(String, &str)> = refs.iter().map(|r| (format!("{}:{}", r.agent.as_str(), r.session_id), r.folder())).collect();
+            let all = emaki_core::usage::report(index.book(), keys.iter().map(|(k, f)| (k.as_str(), *f)), args.iter().find(|a| a.starts_with('/')).map(String::as_str), None);
+            let line = |s: &emaki_core::usage::Sum, what: &str| {
+                let t = &s.tokens;
+                println!("{:>14} {:>12} {:>12} {:>12} {:>15} {:>10.2} {:>12}  {what}", t.total(), t.input, t.output, t.written(), t.read, s.dollars, s.unpriced);
+            };
+            println!("{:>14} {:>12} {:>12} {:>12} {:>15} {:>10} {:>12}", "tokens", "input", "output", "cache write", "cache read", "dollars", "unpriced");
+            line(&all.sum, "all");
+            all.models.iter().for_each(|(m, s)| line(s, m));
+            all.folders.iter().for_each(|f| line(&f.sum, &format!("{}{}", f.folder, if f.own { " (itself)" } else { "" })));
+            if args.iter().any(|a| a == "--sessions") {
+                all.heavy.iter().for_each(|(k, s)| line(s, k));
+            }
+            eprintln!("{} sessions, {} days, {took:?}", all.sessions, all.days.len());
+        }
         _ => {
-            eprintln!("usage: emaki-core list | render <id> | json <id> | build <id> | archive | sync [--force] | search <words> | bench [<id>...] | peers | inbox <id> <text> | explain <command> | update | statusline [install|restore] | drive <cwd> <text> | pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>] | watch <agent> <cwd> [--say <text>] [--shots <folder>]");
+            eprintln!("usage: emaki-core list | usage [<folder>] [--sessions] | render <id> | json <id> | build <id> | archive | sync [--force] | search <words> | bench [<id>...] | peers | inbox <id> <text> | explain <command> | update | statusline [install|restore] | drive <cwd> <text> | pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>] | watch <agent> <cwd> [--say <text>] [--shots <folder>]");
         }
     }
 }

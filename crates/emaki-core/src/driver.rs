@@ -585,10 +585,14 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
     let last = *rules.first()?;
     // The rule over "Chat about this" is inside the dialog: when only
     // one choice follows the last rule, the dialog began at the one
-    // before it.
+    // before it. Between two rules after "❯" (or "!") is the prompt, and
+    // a list there is the person's own, being typed or on its way: read
+    // as choices, a message with one was never sent, its Return held back
+    // for the question to be answered.
     let after = lines[last + 1..end].iter().filter(|l| option(l).is_some()).count();
+    let prompt = |rule: usize| lines[rule + 1].trim_start().starts_with(['❯', '!']);
     let start = match rules.get(1) {
-        Some(prev) if after <= 1 && lines[prev + 1..last].iter().any(|l| option(l).is_some()) => *prev,
+        Some(prev) if after <= 1 && !prompt(*prev) && lines[prev + 1..last].iter().any(|l| option(l).is_some()) => *prev,
         _ => last,
     };
     let mut d = Dialog::default();

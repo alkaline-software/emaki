@@ -56,10 +56,11 @@ mod probe;
 mod settings;
 pub(crate) use settings::typed_look;
 mod tray;
+mod usage_page;
 pub(crate) use away::answer_presses;
 pub use settings::SETTINGS_CONTEXT;
 
-actions!(emaki, [ReopenTab, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFileAs, TermTab, TermBackTab, TermClear, TermNewTab]);
+actions!(emaki, [ReopenTab, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, GoUsage, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFileAs, TermTab, TermBackTab, TermClear, TermNewTab]);
 
 pub const KEY_CONTEXT: &str = "Workbench";
 pub const COMPOSER_CONTEXT: &str = "Composer";
@@ -201,6 +202,10 @@ pub(crate) enum MenuDo {
     /// The same, with an icon that says what the words are (a session's
     /// id, a command, a branch's name).
     CopyAs(&'static str, String),
+    /// What a folder used, on the usage page.
+    Usage(String),
+    /// What a session used, on its card.
+    SessionUsage(String),
     /// A session's conversation made into a file.
     ExportTalk(String),
     /// Put this picture on the clipboard.
@@ -278,13 +283,15 @@ impl MenuDo {
             MenuDo::File(FileDo::Paste, _) => "icons/clipboard.svg",
             MenuDo::File(FileDo::Collapse, _) => "icons/fold.svg",
             MenuDo::CopyAs(icon, _) => icon,
+            MenuDo::Usage(_) | MenuDo::SessionUsage(_) => "icons/chart-bar.svg",
             MenuDo::ExportTalk(_) => "icons/file-export.svg",
             MenuDo::DeleteBranch(_) => "icons/trash.svg",
             MenuDo::Pull(_) => "icons/agents/github.svg",
             MenuDo::CopyPath(_) => "icons/link.svg",
             MenuDo::Copy(_) => "icons/copy.svg",
             MenuDo::CopyImage(_) => "icons/image.svg",
-            MenuDo::OpenTerminal(_) => "icons/square-terminal.svg",
+            // The CLI is the agent's: its mark, as the shell's is a terminal.
+            MenuDo::OpenTerminal(_) => self.agent().map_or("icons/square-terminal.svg", agent_icon_path),
             MenuDo::CloseTab(_) => "icons/close.svg",
             MenuDo::Discard(_) => "icons/undo-2.svg",
             MenuDo::Sessions(ManageDo::Archive, _) => "icons/archive.svg",
@@ -307,6 +314,14 @@ impl MenuDo {
             MenuDo::Ignore(..) => "icons/eye-off.svg",
             MenuDo::Note(_) => "icons/info.svg",
             MenuDo::Rule => "",
+        }
+    }
+
+    /// The agent whose mark is the choice's icon.
+    fn agent(&self) -> Option<AgentId> {
+        match self {
+            MenuDo::OpenTerminal(key) => AgentId::parse(key.split(':').next().unwrap_or_default()),
+            _ => None,
         }
     }
 
@@ -570,14 +585,17 @@ const STRIP_END: f32 = 68.;
 const PALE: f32 = 0.4;
 /// A panel's button in the top strip.
 const QUIET_W: f32 = 28.;
-/// The sidebar's pair of pages, All Sessions and Agents: a segment's
-/// width, and the gap between the two.
-const NAV_SEG: f32 = 34.;
+/// The sidebar's pages, All Sessions, Agents and Usage: a segment's
+/// width, and the gap between two.
+const NAV_SEG: f32 = 28.;
 const NAV_GAP: f32 = 2.;
 /// A segment of the pair in the rail, a square, and how round the track
 /// it stands on is.
 const RAIL_SEG: f32 = 30.;
 const RAIL_TRACK_R: f32 = 11.;
+/// What the third page takes past the two entries' places the pages stand
+/// in there.
+const RAIL_THIRD: f32 = RAIL_SEG + NAV_GAP;
 /// The band at the head of the open computer's card, and a row of the
 /// sidebar's small cards (New Session's, the pair's, the other
 /// computers'), which stand as tall as the band does between the card's
@@ -931,6 +949,24 @@ pub enum Page {
     New,
     /// The agents on this machine (`agents_page.rs`).
     Agents,
+    /// The tokens used and what they would cost (`usage_page.rs`).
+    Usage,
+}
+
+impl Page {
+    /// Whether it is one the page tab stands for.
+    fn has_tab(self) -> bool {
+        matches!(self, Page::Sessions | Page::Agents | Page::Usage)
+    }
+
+    /// The name and the mark of a page the page tab stands for.
+    fn face(self) -> (&'static str, &'static str) {
+        match self {
+            Page::Agents => (t("Agents"), "icons/sparkles.svg"),
+            Page::Usage => (t("Usage"), "icons/chart-bar.svg"),
+            _ => (t("All Sessions"), "icons/scroll.svg"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -980,7 +1016,9 @@ pub(crate) fn side_pair(control: &str, key: &str) -> Option<[(&'static str, &'st
     const FILES: (&str, &str) = ("icons/files.svg", phrase("Files"));
     const TERMINAL: (&str, &str) = ("icons/terminal.svg", phrase("Terminal"));
     const OUTLINE: (&str, &str) = ("icons/list-details.svg", phrase("Outline"));
-    const LAYOUT: (&str, &str) = ("icons/square-terminal.svg", phrase("Layout"));
+    // The CLI layout is an agent's: its icon is the mark of one, drawn where
+    // the pair is.
+    const LAYOUT: (&str, &str) = ("", phrase("Layout"));
     match (control, key) {
         ("files-side", "left") => Some([FILES, TERMINAL]),
         ("files-side", _) => Some([TERMINAL, FILES]),
@@ -1873,6 +1911,14 @@ pub struct Workbench {
     pub(crate) git_fill: Option<(String, String)>,
     pub(crate) git_email_input: Entity<InputState>,
     pub(crate) agents_page_scroll: ScrollHandle,
+    /// The usage page, and the counts it and a session's card are drawn
+    /// from (`usage_page.rs`); the card up, and where the session's figure
+    /// under the composer was last drawn.
+    usage: usage_page::UsageView,
+    usage_card: Option<usage_page::UsageCard>,
+    usage_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The sessions the counts were last added up over, as one number.
+    usage_of: u64,
     /// What is known of the sidebar's repositories, for Pull All Repos
     /// (`pull_all.rs`).
     pub(crate) repos: crate::pull_all::Repos,
@@ -2821,6 +2867,8 @@ pub struct Workbench {
     /// far in, the seam, how far out; and how far down, the seams' foot.
     pub(crate) margin_edges: [f32; 3],
     pub(crate) margin_edges_r: [f32; 3],
+    /// The scroll bar's strip is in the margin beside a seam.
+    pub(crate) margin_tight: bool,
     pub(crate) margin_foot: f32,
     /// When the side panels' sides and the margins' last changed, for
     /// the picture in Settings, Panels.
@@ -3595,8 +3643,8 @@ impl Workbench {
         // that shows on its lit plate. It stands in the two entries'
         // places, in the middle of the rail.
         let card_bg = if cx.theme().mode.is_dark() { cx.theme().background.opacity(0.55) } else { theme.foreground.opacity(0.045) };
-        let (pair_w, pair_h) = (RAIL_SEG + SIDE_CARD_PAD * 2., RAIL_SEG * 2. + NAV_GAP + SIDE_CARD_PAD * 2.);
-        let pair = div().absolute().left(mid - px(pair_w) / 2.).top(top + RAIL_ENTRY + RAIL_GAP + (RAIL_ENTRY * 2. + RAIL_GAP - px(pair_h)) / 2.).child(self.nav_pair(card_bg, true, cx));
+        let (pair_w, pair_h) = (RAIL_SEG + SIDE_CARD_PAD * 2., RAIL_SEG * 3. + NAV_GAP * 2. + SIDE_CARD_PAD * 2.);
+        let pair = div().absolute().left(mid - px(pair_w) / 2.).top(top + RAIL_ENTRY + RAIL_GAP + (RAIL_ENTRY * 2. + RAIL_GAP + px(RAIL_THIRD) - px(pair_h)) / 2.).child(self.nav_pair(card_bg, true, cx));
         let entry = |id: &'static str, glyph: AnyElement, words: SharedString, active: bool, i: f32, on: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
             let hover = theme.sidebar_accent.opacity(0.6);
             div()
@@ -3640,8 +3688,8 @@ impl Workbench {
             // pointer on it lights it.
             .child(entry("rail-new", plus, crate::shortcuts::keyed(t("Open a Project (⌘O)"), "open-project").into(), false, 0., Box::new(|this, _, cx| this.picker_open(cx))))
             .child(pair)
-            .child(rule(top + (RAIL_ENTRY + RAIL_GAP) * 3. + px(3.)))
-            .child(entry("rail-projects", icon("icons/folder.svg", fly), t("Projects").into(), fly, 3.25, Box::new(|this, _, cx| this.rail_fly_go(cx))))
+            .child(rule(top + (RAIL_ENTRY + RAIL_GAP) * 3. + px(3. + RAIL_THIRD)))
+            .child(entry("rail-projects", icon("icons/folder.svg", fly), t("Projects").into(), fly, 3.25 + RAIL_THIRD / f32::from(RAIL_ENTRY + RAIL_GAP), Box::new(|this, _, cx| this.rail_fly_go(cx))))
             .child(img("icon/app.png").absolute().left(mid - px(16.)).bottom(px(60.)).size(px(32.)))
             .child(
                 self.avatar(28., cx)
@@ -3836,8 +3884,8 @@ impl Workbench {
         // page tab while its page is up.
         let showing = match self.page {
             Page::Session => self.selected.clone().filter(|k| tabs.contains(k)),
-            Page::Sessions | Page::Agents => self.page_tab.then(|| PAGE_TAB.to_string()),
             Page::New => None,
+            _ => self.page_tab.then(|| PAGE_TAB.to_string()),
         };
         self.tabs_reveal |= self.tab_plate.to != showing;
         if self.tab_plate.to != showing {
@@ -4954,6 +5002,7 @@ impl Workbench {
         let page = match std::env::var("EMAKI_PAGE").as_deref() {
             Ok("sessions") => Page::Sessions,
             Ok("agents") => Page::Agents,
+            Ok("usage") => Page::Usage,
             _ => Page::New,
         };
         // A probe's window over the others, where it draws: under another
@@ -5352,6 +5401,7 @@ impl Workbench {
             seam_foot: 180.,
             margin_edges: [-1.; 3],
             margin_edges_r: [f32::MAX; 3],
+            margin_tight: false,
             margin_foot: 0.,
             sides_anim: [None; 2],
             words_at: Rc::new(std::cell::RefCell::new(Vec::new())),
@@ -5564,7 +5614,11 @@ impl Workbench {
             page_tab_gone: None,
             page_tab_at: 0,
             slides: Default::default(),
-            page_last: if page == Page::Agents { Page::Agents } else { Page::Sessions },
+            page_last: if page.has_tab() { page } else { Page::Sessions },
+            usage: Default::default(),
+            usage_card: None,
+            usage_at: Default::default(),
+            usage_of: 0,
             page_swap: None,
             last_session: None,
             home_from: None,
@@ -5790,6 +5844,7 @@ impl Workbench {
                     }
                 }
                 self.refs = refs;
+                self.usage_sessions();
                 // The repositories Pull All Repos is for are worked out
                 // again at the next tick.
                 self.repos.stamp = None;
@@ -5882,6 +5937,7 @@ impl Workbench {
                 cx.notify();
             }
             HubEvent::Built => self.harness_built(cx),
+            HubEvent::Tokens(book) => self.usage_came(book, cx),
             HubEvent::Folders(survey) => {
                 self.folders = survey;
                 self.relabel();
@@ -6340,6 +6396,19 @@ impl Workbench {
         if let Err(e) = Config::edit(move |c| if files { c.app.files_side = side } else { c.app.outline_side = side }) {
             self.kept(Err(e));
         }
+        cx.notify();
+    }
+
+    /// What opens the outline and changes the layout, at once.
+    pub(crate) fn set_margin_controls(&mut self, how: &'static str, cx: &mut Context<Self>) {
+        if self.cfg.app.margin_controls == how {
+            return;
+        }
+        self.cfg.app.margin_controls = how.into();
+        if let Err(e) = Config::edit(move |c| c.app.margin_controls = how.into()) {
+            self.kept(Err(e));
+        }
+        self.seams_show([false, false], cx);
         cx.notify();
     }
 
@@ -7439,6 +7508,17 @@ impl Workbench {
             Some("page:sessions") => self.show_sessions(Scope::All, cx),
             // The agents page, and inside one agent of it by its id.
             Some("page:agents") => self.show_agents(None, cx),
+            // The usage page: of everything, of a project by its name, over
+            // some days; and the card of the session showing.
+            Some("page:usage") => self.show_usage(None, cx),
+            Some("usagecard") => self.usage_press(cx),
+            Some("margins:handles") => self.set_margin_controls("handles", cx),
+            Some("margins:buttons") => self.set_margin_controls("buttons", cx),
+            Some("margins:hidden") => self.set_margin_controls("hidden", cx),
+            Some(t) if t.starts_with("usage:") => {
+                let folder = self.refs.iter().find(|r| self.label(&r.project()) == t["usage:".len()..]).map(|r| r.folder().to_string());
+                self.show_usage(folder, cx);
+            }
             Some("agents:end") => {
                 self.agents_page_scroll.scroll_to_bottom();
                 cx.notify();
@@ -8204,6 +8284,7 @@ impl Workbench {
         match self.page {
             Page::Sessions if self.scope == Scope::All => Some(0),
             Page::Agents => Some(1),
+            Page::Usage => Some(2),
             _ => None,
         }
     }
@@ -8211,7 +8292,7 @@ impl Workbench {
     /// A click on the page tab: its page again, as it was left (where the
     /// list was scrolled, which agent was open).
     fn go_page_tab(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.page = if self.page_last == Page::Agents { Page::Agents } else { Page::Sessions };
+        self.page = self.page_last;
         self.sidebar_peek = false;
         self.save_ui(true);
         cx.notify();
@@ -8353,6 +8434,7 @@ impl Workbench {
             Page::Session => "session",
             Page::New => "new",
             Page::Agents => "agents",
+            Page::Usage => "usage",
         };
         let browser = crate::browser::kept();
         UiState {
@@ -8923,7 +9005,7 @@ impl Workbench {
         }
         match self.home_from.take() {
             Some((Page::Session, Some(key))) if self.tabs.contains(&key) => self.open_session(&key, cx),
-            Some((Page::Sessions | Page::Agents, _)) if self.page_tab => self.go_page_tab(window, cx),
+            Some((page, _)) if page.has_tab() && self.page_tab => self.go_page_tab(window, cx),
             _ => match self.last_session.clone().filter(|k| self.tabs.contains(k)).or_else(|| self.tabs.first().cloned()) {
                 Some(key) => self.open_session(&key, cx),
                 None => self.show_sessions(Scope::All, cx),
@@ -9335,6 +9417,13 @@ impl Workbench {
     /// and deaf to the pointer, fading between the two.
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     pub(crate) fn toggle_button(&self, id: &'static str, icon: &'static str, tip: &str, live: bool, on: bool, click: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
+        self.toggle_button_sized(id, icon, None, tip, live, on, 28., click, cx)
+    }
+
+    /// `toggle_button`, as tall as the row it stands in leaves it, and with
+    /// an agent's mark for its icon where `mark` names one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn toggle_button_sized(&self, id: &'static str, icon: &'static str, mark: Option<AgentId>, tip: &str, live: bool, on: bool, h: f32, click: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let lit = theme.foreground;
         let on = on && live;
@@ -9347,7 +9436,7 @@ impl Workbench {
             .id(id)
             .relative()
             .w(px(QUIET_W))
-            .h(px(28.))
+            .h(px(h))
             .flex_shrink_0()
             .items_center()
             .justify_center()
@@ -9366,8 +9455,12 @@ impl Workbench {
                     }))
             })
             .children(fading.map(|_| next_frame()))
-            // Filled in and moving as its panel comes.
-            .child(Icon::default().path(turned(id, icon, on)).with_size(px(15.)))
+            // Filled in and moving as its panel comes; an agent's mark goes to
+            // its color.
+            .child(match mark {
+                Some(agent) => agent_icon(agent, px(15.), mix(if on { lit } else { ink }, agent_color(agent, &theme), if live { over(id).max(line.unwrap_or(if on { 1. } else { 0. })) } else { 0. })),
+                None => Icon::default().path(turned(id, icon, on)).with_size(px(15.)),
+            })
             .child(quiet_mark(line.unwrap_or(if on { 1. } else { 0. }), 14., theme.link))
             .children(line.map(|_| next_frame()))
             .into_any_element()
@@ -9399,7 +9492,7 @@ impl Workbench {
         // A choice that fills takes the width it is given, the choices
         // sharing it: the settings' rows, whose controls start and end
         // together, and the languages, which stand under their entry.
-        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "file-browser" | "suggest-from" | "term-theme" | "term-cursor" | "files-side" | "outline-side");
+        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "file-browser" | "suggest-from" | "term-theme" | "term-cursor" | "files-side" | "outline-side" | "margin-controls");
         // The plate slides from where it stands to the choice, so a press
         // while it is on its way turns it with no jump, and a control drawn
         // anew later (its panel opened again) slides nothing.
@@ -9449,7 +9542,6 @@ impl Workbench {
                 // the agent's color while it is the one chosen or under
                 // the pointer, as its mark on the terminal's button is.
                 if let Some(agent) = AgentId::parse(key).filter(|_| label.is_empty()) {
-                    let own = agent_color(agent, &theme);
                     return h_flex()
                         .id(SharedString::from(format!("{control}-{key}")))
                         .h(seg_h)
@@ -9458,11 +9550,10 @@ impl Workbench {
                         .rounded(round)
                         .cursor_pointer()
                         .when(active && !measured, |d| d.bg(plate_bg).shadow_sm())
-                        .text_color(ink(SharedString::from(format!("{control}-{key}")), active, theme.muted_foreground, own))
                         .child(hover_layer(light(SharedString::from(format!("{control}-{key}")))))
                         .managed_tooltip(move |window, cx| crate::workbench::tip(agent.display_name(), window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| on(this, key, window, cx)))
-                        .child(Icon::default().path(agent_icon_path(agent)).with_size(px(14.)));
+                        .child(agent_mark(agent, px(14.), crate::look::reached(SharedString::from(format!("{control}-{key}")), active), &theme));
                 }
                 // A segment of icons alone names itself on the hover, its
                 // keys with it: the file panel's views.
@@ -9501,10 +9592,21 @@ impl Workbench {
                         let name = emaki_core::check::LANGUAGES.iter().find(|l| l.0 == key).map(|l| l.1).unwrap_or(key);
                         d.managed_tooltip(move |window, cx| crate::workbench::tip(t(name), window, cx))
                     })
+                    // With nothing drawn that opens the two, their keys do.
+                    .when(control == "margin-controls" && key == "hidden", |d| {
+                        d.managed_tooltip(|window, cx| {
+                            let keys = [(t("Outline (⌘⇧O)"), "outline"), (t("CLI Layout (⌘⇧L)"), "layout")].map(|(words, id)| crate::shortcuts::keyed(words, id));
+                            crate::workbench::tip(keys.join(" · "), window, cx)
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| on(this, key, window, cx)))
                     // A choice of the agents page's install step has an
                     // icon before its word, in the word's ink.
-                    .when_some(crate::agents_page::choice_icon(control, key), |d, icon| d.gap(px(4.)).child(Icon::default().path(turned(&format!("{control}-{key}"), icon, active)).with_size(seg_text + px(1.5))))
+                    .when_some(crate::agents_page::choice_icon(control, key), |d, icon| d.gap(px(4.)).child(match crate::agents_page::choice_agent(control, key) {
+                        // An agent's is its mark, in its color once chosen.
+                        Some(a) => agent_mark(a, seg_text + px(1.5), crate::look::reached(SharedString::from(format!("{control}-{key}")), active), &theme),
+                        None => Icon::default().path(turned(&format!("{control}-{key}"), icon, active)).with_size(seg_text + px(1.5)),
+                    }))
                     // A language has its flag before its name, in its
                     // own colors.
                     .when_some(flag_of(control, key), |d, flag| d.gap(px(6.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
@@ -9523,7 +9625,7 @@ impl Workbench {
                     // the two in their order, each by its icon.
                     .map(|d| match side_pair(control, key) {
                         Some(pair) => d.child(h_flex().gap(px(6.)).items_center().children(pair.iter().enumerate().map(|(i, (icon, word))| {
-                            h_flex().gap(px(4.)).items_center().when(i > 0, |d| d.child(div().pr(px(2.)).text_color(theme.muted_foreground).child("·"))).child(Icon::default().path(*icon).with_size(seg_text + px(1.))).child(t(word))
+                            h_flex().gap(px(4.)).items_center().when(i > 0, |d| d.child(div().pr(px(2.)).text_color(theme.muted_foreground).child("·"))).child(if icon.is_empty() { agent_mark(self.new_agent, seg_text + px(1.), crate::look::reached(SharedString::from(format!("{control}-{key}")), active), &theme) } else { Icon::default().path(*icon).with_size(seg_text + px(1.)) }).child(t(word))
                         }))),
                         None if control == "send-key" => d.child(key_text(&label)),
                         None => d.child(label),
@@ -10009,7 +10111,7 @@ impl Workbench {
                 swallow_click(window, cx);
                 this.pick_toggle(PickFor::Agent, cx);
             }))
-            .child(agent_icon(agent, px(13.), agent_color(agent, &theme)).flex_shrink_0())
+            .child(agent_mark(agent, px(13.), crate::look::reached("agent-control", agent_open), &theme).flex_shrink_0())
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(agent.display_name()))
             .child(Icon::new(if agent_open { IconName::ChevronUp } else { IconName::ChevronDown }).with_size(px(13.)).flex_shrink_0())
             .child(self.pick_mark(PickFor::Agent, cx));
@@ -10331,7 +10433,7 @@ impl Workbench {
                         h_flex()
                             .gap(px(6.))
                             .items_center()
-                            .when_some(*mark, |d, agent| d.child(agent_icon(agent, px(13.), agent_color(agent, &theme)).flex_shrink_0()))
+                            .when_some(*mark, |d, agent| d.child(agent_mark(agent, px(13.), if active { 1. } else { over(("pick-row", ix)) }, &theme).flex_shrink_0()))
                             .when_some(*flag, |d, flag| d.gap(px(8.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
                             .when_some(*icon, |d, (icon, tint)| d.gap(px(9.)).child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground))))
                             // A choice the agent shows in a color wears it
@@ -12174,6 +12276,7 @@ impl Workbench {
                 Page::Sessions => Some(self.sessions_scroll.bounds()),
                 Page::New => Some(self.home_scroll.bounds()),
                 Page::Agents => Some(self.agents_page_scroll.bounds()),
+                Page::Usage => Some(self.usage.scroll.bounds()),
             };
             if list.is_some_and(|b| b.contains(&e.position)) { Pane::Content } else { Pane::Still }
         } else {
@@ -12292,6 +12395,7 @@ impl Workbench {
                 Page::Sessions => self.sessions_scroll.set_offset(self.sessions_scroll.offset() + delta),
                 Page::New => self.home_scroll.set_offset(self.home_scroll.offset() + delta),
                 Page::Agents => self.agents_page_scroll.set_offset(self.agents_page_scroll.offset() + delta),
+                Page::Usage => self.usage.scroll.set_offset(self.usage.scroll.offset() + delta),
             },
             // Momentum left over from a card or sheet that has gone.
             // Begun on nothing the router scrolls: carried off it, it
@@ -12866,6 +12970,7 @@ impl Workbench {
             || self.file_ask.is_some()
             || self.pick.is_some()
             || self.menu.is_some()
+            || self.usage_card.is_some()
             || self.git_gate.is_some()
             || self.branch_ask.is_some()
             || self.branch_delete.is_some()
@@ -12894,6 +12999,9 @@ impl Workbench {
             cx.notify();
         } else if self.file_ask.is_some() {
             self.file_answer(crate::panels::FileAnswer::Cancel, window, cx);
+        } else if self.usage_card.is_some() {
+            self.usage_card = None;
+            cx.notify();
         } else if self.pick.is_some() {
             self.close_pick(cx);
         } else if self.dialog_seen.is_some() && self.term_open.is_none() && !self.search_open && self.lightbox.is_none() && self.menu.is_none() {
@@ -13604,7 +13712,13 @@ impl Workbench {
         // and nothing is cut through.
         let piece = |first: bool, what: AnyElement| h_flex().h(NOTICE_H).gap(px(8.)).items_center().when(!first, |d| d.child(bar())).child(what);
         let mut row = h_flex().min_w_0().h(NOTICE_H).flex_wrap().overflow_hidden().gap_x(px(8.)).items_center().font_family(theme.mono_font_family.clone());
-        let LimitsShown { context, windows, mut heads } = self.limits_shown()?;
+        let used = self.usage_piece(cx);
+        let LimitsShown { context, windows, mut heads } = match self.limits_shown() {
+            Some(shown) => shown,
+            None if used.is_some() => LimitsShown { context: None, windows: Vec::new(), heads: Vec::new() },
+            None => return None,
+        };
+        let alone = context.is_none() && windows.is_empty() && heads.is_empty();
         let ctx_known = context.is_some();
         if let Some(ctx_pct) = context {
             let ctx_color = if ctx_pct >= 85 { theme.danger } else if ctx_pct >= 70 { theme.warning } else { theme.success };
@@ -13635,6 +13749,10 @@ impl Workbench {
             row = row.child(piece(i == 0 && !ctx_known, figure));
         }
         row = head_at(row, total, total == 0, &mut heads);
+        // Last, since it is this session's own: nothing after it moves.
+        if let Some(used) = used {
+            row = row.child(piece(alone, used));
+        }
         Some(row)
     }
 
@@ -16121,6 +16239,11 @@ impl Workbench {
         if !paths.is_empty() {
             items.push((if paths.len() > 1 { phrase("Copy Paths") } else { phrase("Copy Path") }, MenuDo::CopyPath(paths.join("\n"))));
         }
+        if let [one] = of.as_slice() {
+            if let Some(folder) = self.refs.iter().find(|r| r.project() == *one).map(|r| r.folder().to_string()).filter(|f| !crate::beside::on() && self.usage_of_folder(f).is_some()) {
+                items.push((phrase("Usage"), MenuDo::Usage(folder)));
+            }
+        }
         items.push(("", MenuDo::Rule));
         // Pull, for those that are repositories with a remote to pull
         // from, in GitHub's purple, a group of its own.
@@ -16933,7 +17056,11 @@ impl Workbench {
         ];
         // One not begun has nothing to export.
         if !self.is_draft(&r.session_id) {
-            items.extend([("", MenuDo::Rule), (phrase("Export…"), MenuDo::ExportTalk(key.to_string()))]);
+            items.push(("", MenuDo::Rule));
+            if self.usage_lines(key).is_some() {
+                items.push((phrase("Usage"), MenuDo::SessionUsage(key.to_string())));
+            }
+            items.push((phrase("Export…"), MenuDo::ExportTalk(key.to_string())));
         }
         // A remote's folder is not one the file manager opens.
         if r.is_remote() {
@@ -16987,6 +17114,8 @@ impl Workbench {
                 }
                 self.open_term_panel_agent(window, cx);
             }
+            MenuDo::Usage(folder) => self.show_usage(Some(folder), cx),
+            MenuDo::SessionUsage(key) => self.usage_card = Some(usage_page::UsageCard { key, by: Bounds { origin: self.menu_gone.as_ref().map(|(m, _)| m.at).unwrap_or_default(), size: Default::default() } }),
             MenuDo::ExportTalk(key) => self.export_talk(&key, window, cx),
             MenuDo::CloseTab(key) => self.close_tab(&key, window, cx),
             MenuDo::Discard(paths) => self.ask_discard(paths, cx),
@@ -17389,7 +17518,10 @@ impl Workbench {
                     .child(hover_layer(light(("menu-item", ix))))
                     .child(crate::look::row_plate(6., (false, false)).bg((if theme.mode.is_dark() { theme.foreground.opacity(0.11) } else { theme.sidebar_accent }).opacity(over(("menu-item", ix)))))
                     .text_color(what.ink(&theme))
-                    .when(!bare, |d| d.child(Icon::default().path(what.icon()).with_size(px(icon_w)).text_color(what.ink(&theme)).flex_shrink_0()))
+                    .when(!bare, |d| {
+                        let ink = what.agent().map_or(what.ink(&theme), |a| toward(what.ink(&theme), agent_color(a, &theme), ("menu-item", ix)));
+                        d.child(Icon::default().path(what.icon()).with_size(px(icon_w)).text_color(ink).flex_shrink_0())
+                    })
                     .when(gone.is_none(), |d| d.on_click(cx.listener(move |this, _, window, cx| this.menu_pick(what.clone(), window, cx))))
                     .child(words),
             );
@@ -17759,22 +17891,22 @@ impl Workbench {
 
     /// The name of the page the page tab stands for.
     fn page_title(&self) -> &'static str {
-        if self.page_last == Page::Agents { t("Agents") } else { t("All Sessions") }
+        self.page_last.face().0
     }
 
-    /// All Sessions and Agents, as one control whose plate is on the page
+    /// All Sessions, Agents and Usage, as one control whose plate is on the page
     /// that shows, drawn as New Session is: the card of the other
     /// computers, with a square row a page inside it, its icon as that
     /// card's rows have theirs. The plate is that card's lit row; it
     /// slides from one page to the other, and fades in from a session's
     /// page or the new-session page and out to one. A segment's name and
     /// keys are its hover's label, since it shows an icon alone. A press
-    /// on the page that shows puts it away, as its tab's × does: the two
+    /// on the page that shows puts it away, as its tab's × does: they
     /// are toggles, one on at the most.
     ///
-    /// In the sidebar the two stand side by side; in the rail (`rail`)
-    /// one over the other on a quiet track, the card's ground with no
-    /// edge, so the pair reads as one control and not as two more
+    /// In the sidebar they stand side by side; in the rail (`rail`)
+    /// one over another on a quiet track, the card's ground with no
+    /// edge, so they read as one control and not as three more
     /// buttons. With the card's edge it was the one outlined box in a
     /// column of bare icons.
     fn nav_pair(&self, card_bg: Hsla, rail: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -17833,10 +17965,12 @@ impl Workbench {
                     }
                     if this.nav_on() == Some(i) {
                         this.close_page_tab(window, cx);
-                    } else if i == 0 {
-                        this.show_sessions(Scope::All, cx);
                     } else {
-                        this.show_agents(None, cx);
+                        match i {
+                            0 => this.show_sessions(Scope::All, cx),
+                            1 => this.show_agents(None, cx),
+                            _ => this.show_usage(None, cx),
+                        }
                     }
                 }))
                 .child(Icon::default().path(turned(id, icon, active)).with_size(px(if rail { 18. } else { 14. })))
@@ -17851,7 +17985,8 @@ impl Workbench {
         };
         let sessions = segment(0, if rail { "rail-sessions" } else { "nav-sessions" }, "icons/scroll.svg", crate::shortcuts::keyed(t("All Sessions (⌘L)"), "all-sessions"), cx);
         let agents = segment(1, if rail { "rail-agents" } else { "nav-agents" }, "icons/sparkles.svg", crate::shortcuts::keyed(t("Agents (⌘E)"), "agents"), cx);
-        let inside = div().relative().flex().gap(px(NAV_GAP)).children(plate).child(sessions).child(agents);
+        let usage = segment(2, if rail { "rail-usage" } else { "nav-usage" }, "icons/chart-bar.svg", crate::shortcuts::keyed(t("Usage (⌘⇧U)"), "usage"), cx);
+        let inside = div().relative().flex().gap(px(NAV_GAP)).children(plate).child(sessions).child(agents).child(usage);
         if rail {
             div().flex_shrink_0().rounded(px(RAIL_TRACK_R)).bg(card_bg).p(px(SIDE_CARD_PAD)).child(inside.flex_col())
         } else {
@@ -17869,7 +18004,7 @@ impl Workbench {
         let plate_bg = if dark { theme.secondary_active } else { theme.popover };
         let hover_bg = plate_bg.opacity(0.5);
         let close_bg = theme.border;
-        let active = matches!(self.page, Page::Sessions | Page::Agents);
+        let active = self.page.has_tab();
         let ghost = self.page_title().to_string();
         let dragged = self.drag_tab.as_deref() == Some(PAGE_TAB);
         h_flex()
@@ -17898,8 +18033,7 @@ impl Workbench {
                 let fg = if active { theme.foreground } else { theme.muted_foreground };
                 let weight = if active { FontWeight::MEDIUM } else { FontWeight::NORMAL };
                 let face = |page: Page| {
-                    let mark = if page == Page::Agents { "icons/sparkles.svg" } else { "icons/scroll.svg" };
-                    let name = if page == Page::Agents { t("Agents") } else { t("All Sessions") };
+                    let (name, mark) = page.face();
                     h_flex()
                         .size_full()
                         .gap(px(6.))
@@ -18605,6 +18739,11 @@ impl Workbench {
                 let list_n = list.len();
                 let mut sub = vec![crate::i18n::count(list_n, "{n} session", "{n} sessions")];
                 if let Some(c) = list.iter().map(|r| r.folder()).find(|c| !c.is_empty()) {
+                    // With all that is under its folder, on the project's
+                    // own row and with every agent listed.
+                    if let Some(n) = self.usage_of_folder(c).filter(|_| section != 1 && scope == Scope::All) {
+                        sub.push(tf("{n} tokens", &[("n", &crate::format::tokens(n))]));
+                    }
                     sub.push(place_words(c, &home));
                 }
                 let remote = list.first().and_then(|r| remote_name(r.folder()));
@@ -18944,15 +19083,21 @@ impl Workbench {
     /// is what its last drawing found, kept under `key`; found elsewhere, it
     /// is drawn again. `always` is a row built wherever it is, one with a
     /// field in it.
-    pub(crate) fn rows_placed(&self, key: &str, each: f32, gap: f32, len: usize, always: Option<usize>, cx: &mut Context<Self>, mut row: impl FnMut(&Self, usize, &mut Context<Self>) -> AnyElement) -> AnyElement {
+    pub(crate) fn rows_placed(&self, key: &str, each: f32, gap: f32, len: usize, always: Option<usize>, cx: &mut Context<Self>, row: impl FnMut(&Self, usize, &mut Context<Self>) -> AnyElement) -> AnyElement {
+        self.rows_placed_in(&self.sessions_scroll, key, each, gap, len, always, cx, row)
+    }
+
+    /// `rows_placed`, on the page `scroll` scrolls.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rows_placed_in(&self, scroll: &ScrollHandle, key: &str, each: f32, gap: f32, len: usize, always: Option<usize>, cx: &mut Context<Self>, mut row: impl FnMut(&Self, usize, &mut Context<Self>) -> AnyElement) -> AnyElement {
         let at = self.rows_at.borrow().get(key).copied();
         let each = each + gap;
-        let seen = file_view::scroll::sight(&self.sessions_scroll, at.unwrap_or(0.), each, len);
+        let seen = file_view::scroll::sight(scroll, at.unwrap_or(0.), each, len);
         // What opens or shuts over the list moves it for a moment before its
         // place is found again: a few rows more are there meanwhile.
         let seen = seen.start.saturating_sub(6)..(seen.end + 6).min(len);
         let seen = always.map_or(seen.clone(), |ix| seen.start.min(ix)..seen.end.max(ix + 1));
-        let (scroll, me, key) = (self.sessions_scroll.clone(), cx.entity().downgrade(), key.to_string());
+        let (scroll, me, key) = (scroll.clone(), cx.entity().downgrade(), key.to_string());
         let find = canvas(
             move |bounds, _, cx| {
                 let now = f32::from(bounds.top() - scroll.bounds().top() - scroll.offset().y);
@@ -19230,6 +19375,10 @@ impl Workbench {
         if r.archived {
             right.push(badge(t("archived"), theme.muted, theme.muted_foreground).into_any_element());
         }
+        // A panel beside another app has no band for the layout's button.
+        if crate::beside::on() && self.margin_buttons() && !self.folder_home_up() {
+            right.push(self.margin_button(false, cx));
+        }
         // The shell terminal is the panel at the right (`term_panel.rs`);
         // the person's own terminal app is on the session's menu.
         let (left, right) = self.strip_ends(right, cx);
@@ -19282,6 +19431,7 @@ impl Workbench {
                         .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(name.to_string())),
                 )
         });
+        let home = self.folder_home_up();
         // A panel beside another app is for the folder the host shows
         // already, so it has no line for it.
         let path_line = (!crate::beside::on()).then(|| h_flex()
@@ -19294,7 +19444,17 @@ impl Workbench {
             .border_t_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(h_flex().flex_1().min_w_0().justify_center().children(path_bar)));
+            // The outline's button and the layout's, where they are what
+            // is chosen, over the margins they are for; the path keeps the
+            // band's middle between them.
+            .map(|d| {
+                let shown = self.margin_buttons();
+                let moving = self.amount("margin-buttons", shown, cx);
+                let there = moving.unwrap_or(if shown { 1. } else { 0. });
+                let end = |outline: bool, cx: &mut Context<Self>| (there > 0. && !home).then(|| div().flex_shrink_0().opacity(there).child(self.margin_button(outline, cx)).when(!shown, |d| d.child(div().absolute().inset_0().occlude())));
+                let (left, right) = if self.outline_right() { (false, true) } else { (true, false) };
+                d.gap(px(4.)).children(end(left, cx)).child(h_flex().flex_1().min_w_0().justify_center().children(path_bar)).children(end(right, cx)).children(moving.map(|_| next_frame()))
+            }));
 
         let chat_font = crate::fonts::chat_family(&self.cfg.app.chat_font, cx);
         // The list is a view the window keeps between frames
@@ -19312,7 +19472,6 @@ impl Workbench {
         self.layout_seen(&key_of(&r), cx);
         let cli_live = self.cli_anim.filter(|(_, at, _)| at.elapsed() < crate::term_panel::CLI_ANIM);
         let list_view = if other || arriving.is_some() || cli_live.is_some() { conversation.into_any_element() } else { AnyView::from(conversation).cached(StyleRefinement::default().size_full()).into_any_element() };
-        let home = self.folder_home_up();
         // The list and its bar reach the pane's right edge, the words
         // kept in the column: in a narrow pane the column's room at the
         // right is the seam's, and the bar at the column's edge stood
@@ -19448,7 +19607,8 @@ impl Workbench {
         let waiting = self.waiting_kept.borrow().clone().filter(|_| waiting_on || waiting_moving.is_some()).map(|(said, where_, in_terminal, own, from)| {
             let pills: Vec<AnyElement> = (in_terminal && waiting_on)
                 .then(|| {
-                    tray::tray_pill("waiting-terminal", "icons/terminal.svg", if own { t("Show the terminal") } else { t("Open the terminal") }, Press::Primary, false, &theme)
+                    // The agent's CLI here, or the terminal app it is in.
+                    tray::tray_pill("waiting-terminal", if own { agent_icon_path(r.agent) } else { "icons/terminal.svg" }, if own { t("Show the terminal") } else { t("Open the terminal") }, Press::Primary, false, &theme)
                         .on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);
                             this.go_to_terminal(cx)
@@ -22065,7 +22225,7 @@ impl Workbench {
                         // itself otherwise.
                         if this.slash_key(SlashKey::Close, window, cx) {
                             cx.stop_propagation();
-                        } else if this.pick.is_some() || this.dialog_seen.is_some() || this.lightbox.is_some() || this.search_open || this.find_open || this.term_open.is_some() {
+                        } else if this.pick.is_some() || this.usage_card.is_some() || this.dialog_seen.is_some() || this.lightbox.is_some() || this.search_open || this.find_open || this.term_open.is_some() {
                             this.escape(window, cx);
                             cx.stop_propagation();
                         } else if this.escape_stops(cx) {
@@ -23235,6 +23395,14 @@ pub(crate) fn agent_icon_path(agent: AgentId) -> &'static str {
 /// the agent's own (`agent_color`), or the muted ink where it is quiet.
 pub fn agent_icon(agent: AgentId, size: Pixels, color: Hsla) -> Icon {
     Icon::default().path(agent_icon_path(agent)).with_size(size).text_color(color)
+}
+
+/// An agent's mark in something chosen or pressed: in the quiet ink at
+/// rest and in the agent's own color under the pointer, while it is the one
+/// chosen, and while what it opens shows. `lit` is how far it is from the
+/// one to the other (`look::over`, `look::reached`).
+pub(crate) fn agent_mark(agent: AgentId, size: Pixels, lit: f32, theme: &gpui_component::Theme) -> Icon {
+    agent_icon(agent, size, mix(theme.muted_foreground, agent_color(agent, theme), lit))
 }
 
 /// An agent's own color, its maker's (`look::agent_hex`), in its shade
@@ -24658,6 +24826,7 @@ impl Render for Workbench {
                 if this.branch_new.is_some() { this.branch_new_close(window, cx) } else { this.branch_new_open(None, window, cx) }
             }))
             .on_action(cx.listener(|this, _: &GoAgents, _, cx| this.show_agents(None, cx)))
+            .on_action(cx.listener(|this, _: &GoUsage, _, cx| this.show_usage(None, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_nearest(window, cx)))
             // Quit and Close Window ask first when a file has changes
             // not saved (`file_guard`).
@@ -24758,6 +24927,7 @@ impl Render for Workbench {
                                 Page::Sessions => this.child(self.render_sessions(cx)),
                                 Page::Session => this.child(self.render_detail(window, cx)),
                                 Page::Agents => this.child(self.render_agents(window, cx)),
+                                Page::Usage => this.child(self.render_usage(cx)),
                             })
                             .when(!crate::beside::on(), |d| d.child(card_corners(CARD_R, theme.title_bar))),
                     ),
@@ -24790,6 +24960,7 @@ impl Render for Workbench {
             .child(gpui::leaving("file-ask", MENU_OUT, self.file_ask.is_some().then(|| self.render_file_ask(window, cx))))
             .child(sheet("discard-ask", self.discard_ask.is_some().then(|| self.render_discard_ask(cx))))
             .child(sheet("manage-ask", self.manage_ask.is_some().then(|| self.render_manage_ask(cx))))
+            .child(sheet("usage-card", self.usage_card.clone().and_then(|c| self.render_usage_card(&c, window, cx))))
             .child(sheet("open-ask", self.open_ask.is_some().then(|| self.render_open_ask(cx))))
             // A menu or a list opened in the settings window is drawn
             // there (`render_settings`).

@@ -4311,6 +4311,7 @@ dependencies = [
  "file-core",
  "image",
  "libc",
+ "memchr",
  "notify",
  "portable-pty",
  "regex",

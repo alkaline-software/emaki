@@ -164,6 +164,10 @@ pub struct AppConfig {
     /// The margin of the conversation the outline is in, `left` or
     /// `right`; the layout switch is in the other.
     pub outline_side: String,
+    /// What opens the outline and changes the layout beside their keys:
+    /// `handles` (the margins' seams), `buttons` (at the ends of the path's
+    /// band) or `hidden`, neither.
+    pub margin_controls: String,
     /// The keys chosen for the window's commands in place of their own,
     /// by the command (`shortcuts.rs` in the app), each as gpui writes
     /// a keystroke (`cmd-shift-s`). A command not named has its own.
@@ -172,7 +176,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, notify: false, dock_count: true, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, notify: false, dock_count: true, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), margin_controls: "handles".into(), shortcuts: Default::default() }
     }
 }
 

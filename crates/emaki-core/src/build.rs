@@ -810,6 +810,9 @@ struct RoundBuilder {
     effort: Option<String>,
     /// The call of the shell command whose output comes next.
     shell: Option<String>,
+    /// The reply whose tokens were counted last. Claude Code writes one as
+    /// a row a block, each with the numbers of the whole of it.
+    counted: String,
 }
 
 impl RoundBuilder {
@@ -1697,7 +1700,12 @@ fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, cwd: &str, sess
     if let Some(effort) = row.get("effort").and_then(Value::as_str).filter(|e| !e.is_empty()) {
         b.effort = Some(effort.to_string());
     }
-    let usage = Usage::from_raw(message.and_then(|m| m.get("usage")));
+    let id = message.and_then(|m| m.get("id")).and_then(Value::as_str).unwrap_or("");
+    let said = !id.is_empty() && b.counted == id;
+    if !said {
+        b.counted = id.into();
+    }
+    let usage = if said { Usage::default() } else { Usage::from_raw(message.and_then(|m| m.get("usage"))) };
     session.usage.add(&usage);
     let context = usage.input_tokens + usage.cache_read + usage.cache_write;
     if context > 0 {

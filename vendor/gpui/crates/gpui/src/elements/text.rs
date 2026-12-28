@@ -714,17 +714,48 @@ impl TextMeasure {
             // Taking a wrapper from the pool locks it twice and moves its
             // character width cache around, so only do it when truncating.
             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
+            // Which characters fit is told by each one's advance in the text's own
+            // font, and they are drawn in their runs': a Chinese comma, an
+            // ellipsis, is half as wide in one as in the other. What was kept is
+            // shaped, and cut again by as much as it went past its room, or the
+            // ellipsis itself was what the room cut away. (Studio addition.)
+            let shaped = |text: &SharedString, runs: &[TextRun], wrap: Option<Pixels>| {
+                window
+                    .text_system()
+                    .shape_text(text.clone(), font_size, runs, wrap, None)
+                    .log_err()
+                    .unwrap_or_default()
+            };
             if let Some(max_lines) = text_style.line_clamp
                 && let Some(wrap_width) = wrap_width
             {
-                line_wrapper.truncate_wrapped_line(
+                let mut cut = line_wrapper.truncate_wrapped_line(
                     text.clone(),
                     wrap_width,
                     max_lines,
                     &truncation_affix,
                     &runs,
                     truncate_from,
-                )
+                );
+                for _ in 0..4 {
+                    let rows = |cut: &(SharedString, Cow<'_, [TextRun]>)| {
+                        let lines = shaped(&cut.0, &cut.1, Some(wrap_width));
+                        lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>()
+                    };
+                    if truncate_from != TruncateFrom::End || cut.0 == *text || rows(&cut) <= max_lines {
+                        break;
+                    }
+                    line_wrapper.spare += font_size / 2.;
+                    cut = line_wrapper.truncate_wrapped_line(
+                        text.clone(),
+                        wrap_width,
+                        max_lines,
+                        &truncation_affix,
+                        &runs,
+                        truncate_from,
+                    );
+                }
+                cut
             } else if let Some(unclipped) = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, None, None)
@@ -741,13 +772,26 @@ impl TextMeasure {
                 // already measured untruncated this frame.
                 (text.clone(), Cow::Borrowed(runs.as_slice()))
             } else {
-                line_wrapper.truncate_line(
-                    text.clone(),
-                    truncate_width,
-                    &truncation_affix,
-                    &runs,
-                    truncate_from,
-                )
+                let mut room = truncate_width;
+                let mut cut = (text.clone(), Cow::Borrowed(runs.as_slice()));
+                for _ in 0..5 {
+                    cut = line_wrapper.truncate_line(
+                        text.clone(),
+                        room,
+                        &truncation_affix,
+                        &runs,
+                        truncate_from,
+                    );
+                    let past = shaped(&cut.0, &cut.1, None)
+                        .iter()
+                        .map(|line| line.size(line_height).width - truncate_width)
+                        .fold(Pixels::ZERO, Pixels::max);
+                    if past <= Pixels::ZERO || room <= Pixels::ZERO {
+                        break;
+                    }
+                    room -= past.max(font_size / 8.);
+                }
+                cut
             }
         } else {
             (text.clone(), Cow::Borrowed(runs.as_slice()))

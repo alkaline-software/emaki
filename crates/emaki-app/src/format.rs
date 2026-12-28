@@ -112,6 +112,39 @@ pub fn day(mtime: f64) -> String {
     }
 }
 
+/// Where a number's decimals begin, in the person's language.
+fn point() -> char {
+    if matches!(crate::i18n::lang(), "de" | "es" | "fr") { ',' } else { '.' }
+}
+
+/// A count of tokens, short: "840", "12.4k", "3.05M", "1.20B", in
+/// three figures.
+pub fn tokens(n: u64) -> String {
+    let (mut v, mut unit) = (n as f64, 0);
+    // What rounds to a thousand of one is one of the next.
+    while v >= if unit == 0 { 1000. } else { 999.5 } && unit < 4 {
+        v /= 1000.;
+        unit += 1;
+    }
+    if unit == 0 {
+        return n.to_string();
+    }
+    let places = if v < 9.995 { 2 } else if v < 99.95 { 1 } else { 0 };
+    let out = format!("{v:.places$}");
+    format!("{}{}", out.replace('.', &point().to_string()), ["", "k", "M", "B", "T"][unit])
+}
+
+/// Dollars: "$0.42", "$12.30", "$1,284"; under a cent, "<$0.01".
+pub fn dollars(v: f64) -> String {
+    if v > 0. && v < 0.005 {
+        return format!("<$0{}01", point());
+    }
+    if v >= 999.995 {
+        return format!("${}", thousands(v.round() as usize));
+    }
+    format!("${}", format!("{v:.2}").replace('.', &point().to_string()))
+}
+
 /// A count with its thousands set apart as the person's language sets
 /// them: 1257 is "1,257", "1.257" in German and Spanish, "1 257" in French.
 pub fn thousands(n: usize) -> String {
@@ -129,4 +162,25 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_said_in_three_figures() {
+        let all = [(0, "0"), (999, "999"), (1000, "1.00k"), (1234, "1.23k"), (12_400, "12.4k"), (386_200, "386k"), (999_499, "999k"), (999_500, "1.00M"), (3_050_000, "3.05M"), (99_960_000, "100M"), (14_995_948_918, "15.0B"), (1_204_000_000, "1.20B"), (2_000_000_000_000, "2.00T")];
+        for (n, said) in all {
+            assert_eq!(tokens(n), said, "{n}");
+        }
+    }
+
+    #[test]
+    fn dollars_have_cents_until_a_thousand() {
+        let all = [(0., "$0.00"), (0.004, "<$0.01"), (0.42, "$0.42"), (999.99, "$999.99"), (999.996, "$1,000"), (12_284.4, "$12,284")];
+        for (v, said) in all {
+            assert_eq!(dollars(v), said, "{v}");
+        }
+    }
 }

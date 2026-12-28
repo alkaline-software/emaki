@@ -42,7 +42,7 @@ use workbench::{Workbench, COMPOSER_CONTEXT, FIND_CONTEXT, KEY_CONTEXT, SEARCH_C
 
 actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, About, CheckUpdates, ShowShortcuts, ReleaseNotes, ReportProblem]);
 
-pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, GoAgents, GoHome, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
+pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, GoAgents, GoHome, GoSessions, GoUsage, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
 
 fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // The commands whose keys Settings, Shortcuts, changes, first: a
@@ -197,6 +197,7 @@ fn app_menus() -> Vec<Menu> {
             MenuItem::action(t("Home"), GoHome),
             MenuItem::action(t("All Sessions"), GoSessions),
             MenuItem::action(t("Agents"), GoAgents),
+            MenuItem::action(t("Usage"), GoUsage),
             MenuItem::action(t("Search"), ToggleSearch),
             MenuItem::separator(),
             MenuItem::action(t("Find in Conversation"), FindInPage),

@@ -83,6 +83,15 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every rollout in Codex's home at `home`, its archived ones too.
+pub fn rollouts(home: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for root in CodexAdapter::at(home.to_path_buf()).roots {
+        walk(&root, &mut all);
+    }
+    all
+}
+
 impl Adapter for CodexAdapter {
     fn id(&self) -> AgentId {
         AgentId::Codex

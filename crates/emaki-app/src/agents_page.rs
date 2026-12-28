@@ -100,9 +100,22 @@ pub(crate) struct AgentSwap {
 /// The way of installing that is a download and not a command.
 const DOWNLOAD: &str = phrase("Download");
 
+/// The agent a choice is of, where it is one's: who suggests what comes next,
+/// and who builds an agent.
+pub(crate) fn choice_agent(control: &str, key: &str) -> Option<AgentId> {
+    match control {
+        "suggest-from" => Some(if key == "codex" { AgentId::Codex } else { AgentId::ClaudeCode }),
+        "harness-builder" => AgentId::parse(key),
+        _ => None,
+    }
+}
+
 /// The icon before a choice of the install step: a system's, or a
 /// way's, by what does the installing. None for any other control.
 pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
+    if let Some(agent) = choice_agent(control, key) {
+        return Some(crate::workbench::agent_icon_path(agent));
+    }
     if control == "agent-os" {
         return Some(match key {
             "mac" => "icons/os/mac.svg",
@@ -112,6 +125,9 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
     }
     // Settings: what each choice is.
     let is = match (control, key) {
+        ("margin-controls", "handles") => Some("icons/separator-vertical.svg"),
+        ("margin-controls", "buttons") => Some("icons/pointer.svg"),
+        ("margin-controls", _) => Some("icons/eye-off.svg"),
         ("file-view", "rendered") => Some("icons/eye.svg"),
         ("file-view", _) => Some("icons/file-code.svg"),
         ("settings-pages-shortcuts", "file") => Some("icons/file-text.svg"),
@@ -121,8 +137,6 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
         ("settings-pages-fonts", "size") => Some("icons/a-large-small.svg"),
         ("settings-pages-fonts", _) => Some("icons/typography.svg"),
         ("settings-pages-shortcuts", _) => Some("icons/app-window.svg"),
-        ("suggest-from", "codex") => Some(crate::workbench::agent_icon_path(AgentId::Codex)),
-        ("suggest-from", _) => Some(crate::workbench::agent_icon_path(AgentId::ClaudeCode)),
         _ => None,
     };
     if is.is_some() {
@@ -134,10 +148,6 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
             "dark" => "icons/moon.svg",
             _ => "icons/device-desktop.svg",
         });
-    }
-    // Who builds an agent: each by its mark, in the pill's ink.
-    if control == "harness-builder" {
-        return emaki_core::model::AgentId::parse(key).map(crate::workbench::agent_icon_path);
     }
     if control == "harness-way" {
         return Some(if key == "build" { "icons/hammer.svg" } else { "icons/terminal.svg" });

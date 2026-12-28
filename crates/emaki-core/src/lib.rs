@@ -51,6 +51,7 @@ pub mod terminal;
 pub mod transcript;
 pub mod trash;
 pub mod update;
+pub mod usage;
 pub mod watcher;
 pub mod workshop;
 pub mod you;

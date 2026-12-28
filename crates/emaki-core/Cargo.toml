@@ -29,6 +29,9 @@ portable-pty = "0.9"
 # Which lines of a file differ from what git has, for the marks beside
 # the file's editor. Already in the tree by way of other crates.
 similar = "2"
+# A line of a transcript with a count in it, found without parsing the rest
+# (`usage.rs`). In the tree already, by way of regex.
+memchr = "2"
 
 # A fetched font's pack: its sum, and the zip it is (`faces.rs`).
 sha2 = "0.10"

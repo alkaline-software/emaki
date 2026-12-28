@@ -513,7 +513,14 @@ pub fn dialog_on_screen(agent: AgentId, text: &str) -> Option<Dialog> {
     match agent {
         AgentId::ClaudeCode => driver::dialog_on_screen(text),
         AgentId::Antigravity => agy_trust(text).or_else(|| numbered_dialog(text, '>')),
-        AgentId::Codex => codex_box(text).map_or_else(|| numbered_dialog(text, '›'), |asked| numbered_dialog(&asked, '›')),
+        AgentId::Codex => match codex_box(text) {
+            Some(asked) => numbered_dialog(&asked, '›'),
+            // Over its foot stands its input, or a question with the keys that
+            // take a choice under it. With no such keys a list there is a
+            // reply's, or the person's own on its way out.
+            None if codex_footer(text).is_some() && !text.lines().any(|l| { let l = strip_sgr(l).trim().to_lowercase(); l.starts_with("enter ") || l.starts_with("press enter ") }) => None,
+            None => numbered_dialog(text, '›'),
+        },
         AgentId::Pi(_) => pi_dialog(text),
     }
 }
@@ -1670,6 +1677,25 @@ mod tests {
         assert_eq!(mode_on_screen(AgentId::Codex, &format!("{up}      Plan mode (⇧tab to cycle)"), &[]).as_deref(), Some("plan"));
         let locked = "› Say hi.\n• Hi!\n  🔒  This conversation is open in another app        r to retry\n   r retry   f fork   ←/esc command center   ⌃c/q exit";
         assert_eq!(held_on_screen(AgentId::Codex, locked), Held::Other);
+    }
+
+    #[test]
+    fn a_list_typed_in_the_input_is_no_question() {
+        let foot = "  GPT-6-Luna low · /tmp/cdx1\n  ← for agents · ? for shortcuts";
+        let (lead, bare) = ("› Two things:\n  1. count the tokens\n  2. a button", "› 1. count the tokens\n  2. a button");
+        for typed in [lead, bare] {
+            for screen in [format!("• Done, as you asked.\n\n{typed}\n{foot}"), format!("• Done, as you asked.\n\n{RULE96}\n{typed}\n{RULE96}\n{foot}")] {
+                assert_eq!(dialog_on_screen(AgentId::Codex, &screen), None, "{screen}");
+                assert_eq!(held_on_screen(AgentId::Codex, &screen), Held::Other);
+                assert_eq!(prompt_on_screen(AgentId::Codex, &screen), Some(false), "{screen}");
+            }
+        }
+        // Nor is one in a reply over an empty input.
+        assert_eq!(dialog_on_screen(AgentId::Codex, &format!("• Here:\n  1. alpha\n  2. beta\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{foot}")), None);
+        for typed in ["> Two things:\n  1. count the tokens\n  2. a button", "> 1. count the tokens\n  2. a button"] {
+            let screen = format!("  Done.\n\n{RULE96}\n{typed}\n{RULE96}\n  ? for shortcuts");
+            assert_eq!(dialog_on_screen(AgentId::Antigravity, &screen), None, "{screen}");
+        }
     }
 
     #[test]

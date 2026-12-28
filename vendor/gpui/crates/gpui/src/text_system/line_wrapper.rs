@@ -34,6 +34,9 @@ pub struct LineWrapper {
     pub(crate) font_size: Pixels,
     char_widths: CharWidthCache,
     text_buffer: String,
+    /// Room kept beside the truncation affix: how far words cut short went past
+    /// theirs as they were shaped (`TextMeasure::measure`). (Studio addition.)
+    pub(crate) spare: Pixels,
 }
 
 /// Cached character widths for one font and size.
@@ -67,6 +70,7 @@ impl LineWrapper {
             font_size,
             char_widths,
             text_buffer: String::new(),
+            spare: px(0.),
         }
     }
 
@@ -125,6 +129,7 @@ impl LineWrapper {
             text_system,
             font_id,
             font_size,
+            spare: _,
         } = self;
         text.clear();
         text.push_str(after.map_or("", |(before, _)| before));
@@ -277,7 +282,8 @@ impl LineWrapper {
         let suffix_width = truncation_affix
             .chars()
             .map(|c| self.width_for_char(c))
-            .fold(px(0.0), |a, x| a + x);
+            .fold(px(0.), |a, x| a + x)
+            + self.spare;
         let mut truncate_ix = 0;
 
         match truncate_from {
@@ -416,7 +422,8 @@ impl LineWrapper {
         let affix_width: Pixels = truncation_affix
             .chars()
             .map(|c| self.width_for_char(c))
-            .sum();
+            .fold(px(0.), |a, x| a + x)
+            + self.spare;
 
         let mut width = px(0.);
         let mut line = 0usize;

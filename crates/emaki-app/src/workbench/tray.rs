@@ -183,7 +183,7 @@ impl Workbench {
             Held::Covered(name) if name.is_empty() => (tf("something is open over {agent}'s input", &[("agent", &agent)]), Some(("icons/arrow-left.svg", t("Back to the input")))),
             Held::Covered(name) => (tf("“{what}” is open over {agent}'s input", &[("what", name), ("agent", &agent)]), Some(("icons/arrow-left.svg", t("Back to the input")))),
             Held::Asked => (tf("it goes once {agent}'s question is answered", &[("agent", &agent)]), None),
-            Held::Other => (tf("{agent} is not at its input", &[("agent", &agent)]), Some(("icons/terminal.svg", t("Show the terminal")))),
+            Held::Other => (tf("{agent} is not at its input", &[("agent", &agent)]), Some((agent_icon_path(r.agent), t("Show the terminal")))),
         };
         let sid = r.session_id.clone();
         let covered = matches!(held, Held::Covered(_));
@@ -773,7 +773,7 @@ impl Workbench {
         // way past it.
         if p.in_terminal() {
             pills.push(
-                tray_pill(SharedString::from(format!("terminal-{}", p.request_id)), "icons/terminal.svg", t("Show the terminal"), Press::Primary, leaving, &theme)
+                tray_pill(SharedString::from(format!("terminal-{}", p.request_id)), agent_icon_path(r.agent), t("Show the terminal"), Press::Primary, leaving, &theme)
                     .when(!leaving, |b| {
                         b.on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);

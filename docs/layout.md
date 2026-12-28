@@ -16,6 +16,7 @@ crates/emaki-core/        everything without a window
   src/browse.rs              a folder of any computer for the opening panel: what it holds, each one's size and when it was changed, in the order a person reads names; a new folder made there
   src/render_md.rs store.rs  model -> CommonMark on disk
   src/search.rs              FTS5 over every item, ~/.alkaline/emaki/search.db
+  src/usage.rs               the tokens every session used, in the same database, and their price (`prices.json`)
   src/cli.rs                 every agent's session as its own CLI: how each is started and resumed, how its screen is read, its commands, a new session's id
   src/driver.rs              Claude Code's screen readers, and its headless `claude -p` child on stream-json where the setting chooses it
   src/codex.rs               what Codex's app server says with no model called: its models, modes and catalog, archiving a session
@@ -58,6 +59,7 @@ crates/emaki-app/         the window
   src/workbench/away.rs      what is told while another app is in front: notifications, the number on the Dock icon (docs/window.md, Told while away)
   src/workbench/export_talk.rs  a conversation made into a file (docs/conversation.md, Export)
   src/workbench/notice.rs    a notice where there is no composer to say it under, and what is said of a setting or a link that did not go
+  src/workbench/usage_page.rs  what was used: the page, and a session's card
   src/workbench/folder_home.rs  a panel's home beside another app: the folder's sessions over the composer (`docs/beside.md`)
   src/workbench/probe.rs     a probe copy steered while it runs, and its trace (docs/probing.md, A copy steered live)
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note

@@ -1,6 +1,6 @@
 # Core
 
-About `crates/emaki-core/src/`: `paths.rs`, `adapters/`, `archive.rs`, `search.rs`, `explain.rs`, and the `bench` command.
+About `crates/emaki-core/src/`: `paths.rs`, `adapters/`, `archive.rs`, `search.rs`, `usage.rs`, `explain.rs`, and the `bench` command.
 
 ## Rules
 
@@ -166,6 +166,20 @@ A `statusLine` command cannot block anything: if it fails, the terminal's line g
 ## Search
 
 `~/.alkaline/emaki/search.db`, FTS5, one document per item (a prompt, a reply paragraph, a thought, a tool call): coarser and a hit in a long session says nothing about where to look, finer and snippets lose context. A hit is a matching document, not a term occurrence. Sync is incremental on (size, mtime), on its own thread. A session is read whole to be indexed, so in the app one still being written waits its turn (`sync_paced`): indexed at most once a minute while its file changes and as soon as it has been still for ten seconds. An agent at work writes every few seconds, and a session of 249 MB was parsed whole that often. A trailing `*` survives the quoting as a prefix match. A session that grew has only its new and changed documents written, found by `places` (which rows of `docs` are whose, since `docs` can be asked by its words alone); `placed` says whether an Emaki from before `places` has written the session since, and then its rows are looked for once in the whole of it.
+
+## Tokens
+
+`usage.rs`: what every session used, by day (the person's clock) and by model, counted from the agents' own transcripts, and what it would cost at the makers' API prices. No model is asked and nothing is sent.
+
+- **Where and when.** In `search.db`, in tables of its own (`tok_*`), which the search index's schema and an older Emaki on the same file leave alone. The search thread counts first, at each news of the sessions, unpaced: a file's new end is all that is read (`tok_files.at`), a line without a count in it is never parsed, and at rest nothing runs. A file that grew is told from one written anew by the 4 KB before where the last read ended; a shorter piece is no test, since every row ends in the same few fields.
+- **One request, once.** Claude Code writes a reply as a row a block, each with the usage of the whole: a reply counts once by its message's and its request's ids, with its highest numbers (`State::take`, which holds the last few over two reads). A request made in several passes (`usage.iterations`) is each of them on its own model, since its own numbers are the last pass's alone.
+- **A copy counts for the session it was made in.** A fork, a resume into a new file and a background session begin with another's rows (`tok_calls` says whose each request is, `tok_copies` who holds copies of whose). The sessions are read oldest first for this. When the first one is gone, the ones holding its rows are read again and have them. A session that went on under another id (`continued_in`) is counted as that one.
+- **Subagents are their session's**: Claude Code's files under `subagents/`, Codex's rollouts by `parent_thread_id`, the Antigravity CLI's conversations by the ids their parent names.
+- **Codex's counts are running totals**, with what the cache gave and took inside `input_tokens`: what is added is what they grew by. Where they fall they began again, and a fork's first row is its parent's total and its own last request, so only the request is its.
+- **One number, and four.** "Tokens" is input, output and what was written to the cache (`Tokens::total`, as `Usage::total` in the model); what the cache gave again is a line of its own, since every request reads the whole of what is cached. An agent that writes no counts has none, and nothing is said of it: never a zero.
+- **Dollars** are `prices.json`, a line a model with the day it was looked up and the makers' pages it is from. A model is priced by its exact name, less a provider before it, a date or an effort after it. Reading from the cache and writing to it for minutes or for hours each have their price, a prompt past a length can cost more (each request by its own, so a line keeps which lengths its prompts were past, `LENGTHS`), fast mode and a request kept in the United States multiply it, and `from` is a price that begins on a day. A model not in the file is left out of the sum and named beside it. Searches of the web and what an agent asks beside the conversation (a title, a suggestion) are in no transcript: Claude Code's own estimate (`cost-state`) is a little higher.
+- **A folder's sum** (`report`) is its sessions' and those of every folder under it, at any depth, each once, by where the folder is now. Among all projects the home, what holds it, and its Documents, Desktop and Downloads are their own sessions alone (`is_shelf`), or one of them would be the only row.
+- `emaki-core usage [<folder>] [--sessions]` prints it all.
 
 ## Opening time
 

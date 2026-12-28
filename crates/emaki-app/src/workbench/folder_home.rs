@@ -346,7 +346,7 @@ impl Workbench {
         let busy = self.manage_busy || n == 0;
         // The buttons give up their words where those would not fit.
         let wide = |s: &str| s.chars().map(|c| if c as u32 > 0x2E7F { 13. } else { 7.2 }).sum::<f32>();
-        let room = f32::from(self.conv_bounds.get().size.width) - 48. - 2. * f32::from(crate::panels::SEAM_ROOM);
+        let room = f32::from(self.conv_bounds.get().size.width) - 48. - 2. * self.seam_room();
         let worded = wide(&said) + wide(t("Archive")) + wide(t("Delete")) + 196. <= room.min(f32::from(CONTENT_W));
         let pill = |id: &'static str, icon: &'static str, word: &'static str, kind: Press, off: bool, what: ManageDo, cx: &mut Context<Self>| {
             choice_pill(id, icon, if worded { word } else { "" }, kind, off, &theme).when(!worded, |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(word, window, cx))).when(!off, |d| {

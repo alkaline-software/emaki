@@ -120,6 +120,8 @@ pub enum HubEvent {
     Explained { call_id: String, text: String },
     /// The update check, the download and the install, as they go.
     Update(UpdateEvent),
+    /// The tokens every session used, as they are counted.
+    Tokens(Arc<emaki_core::usage::Book>),
     /// A folder's commands are in (`commands_for` answers now), and with
     /// them what the agent offers (`options_for`).
     Commands,
@@ -256,6 +258,7 @@ struct Standing {
     links: HashMap<String, emaki_core::remote::LinkStatus>,
     /// The folders moved and gone.
     folders: Option<emaki_core::moves::Survey>,
+    tokens: Option<Arc<emaki_core::usage::Book>>,
 }
 
 impl Hub {
@@ -408,6 +411,9 @@ impl Hub {
             }
             if let Some(survey) = &standing.folders {
                 self.send(HubEvent::Folders(survey.clone()));
+            }
+            if let Some(book) = &standing.tokens {
+                self.send(HubEvent::Tokens(book.clone()));
             }
         }
         *self.cfg.write().unwrap_or_else(|e| e.into_inner()) = cfg;
@@ -644,11 +650,25 @@ impl Hub {
             .ok();
     }
 
-    fn spawn_search(&self, rx: mpsc::Receiver<Vec<SessionRef>>) {
+    fn spawn_search(self: &Arc<Self>, rx: mpsc::Receiver<Vec<SessionRef>>) {
+        let hub = Arc::clone(self);
         thread::Builder::new()
             .name("emaki-search".into())
             .spawn(move || {
                 let Ok(mut index) = SearchIndex::open() else { return };
+                // The tokens are counted on the same news, and first: only
+                // what is new in a file is read for them, however busy its
+                // session is.
+                let mut usage = emaki_core::usage::Usage::open().ok();
+                let told = |book: &emaki_core::usage::Book| {
+                    let book = Arc::new(book.clone());
+                    let mut standing = hub.standing.lock().unwrap_or_else(|e| e.into_inner());
+                    standing.tokens = Some(book.clone());
+                    hub.send(HubEvent::Tokens(book));
+                };
+                if let Some(u) = &usage {
+                    told(u.book());
+                }
                 // A session still being written waits its turn
                 // (`SearchIndex::sync_paced`); while one waits, the index
                 // looks again every few seconds with no new request.
@@ -667,12 +687,18 @@ impl Hub {
                             Err(_) => break,
                         }
                     };
+                    let news = got.is_some();
                     if let Some(newest) = got {
                         refs = newest;
                     }
                     // Only the newest request matters.
                     while let Ok(newer) = rx.try_recv() {
                         refs = newer;
+                    }
+                    if let Some(u) = usage.as_mut().filter(|_| news) {
+                        if u.sync(&refs) {
+                            told(u.book());
+                        }
                     }
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.);
                     waiting = index.sync_paced(&refs, now).deferred > 0;
@@ -1888,7 +1914,11 @@ impl Hub {
             if typed && emaki_core::cli::prompt_on_screen(agent, &pty.styled()) == Some(false) {
                 match self.press_return(agent, &pty, text)? {
                     Pressed::Sent => return Ok(()),
-                    Pressed::Over => continue,
+                    // Looked at again a moment later, not as fast as it can be.
+                    Pressed::Over => {
+                        thread::sleep(look);
+                        continue;
+                    }
                 }
             }
             // The screen follows a paste within a frame or two; looked at

@@ -1790,7 +1790,6 @@ impl Workbench {
         let enter_sends = self.cfg.app.send_key == "enter";
         let send = div().w(CONTROL_W).child(self.segmented("send-key", vec![("cmd-enter", "⌘↩".into(), None), ("enter", "↩".into(), None)], if enter_sends { "enter" } else { "cmd-enter" }, Rc::new(|this, key, _, cx| this.set_send_key(key, cx)), cx)).into_any_element();
         let send_note = key_text_wrap(if enter_sends { t("⇧↩ for a new line") } else { t("↩ or ⇧↩ for a new line") }).into_any_element();
-        let live_markdown = self.switch("live-markdown", self.cfg.app.live_markdown, Rc::new(|this, on, _, cx| this.set_writing(|a| a.live_markdown = on, cx)), cx);
         vec![
             group(
                 None,
@@ -1798,7 +1797,6 @@ impl Workbench {
                 vec![
                     line(t("Fold runs of tool calls"), Some(div().child(t("Three or more in a row show as one row that opens.")).into_any_element()), fold, &theme),
                     line(t("Send with"), Some(send_note), send, &theme),
-                    line(t("Live markdown"), None, live_markdown, &theme),
                 ],
                 &theme,
             ),
@@ -1806,8 +1804,8 @@ impl Workbench {
         ]
     }
 
-    /// Writing: the check on what is typed and its language, capitals, and
-    /// what comes next.
+    /// Writing: the check on what is typed and its language, capitals, how
+    /// its markdown is drawn, and what comes next.
     fn writing_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         self.suggest_ask(cx);
@@ -1824,6 +1822,8 @@ impl Workbench {
         // Said only where a choice does nothing: off a Mac.
         let language_note = (!crate::sys::SYSTEM_SPELLING).then(|| div().child(t("Spanish, French and German are checked on a Mac only.")).into_any_element());
         let capitals = self.switch("auto-capitalize", app.auto_capitalize, Rc::new(|this, on, _, cx| this.set_writing(|a| a.auto_capitalize = on, cx)), cx);
+
+        let live_markdown = self.switch("live-markdown", app.live_markdown, Rc::new(|this, on, _, cx| this.set_writing(|a| a.live_markdown = on, cx)), cx);
 
         let whose = crate::copilot::agent_of(&self.cfg);
         let suggest = self.switch("suggest-on", app.suggest, Rc::new(|this, on, _, cx| this.set_suggest(on, None, cx)), cx);
@@ -1844,7 +1844,7 @@ impl Workbench {
         let agent = if whose == ::copilot::Agent::Codex { AgentId::Codex } else { AgentId::ClaudeCode };
         let model = crate::branches::small_pill("suggest-model", "icons/cube.svg", self.helper_model_name(agent), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.settings_go("agents", cx))).into_any_element();
         vec![
-            group(None, None, vec![line(t("Check spelling and grammar"), None, check, &theme), line(t("Language"), language_note, language, &theme), line(t("Auto-capitalization"), None, capitals, &theme)], &theme),
+            group(None, None, vec![line(t("Check spelling and grammar"), None, check, &theme), line(t("Language"), language_note, language, &theme), line(t("Auto-capitalization"), None, capitals, &theme), line(t("Live markdown"), None, live_markdown, &theme)], &theme),
             group(
                 Some(t("Suggestions").into()),
                 trouble,
@@ -1890,6 +1890,7 @@ impl Workbench {
         let w: f32 = if room > 0. { room.clamp(440., 568.) } else { 568. };
         const H: f32 = 150.;
         const STRIP: f32 = 20.;
+        const BAND: f32 = 15.;
         const SIDE: f32 = 96.;
         const COL: f32 = 168.;
         let col_l = SIDE + (w - 2. * SIDE - COL) / 2.;
@@ -1916,9 +1917,19 @@ impl Workbench {
                 .child(div().text_size(px(10.5)).child(words))
         };
         let strip_icon = |x: f32, icon: &'static str| div().absolute().top(px(5.)).left(px(x)).text_color(ink).child(Icon::default().path(icon).with_size(px(10.)));
+        // What opens the two: the seams, the band's buttons, or nothing
+        // drawn. Each fades where it stands as another is chosen.
+        let handles = self.margin_handles();
+        let handles_k = self.amount("picture-handles", handles, cx);
+        let buttons_k = self.amount("picture-buttons", self.margin_buttons(), cx);
+        if handles_k.is_some() || buttons_k.is_some() {
+            window.request_animation_frame();
+        }
+        let handles_k = handles_k.unwrap_or(if handles { 1. } else { 0. });
+        let buttons_k = buttons_k.unwrap_or(if self.margin_buttons() { 1. } else { 0. });
         let seam = |x: f32, icon: &'static str, words: &'static str| {
             // The line stops for the knob and the name under it.
-            let (top, foot) = (STRIP + 12., H - 42.);
+            let (top, foot) = (STRIP + BAND + 7., H - 42.);
             let mid = (top + foot) / 2. - 8.;
             let line = |from: f32, to: f32| div().absolute().left(px(x - 0.75)).top(px(from)).h(px(to - from)).w(px(1.5)).bg(theme.primary.opacity(0.5));
             div()
@@ -1926,6 +1937,7 @@ impl Workbench {
                 .top_0()
                 .left_0()
                 .size_full()
+                .opacity(handles_k)
                 .child(line(top, mid - 9.))
                 .child(line(mid + 30., foot))
                 .child(
@@ -1942,7 +1954,9 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .text_color(theme.link)
-                        .child(Icon::default().path(icon).with_size(px(10.))),
+                        // No icon is the CLI's: an agent's mark, the one
+                        // new sessions begin with.
+                        .child(if icon.is_empty() { agent_mark(self.new_agent, px(10.), 1., &theme) } else { Icon::default().path(icon).with_size(px(10.)) }),
                 )
                 .child(div().absolute().left(px(x - 40.)).w(px(80.)).top(px(mid + 13.)).text_center().text_size(px(10.)).text_color(ink).child(words))
         };
@@ -1963,14 +1977,19 @@ impl Workbench {
             .child(named(lerp(0., w - SIDE, kf), crate::look::files_ground(&theme), "icons/files.svg", t("Files")))
             .child(named(lerp(w - SIDE, 0., kf), self.term_ground(cx), "icons/terminal.svg", t("Terminal")))
             // The conversation: a prompt, a reply, a prompt, the composer.
-            .child(div().absolute().left(px(col_r - 14. - 64.)).top(px(STRIP + 10.)).w(px(64.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
-            .child(bar(col_l + 14., STRIP + 31., 126.))
-            .child(bar(col_l + 14., STRIP + 41., 110.))
-            .child(bar(col_l + 14., STRIP + 51., 80.))
-            .child(div().absolute().left(px(col_r - 14. - 48.)).top(px(STRIP + 65.)).w(px(48.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
+            .child(div().absolute().left(px(col_r - 14. - 64.)).top(px(STRIP + 21.)).w(px(64.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
+            .child(bar(col_l + 14., STRIP + 40., 126.))
+            .child(bar(col_l + 14., STRIP + 48.5, 110.))
+            .child(bar(col_l + 14., STRIP + 57., 80.))
+            .child(div().absolute().left(px(col_r - 14. - 48.)).top(px(STRIP + 69.)).w(px(48.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
             .child(div().absolute().left(px(col_l)).top(px(H - 32.)).w(px(COL)).h(px(22.)).rounded(px(8.)).border_1().border_color(theme.border))
+            // The band of the path, over the conversation's pane.
+            .child(div().absolute().left(px(SIDE)).top(px(STRIP)).w(px(w - 2. * SIDE)).h(px(BAND)).border_b_1().border_color(theme.border).bg(theme.muted.opacity(0.3)))
+            .child(div().absolute().left(px(w / 2. - 30.)).top(px(STRIP + BAND / 2. - 2.)).w(px(60.)).h(px(3.)).rounded_full().bg(ink.opacity(0.22)))
+            .child(div().absolute().top(px(STRIP + 2.5)).left(px(lerp(SIDE + 6., w - SIDE - 16., ko))).opacity(buttons_k).text_color(theme.link).child(Icon::default().path("icons/list-details.svg").with_size(px(10.))))
+            .child(div().absolute().top(px(STRIP + 2.5)).left(px(lerp(w - SIDE - 16., SIDE + 6., ko))).opacity(buttons_k).child(agent_mark(self.new_agent, px(10.), 1., &theme)))
             .child(seam(lerp(seam_l, seam_r, ko), "icons/list-details.svg", t("Outline")))
-            .child(seam(lerp(seam_r, seam_l, ko), "icons/square-terminal.svg", t("Layout")));
+            .child(seam(lerp(seam_r, seam_l, ko), "", t("Layout")));
         let held = self.panels_room.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -1995,6 +2014,11 @@ impl Workbench {
             .w(SIDES_W)
             .child(self.segmented("outline-side", vec![("left", String::new(), None), ("right", String::new(), None)], if outline_right { "right" } else { "left" }, Rc::new(|this, side, _, cx| this.set_side(false, side, cx)), cx))
             .into_any_element();
+        let how = match self.cfg.app.margin_controls.as_str() { "buttons" => "buttons", "hidden" => "hidden", _ => "handles" };
+        let controls = div()
+            .w(SIDES_W)
+            .child(self.segmented("margin-controls", vec![("handles", t("Handles").into(), None), ("buttons", t("Buttons").into(), None), ("hidden", t("Hidden").into(), None)], how, Rc::new(|this, how, _, cx| this.set_margin_controls(how, cx)), cx))
+            .into_any_element();
         let outline = self.switch("outline-on", self.cfg.app.outline, Rc::new(|this, on, _, cx| this.set_outline(on, cx)), cx);
         group(
             Some(t("Panels").into()),
@@ -2004,6 +2028,7 @@ impl Workbench {
                 line(t("Outline panel"), None, outline, &theme),
                 line(t("Side panels"), None, files, &theme),
                 line(t("Margins"), None, margins, &theme),
+                line(t("Outline and layout"), None, controls, &theme),
             ],
             &theme,
         )
@@ -2024,6 +2049,7 @@ impl Workbench {
         let summaries = self.switch("summaries-on", self.cfg.app.outline_summaries, Rc::new(|this, on, _, cx| this.set_summaries(on, cx)), cx);
         // Whose model it is stands beside the word.
         let model = |agent: AgentId, what: PickFor, id: &'static str| {
+            let open = self.pick.as_ref().is_some_and(|p| p.what == what);
             settings_panel::row()
                 .child(
                     h_flex()
@@ -2032,7 +2058,7 @@ impl Workbench {
                         .gap(px(6.))
                         .items_center()
                         .child(div().pr(px(3.)).text_size(px(13.)).child(t("Model")))
-                        .child(agent_icon(agent, px(13.), agent_color(agent, &theme)))
+                        .child(agent_mark(agent, px(13.), crate::look::reached(id, open), &theme))
                         .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(agent.display_name())),
                 )
                 .child(self.pick_field(what, id, "icons/cube.svg", PillText::plain(self.helper_model_name(agent)), cx))
@@ -2459,6 +2485,10 @@ impl Workbench {
                         // button or stops being one.
                         let edge = self.amount(&format!("remote-sign-{}-{}", d.id, a.as_str()), pressable, cx).unwrap_or(if pressable { 1. } else { 0. });
                         let light_id = SharedString::from(format!("remote-agent-{}-{}", d.id, a.as_str()));
+                        // One not signed in is quiet until the pointer is on
+                        // it to sign in; one that is has its color.
+                        let mark = account_color(a, theme);
+                        let mark = if signed == Some(false) { mix(theme.muted_foreground, mark, if pressable { over(light_id.clone()) } else { 0. }) } else { mark };
                         let id = d.id.clone();
                         div()
                             .id(light_id.clone())
@@ -2471,7 +2501,7 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().flex().opacity(if there { 1. } else { 0.3 }).child(account_icon(a, px(14.), account_color(a, theme))))
+                            .child(div().flex().opacity(if there { 1. } else { 0.3 }).child(account_icon(a, px(14.), mark)))
                             .children(signed.map(badge_of))
                             .when(pressable, |d| {
                                 d.cursor_pointer().border_color(toward(ink.opacity(0.22 * edge), ink.opacity(0.32), light_id.clone())).lights(light(light_id.clone()), ink.opacity(0.07)).on_click(cx.listener(move |this, _, window, cx| {

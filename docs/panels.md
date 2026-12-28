@@ -85,6 +85,16 @@ The files panel's edge is dragged as the sidebar's is: `grip` holds it at a pres
 
 The panels give way in one order as room runs short: the shell terminal first, down to its least, then the file's pane, the files panel, and the outline last, inside the conversation's pane (`term_panel_w`, `file_pane_w`, `panel_w_now`, `outline_w_now`; each leaves the others their least, `outline_least`).
 
+- **In a narrow pane the seam beside the scroll bar stands in from the column's edge**, its knob smaller and its reach ending where the bar's strip begins (`margin_tight`, `SEAM_TIGHT`), and the strip never shows it, the bar drawn or faded: the strip was the seam's while the bar was faded, and a hand going to the bar changed the layout.
+
+### Handles, buttons or neither
+
+Settings, Conversation has what opens the two (`margin_controls` in `config.json`): **handles**, the seams, as Emaki begins; **buttons**; or **hidden**, with nothing drawn. The keys, the menus and the drawer are the same in each.
+
+- The buttons stand at the ends of the path's band (`margin_button`), each on its margin's side, the outline's under the files panel's and the layout's under the shell's, and are drawn as those are (`toggle_button_sized`): in the ink over the accent's line while what they open shows, a second press closing it; the layout's is the session's agent's mark, in its color then (`docs/look.md`, Icons). The band is over the conversation in both layouts and at every width, away from the words and the bar; a toggle under the composer would be gone in the CLI layout. The outline's is pale in the CLI layout, which has none. The path keeps the band's middle and gives up its parents first.
+- A panel beside another app has no band: the layout's button stands at the strip's right end there.
+- With no seams the column takes the room they kept (`seam_room`), and no margin shows or takes anything.
+
 ## A narrow window
 
 The window is never dragged narrower than the conversation at its least with one panel beside it (`main::MIN_W`, the conversation's `CONVERSATION_MIN` and the terminal panel's least, the wider of the two). So the files panel, the outline panel or the shell terminal, asked for, always has room, and its button never lights over nothing.

@@ -219,8 +219,14 @@ pub fn toward(from: gpui::Hsla, to: gpui::Hsla, id: impl Into<gpui::ElementId>) 
 /// The ink of one of a few by `id`: `rest`, and `lit` as the pointer comes to
 /// it and while it is the one chosen (`on`).
 pub fn ink(id: impl Into<gpui::ElementId>, on: bool, rest: gpui::Hsla, lit: gpui::Hsla) -> gpui::Hsla {
+    file_view::widgets::mix(rest, lit, reached(id, on))
+}
+
+/// How far one of a few is lit: all the way under the pointer and while it is
+/// the one chosen (`on`), going there and back over a moment.
+pub fn reached(id: impl Into<gpui::ElementId>, on: bool) -> f32 {
     let key = light(id);
-    file_view::widgets::mix(rest, lit, file_view::widgets::lit(&key).max(file_view::widgets::chosen(&key, on)))
+    file_view::widgets::lit(&key).max(file_view::widgets::chosen(&key, on))
 }
 
 /// The ground of a row's plate: `wash` as the pointer comes to `id`, and

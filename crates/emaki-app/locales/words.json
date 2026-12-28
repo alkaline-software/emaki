@@ -9745,5 +9745,203 @@
     "fr": "Barre",
     "de": "Balken",
     "es": "Barra"
+  },
+  "Usage": {
+    "zh-Hans": "用量",
+    "zh-Hant": "用量",
+    "ja": "使用量",
+    "ko": "사용량",
+    "fr": "Utilisation",
+    "de": "Verbrauch",
+    "es": "Uso"
+  },
+  "Usage (⌘⇧U)": {
+    "zh-Hans": "用量 (⌘⇧U)",
+    "zh-Hant": "用量 (⌘⇧U)",
+    "ja": "使用量 (⌘⇧U)",
+    "ko": "사용량 (⌘⇧U)",
+    "fr": "Utilisation (⌘⇧U)",
+    "de": "Verbrauch (⌘⇧U)",
+    "es": "Uso (⌘⇧U)"
+  },
+  "Cache write": {
+    "zh-Hans": "写入缓存",
+    "zh-Hant": "寫入快取",
+    "ja": "キャッシュ書き込み",
+    "ko": "캐시 쓰기",
+    "fr": "Écriture du cache",
+    "de": "Cache geschrieben",
+    "es": "Escritura en caché"
+  },
+  "Cache read": {
+    "zh-Hans": "读取缓存",
+    "zh-Hant": "讀取快取",
+    "ja": "キャッシュ読み取り",
+    "ko": "캐시 읽기",
+    "fr": "Lecture du cache",
+    "de": "Cache gelesen",
+    "es": "Lectura de caché"
+  },
+  "Models": {
+    "zh-Hans": "模型",
+    "zh-Hant": "模型",
+    "ja": "モデル",
+    "ko": "모델",
+    "fr": "Modèles",
+    "de": "Modelle",
+    "es": "Modelos"
+  },
+  "No folder": {
+    "zh-Hans": "无文件夹",
+    "zh-Hant": "無資料夾",
+    "ja": "フォルダなし",
+    "ko": "폴더 없음",
+    "fr": "Sans dossier",
+    "de": "Ohne Ordner",
+    "es": "Sin carpeta"
+  },
+  "No tokens recorded": {
+    "zh-Hans": "没有 token 记录",
+    "zh-Hant": "沒有 token 記錄",
+    "ja": "トークンの記録なし",
+    "ko": "기록된 토큰 없음",
+    "fr": "Aucun token enregistré",
+    "de": "Keine Tokens erfasst",
+    "es": "Sin tokens registrados"
+  },
+  "this folder only": {
+    "zh-Hans": "仅此文件夹",
+    "zh-Hant": "僅此資料夾",
+    "ja": "このフォルダのみ",
+    "ko": "이 폴더만",
+    "fr": "ce dossier seul",
+    "de": "nur dieser Ordner",
+    "es": "solo esta carpeta"
+  },
+  "at API prices": {
+    "zh-Hans": "按 API 价格",
+    "zh-Hant": "按 API 價格",
+    "ja": "API 料金換算",
+    "ko": "API 가격 기준",
+    "fr": "au tarif de l’API",
+    "de": "zu API-Preisen",
+    "es": "a precios de API"
+  },
+  "at API prices, without {model}": {
+    "zh-Hans": "按 API 价格，不含 {model}",
+    "zh-Hant": "按 API 價格，不含 {model}",
+    "ja": "API 料金換算、{model} を除く",
+    "ko": "API 가격 기준, {model} 제외",
+    "fr": "au tarif de l’API, sans {model}",
+    "de": "zu API-Preisen, ohne {model}",
+    "es": "a precios de API, sin {model}"
+  },
+  "at API prices, without {n} models": {
+    "zh-Hans": "按 API 价格，不含 {n} 个模型",
+    "zh-Hant": "按 API 價格，不含 {n} 個模型",
+    "ja": "API 料金換算、{n} モデルを除く",
+    "ko": "API 가격 기준, 모델 {n}개 제외",
+    "fr": "au tarif de l’API, sans {n} modèles",
+    "de": "zu API-Preisen, ohne {n} Modelle",
+    "es": "a precios de API, sin {n} modelos"
+  },
+  "Prices of {date}": {
+    "zh-Hans": "{date}的价格",
+    "zh-Hant": "{date}的價格",
+    "ja": "{date}の料金",
+    "ko": "{date} 가격",
+    "fr": "Tarifs du {date}",
+    "de": "Preise vom {date}",
+    "es": "Precios del {date}"
+  },
+  "{n} tokens": {
+    "zh-Hans": "{n} token",
+    "zh-Hant": "{n} token",
+    "ja": "{n} トークン",
+    "ko": "{n} 토큰",
+    "fr": "{n} tokens",
+    "de": "{n} Tokens",
+    "es": "{n} tokens"
+  },
+  "tokens": {
+    "zh-Hans": "token",
+    "zh-Hant": "token",
+    "ja": "トークン",
+    "ko": "토큰",
+    "fr": "tokens",
+    "de": "Tokens",
+    "es": "tokens"
+  },
+  "session": {
+    "zh-Hans": "会话",
+    "zh-Hant": "工作階段",
+    "ja": "セッション",
+    "ko": "세션",
+    "fr": "session",
+    "de": "Sitzung",
+    "es": "sesión"
+  },
+  "sessions": {
+    "zh-Hans": "会话",
+    "zh-Hant": "工作階段",
+    "ja": "セッション",
+    "ko": "세션",
+    "fr": "sessions",
+    "de": "Sitzungen",
+    "es": "sesiones"
+  },
+  "7 days": {
+    "zh-Hans": "7 天",
+    "zh-Hant": "7 天",
+    "ja": "7 日間",
+    "ko": "7일",
+    "fr": "7 jours",
+    "de": "7 Tage",
+    "es": "7 días"
+  },
+  "30 days": {
+    "zh-Hans": "30 天",
+    "zh-Hant": "30 天",
+    "ja": "30 日間",
+    "ko": "30일",
+    "fr": "30 jours",
+    "de": "30 Tage",
+    "es": "30 días"
+  },
+  "All time": {
+    "zh-Hans": "全部",
+    "zh-Hant": "全部",
+    "ja": "全期間",
+    "ko": "전체",
+    "fr": "Depuis le début",
+    "de": "Gesamt",
+    "es": "Todo"
+  },
+  "Handles": {
+    "zh-Hans": "把手",
+    "zh-Hant": "把手",
+    "ja": "ハンドル",
+    "ko": "핸들",
+    "fr": "Poignées",
+    "de": "Griffe",
+    "es": "Tiradores"
+  },
+  "Buttons": {
+    "zh-Hans": "按钮",
+    "zh-Hant": "按鈕",
+    "ja": "ボタン",
+    "ko": "버튼",
+    "fr": "Boutons",
+    "de": "Knöpfe",
+    "es": "Botones"
+  },
+  "Outline and layout": {
+    "zh-Hans": "大纲与布局",
+    "zh-Hant": "大綱與版面",
+    "ja": "アウトラインとレイアウト",
+    "ko": "개요와 레이아웃",
+    "fr": "Plan et disposition",
+    "de": "Gliederung und Layout",
+    "es": "Esquema y diseño"
   }
 }

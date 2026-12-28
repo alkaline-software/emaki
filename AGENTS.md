@@ -73,7 +73,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | `emaki-app/src/term_panel.rs`, `term_ime.rs` | `docs/channels.md` (The terminal panel) |
 | `emaki-app/src/panels.rs`, `panels/file.rs`, `branches.rs`, `pull_all.rs`; `emaki-core/src/outline.rs`, `git.rs`, `fsops.rs` | `docs/panels.md` |
 | `crates/file-view`, `file-core`, `file-browser`, `settings-panel`, `icons`, `cursors`, `copilot`, or `vendor/`: the studio's, the same in every product | that crate's `docs/`, then `docs/platform.md` (What is the studio's): a change goes back to `../standards` |
-| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/away.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
+| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/away.rs`, `workbench/usage_page.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `emaki-core/src/faces.rs`, `you.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
 | `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_platform_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
@@ -81,7 +81,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | Building or changing a Pi agent of the person's ("build a Pi agent in Emaki that …") | `crates/emaki-core/guides/pi-agent.md`, and follow it |
 | `emaki-core/src/build.rs`, `transcript.rs`, `archive.rs`, `model.rs`; anything that reads a Claude Code row or its registry | `docs/transcript-format.md` |
 | Bringing in a new agent: a variant of `AgentId`, an adapter, a driver | `docs/new-agent.md`, then the docs it names |
-| `emaki-core/src/adapters/`, `search.rs`, `explain.rs`, `store.rs`, `render_md.rs`, `paths.rs`, `config.rs`, `watcher.rs`, `moves.rs`, `remote.rs`, `remote_files.rs`, `browse.rs` | `docs/core.md` |
+| `emaki-core/src/adapters/`, `search.rs`, `usage.rs`, `prices.json`, `explain.rs`, `store.rs`, `render_md.rs`, `paths.rs`, `config.rs`, `watcher.rs`, `moves.rs`, `remote.rs`, `remote_files.rs`, `browse.rs` | `docs/core.md` |
 | `vendor/`, `Cargo.toml`, `.github/workflows/`, release and icon scripts, `update.rs`, `process.rs`, `csd.rs`, any `cfg` for an OS | `docs/platform.md` |
 | Checking a change in the window from a script | `docs/probing.md` |
 | Working from a session on a remote computer: `scripts/remote-build.R`, `relaunch.sh --record`, ssh to the person's computer | `docs/remote.md` |

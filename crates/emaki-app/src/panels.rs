@@ -62,6 +62,9 @@ pub(crate) const SEAM_IN: f32 = 14.;
 const SEAM_TOP: f32 = 10.;
 const SEAM_GAP: f32 = 16.;
 const KNOB: f32 = 28.;
+/// Half the knob of a seam beside the scroll bar's strip, and how far that
+/// seam reaches toward it.
+const SEAM_TIGHT: f32 = 10.;
 /// How far into the column the pointer still shows a seam: as far as a
 /// prompt or a reply can leave the column clear at that side, the
 /// column's padding and the share of the rest a prompt keeps at its left
@@ -1271,13 +1274,12 @@ impl BranchAsk {
 /// but that same color, so the row takes a wash of the ink there.
 /// Where the conversation's column stands in a pane `w` wide, with `a`
 /// of room wanted at its left (the outline's handle, and as much of its
-/// drawer as is out) and a seam's at its right: the column's left and
+/// drawer as is out) and `b` at its right, a seam's: the column's left and
 /// width, and the room the conversation's list leaves at its left and
 /// right, inside which the column is centered. The column keeps the
 /// pane's center while the margins hold what they must; past that it
 /// moves right, then narrows.
-pub(crate) fn column_in(w: f32, a: f32) -> (f32, f32, f32, f32) {
-    let b = f32::from(SEAM_ROOM);
+pub(crate) fn column_in(w: f32, a: f32, b: f32) -> (f32, f32, f32, f32) {
     let most = f32::from(crate::workbench::CONTENT_W);
     let c = most.min((w - a - b).max(0.));
     let left = ((w - c) / 2.).max(a).min((w - b - c).max(a));
@@ -1561,6 +1563,35 @@ impl Workbench {
         }
     }
 
+    /// Whether the margins' seams are what opens the outline and changes
+    /// the layout (`AppConfig::margin_controls`); else the buttons at the
+    /// ends of the path's band are, or nothing drawn is.
+    pub(crate) fn margin_handles(&self) -> bool {
+        !matches!(self.cfg.app.margin_controls.as_str(), "buttons" | "hidden")
+    }
+
+    pub(crate) fn margin_buttons(&self) -> bool {
+        self.cfg.app.margin_controls == "buttons"
+    }
+
+    /// The room a seam keeps at each side of the column: none with no seams.
+    pub(crate) fn seam_room(&self) -> f32 {
+        if self.margin_handles() { f32::from(SEAM_ROOM) } else { 0. }
+    }
+
+    /// The outline's button and the layout's, as they stand at the ends of
+    /// the path's band: each at its margin's side, lit while what it opens
+    /// shows. The outline is the rendered layout's, so its is pale in the
+    /// other.
+    pub(crate) fn margin_button(&self, outline: bool, cx: &mut Context<Self>) -> AnyElement {
+        if outline {
+            let on = self.outline_on;
+            return self.toggle_button_sized("margin-outline", "icons/list-details.svg", None, &crate::shortcuts::keyed(t("Outline (⌘⇧O)"), "outline"), !self.cli_layout, on, 24., Rc::new(|this, _, cx| this.toggle_panel(false, cx)), cx);
+        }
+        let words = if self.cli_layout { t("Rendered Layout (⌘⇧L)") } else { t("CLI Layout (⌘⇧L)") };
+        self.toggle_button_sized("margin-layout", "icons/square-terminal.svg", self.selected_ref().map(|r| r.agent), &crate::shortcuts::keyed(words, "layout"), self.cli_possible(), self.cli_layout, 24., Rc::new(|this, window, cx| this.toggle_layout(window, cx)), cx)
+    }
+
     /// The room the conversation's list leaves at its left and right in
     /// a pane `w` wide, so its column stands where `column_in` puts it
     /// beside the outline's drawer as far out as it is.
@@ -1569,7 +1600,8 @@ impl Workbench {
             return (0., 0.);
         }
         let d = (f32::from(self.outline_w_now()) * self.outline_out()).round();
-        let (_, _, s, r) = column_in(w, f32::from(SEAM_ROOM) + d);
+        let seam = self.seam_room();
+        let (_, _, s, r) = column_in(w, seam + d, seam);
         if self.outline_right() { (r, s) } else { (s, r) }
     }
 
@@ -1595,7 +1627,12 @@ impl Workbench {
         let inside = inside && f32::from(at.y - b.origin.y) <= self.margin_foot;
         // While the conversation scrolls, by its bar held or by the
         // wheel, no seam shows, so none takes a press (`scrolling`).
-        let inside = inside && !self.scrolling(at);
+        let inside = inside && !self.scrolling(at) && self.margin_handles();
+        // In a narrow pane the bar's strip is beside the seam, and is the
+        // bar's whether it shows or not: a faded one is where a hand goes to
+        // scroll.
+        let list = self.bar_room();
+        let inside = inside && !(self.margin_tight && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH);
         let [l_far, l_seam, l_in] = self.margin_edges;
         let [r_in, r_seam, r_far] = self.margin_edges_r;
         // On the column's side of a seam, it shows where no words are drawn
@@ -1690,9 +1727,20 @@ impl Workbench {
         // across the pane mirrored when it is at the right (`flip`).
         let mirrored = self.outline_right();
         let flip = |x: f32| if mirrored { w - x } else { x };
-        let (left, c, _, _) = column_in(w, f32::from(SEAM_ROOM) + d);
+        let room = self.seam_room();
+        let (left, c, _, _) = column_in(w, room + d, room);
         let right = left + c;
-        let seam_l = left - d;
+        // In a narrow pane the margin at the pane's right edge has the scroll
+        // bar's strip in it: the seam there stands in from its column's edge,
+        // its reach and its smaller knob short of the strip.
+        let bar = f32::from(gpui_base::SCROLLBAR_WIDTH);
+        let at_bar = if mirrored { left - d } else { w - right };
+        let tight = at_bar < bar + SEAM_OUT;
+        self.margin_tight = tight;
+        let tight = [tight && mirrored, tight && !mirrored];
+        let inset = |side: usize| if tight[side] { bar + SEAM_TIGHT - at_bar } else { 0. };
+        let seam_l = left - d + inset(0);
+        let seam_r = right - inset(1);
         // Where the pointer shows each seam: from `SEAM_NEAR` out from it
         // to as far into the column as words can stand off at that side;
         // with the drawer out, the outline's rows are words, and only the
@@ -1708,7 +1756,7 @@ impl Workbench {
         };
         // In the CLI layout, from the screen's side it shows where its own
         // reach begins, so it lights as it shows.
-        self.margin_edges_r = [if rendered { right - band } else { right - SEAM_IN }, right, right + SEAM_NEAR];
+        self.margin_edges_r = [if rendered { right - band } else { seam_r - SEAM_IN }, seam_r, right + SEAM_NEAR];
         let seen = [self.margin_seen(0), self.margin_seen(1)];
         if (out > 0. && out < 1.) || self.margin_fade.iter().any(|(_, at, _)| at.elapsed() < SEAM_FADE) {
             window.request_animation_frame();
@@ -1762,9 +1810,10 @@ impl Workbench {
         // `live` is whether it is showing for the pointer: a seam that is
         // not takes no pointer and no press, so what is under it does.
         let live = [self.margin_fade[0].0, self.margin_fade[1].0];
-        let seam = |id: &'static str, group: &'static str, words: &str, x: f32, at_left: bool, inset: f32, live: bool, icons: Vec<AnyElement>, cx: &mut Context<Self>| {
+        let seam = |id: &'static str, group: &'static str, words: &str, x: f32, at_left: bool, inset: f32, live: bool, tight: bool, icons: Vec<AnyElement>, cx: &mut Context<Self>| {
             let words: SharedString = words.to_string().into();
-            let (reach_l, reach_r) = if at_left { (SEAM_OUT, SEAM_IN) } else { (SEAM_IN, SEAM_OUT) };
+            let (out, knob_w) = if tight { (SEAM_TIGHT, SEAM_TIGHT * 2.) } else { (SEAM_OUT, KNOB) };
+            let (reach_l, reach_r) = if at_left { (out, SEAM_IN) } else { (SEAM_IN, out) };
             let fade = |down: bool, len: f32| {
                 let (a, b) = if down { (accent.opacity(0.), accent) } else { (accent, accent.opacity(0.)) };
                 div().w_full().h(px(len)).flex_shrink_0().bg(linear_gradient(180., linear_color_stop(a, 0.), linear_color_stop(b, 1.)))
@@ -1772,18 +1821,18 @@ impl Workbench {
             // The line stops at the knob and goes on under it: a fade's
             // opacity reaches each element by itself, so a line running
             // behind the knob showed through it while the two faded.
-            let knob_top = mid - SEAM_TOP - KNOB / 2.;
+            let knob_top = mid - SEAM_TOP - knob_w / 2.;
             let piece = |top: f32, len: f32| v_flex().absolute().top(px(top)).h(px(len.max(0.))).left(px(reach_l - 1.)).w(px(2.)).overflow_hidden().opacity(0.40 + 0.45 * over(group));
             let above = piece(inset, knob_top - inset).child(fade(true, 24.)).child(div().w_full().flex_1().bg(accent));
-            let below = piece(knob_top + KNOB, end - SEAM_TOP - inset - knob_top - KNOB).child(div().w_full().flex_1().bg(accent)).child(fade(false, 40.));
+            let below = piece(knob_top + knob_w, end - SEAM_TOP - inset - knob_top - knob_w).child(div().w_full().flex_1().bg(accent)).child(fade(false, 40.));
             // The tooltip is the knob's, so it stands beside the knob and
             // not at the top of a seam the pane's height.
             let knob = div()
                 .id(SharedString::from(format!("{id}-knob")))
                 .absolute()
-                .left(px(reach_l - KNOB / 2.))
+                .left(px(reach_l - knob_w / 2.))
                 .top(px(knob_top))
-                .size(px(KNOB))
+                .size(px(knob_w))
                 .rounded_full()
                 .overflow_hidden()
                 .border_1()
@@ -1809,16 +1858,24 @@ impl Workbench {
         };
         // An icon in a knob and how much of it shows: one fades into the
         // other in its place.
-        let icon = |icon: Icon, o: f32| div().absolute().left(px((KNOB - 2. - 14.) / 2.)).top(px((KNOB - 2. - 14.) / 2.)).opacity(o).child(icon.with_size(px(14.))).into_any_element();
+        let icon = |icon: Icon, o: f32, tight: bool| {
+            let (knob_w, size) = if tight { (SEAM_TIGHT * 2., 12.) } else { (KNOB, 14.) };
+            let at = px((knob_w - 2. - size) / 2.);
+            div().absolute().left(at).top(at).opacity(o).child(icon.with_size(px(size))).into_any_element()
+        };
+        // With no seams there is the drawer alone.
+        if !self.margin_handles() {
+            return els;
+        }
 
         // The outline's, at the drawer's outer edge as it slides.
         if shown > 0. && !crate::beside::on() {
             let icons = vec![
-                icon(Icon::default().path("icons/list-details.svg"), 1. - out),
-                icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), out),
+                icon(Icon::default().path("icons/list-details.svg"), 1. - out, tight[0]),
+                icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), out, tight[0]),
             ];
             els.push(
-                seam("outline-seam", "outline-seam", &crate::shortcuts::keyed(t("Outline (⌘⇧O)"), "outline"), flip(seam_l) + slide.0, !mirrored, out * (DRAWER_R + 8.), live[0], icons, cx)
+                seam("outline-seam", "outline-seam", &crate::shortcuts::keyed(t("Outline (⌘⇧O)"), "outline"), flip(seam_l) + slide.0, !mirrored, out * (DRAWER_R + 8.), live[0], tight[0], icons, cx)
                     .mt(px(slide.1))
                     .opacity(seen[0] * shown)
                     .when(live[0], |el| el.on_click(cx.listener(|this, _, window, cx| {
@@ -1832,11 +1889,15 @@ impl Workbench {
         // The layout's: at a change one icon fades into the other in its place.
         let possible = self.cli_possible();
         let icons = vec![
-            icon(Icon::default().path("icons/square-terminal.svg"), 1. - cli),
-            icon(Icon::default().path("icons/messages.svg"), cli),
+            // The CLI is the session's own agent's, and has its mark.
+            icon(match self.selected_ref() {
+                Some(r) => crate::workbench::agent_mark(r.agent, px(14.), over("layout-seam"), &theme),
+                None => Icon::default().path("icons/square-terminal.svg"),
+            }, 1. - cli, tight[1]),
+            icon(Icon::default().path("icons/messages.svg"), cli, tight[1]),
         ];
         els.push(
-            seam("layout-seam", "layout-seam", &crate::shortcuts::keyed(if cli < 0.5 { t("CLI Layout (⌘⇧L)") } else { t("Rendered Layout (⌘⇧L)") }, "layout"), flip(right), mirrored, 0., live[1], icons, cx)
+            seam("layout-seam", "layout-seam", &crate::shortcuts::keyed(if cli < 0.5 { t("CLI Layout (⌘⇧L)") } else { t("Rendered Layout (⌘⇧L)") }, "layout"), flip(seam_r), mirrored, 0., live[1], tight[1], icons, cx)
                 .opacity(seen[1] * if possible { 1. } else { 0.45 })
                 .when(possible && live[1], |el| {
                     el.on_click(cx.listener(|this, _, window, cx| {

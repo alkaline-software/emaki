@@ -305,6 +305,7 @@ mod tests {
             include_str!("workbench/away.rs"),
             include_str!("workbench/export_talk.rs"),
             include_str!("workbench/notice.rs"),
+            include_str!("workbench/usage_page.rs"),
             include_str!("browser.rs"),
             include_str!("panels.rs"),
             include_str!("panels/file.rs"),

@@ -41,6 +41,8 @@ The version lives in one place, `version = "X.Y.Z"` in the workspace's `Cargo.to
 cargo check --locked -p emaki-app
 ```
 
+Look the API prices up again on the pages `crates/emaki-core/prices.json` names, and bring the file and its `date` up to them: new models, changed prices, and a price announced for a later day under `from`.
+
 ### 2. Write the changelog section
 
 Add `## vX.Y.Z` to `CHANGELOG.md`, newest first, written for the person installing the app: what changed for them, not which files moved. It is a numbered list, a topic in bold and then one sentence, small fixes gathered under **Fixes**, ten items at most. `scripts/release-notes.sh X.Y.Z` prints exactly what the release page will show.

@@ -49,6 +49,7 @@ static WINDOW: [Group; 4] = [
             Command { id: "new-branch", name: phrase("New Branch…"), keys: "secondary-shift-n", aliases: &[], editor: false, action: || Box::new(NewBranch) },
             Command { id: "all-sessions", name: phrase("All Sessions"), keys: "secondary-l", aliases: &[], editor: false, action: || Box::new(GoSessions) },
             Command { id: "agents", name: phrase("Agents"), keys: "secondary-e", aliases: &[], editor: false, action: || Box::new(GoAgents) },
+            Command { id: "usage", name: phrase("Usage"), keys: "secondary-shift-u", aliases: &[], editor: false, action: || Box::new(GoUsage) },
             Command { id: "reopen-tab", name: phrase("Reopen Tab"), keys: "secondary-shift-t", aliases: &[], editor: false, action: || Box::new(ReopenTab) },
             Command { id: "refresh", name: phrase("Refresh"), keys: "secondary-r", aliases: &[], editor: false, action: || Box::new(Refresh) },
         ],

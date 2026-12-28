@@ -6,14 +6,14 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF, and the page, the words, the language and the zoom at its foot. A notebook's cells run in your own Jupyter kernels, and an editor takes several carets at once.
 2. **Copilot**: The next words show in gray as you write in a file, from an agent you already use. It is off until you turn it on.
-3. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
-4. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.
-5. **Back to Bottom**: A button by the composer takes you to the end when you have scrolled away from it.
-6. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
-7. **Remote files kept**: An edit that could not be sent waits and goes when the connection is back.
+3. **Usage**: See the tokens every session and project used, a folder with all the projects in it, by day and by model, and what the same work would cost at API prices.
+4. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
+5. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.
+6. **Around the conversation**: A button by the composer takes you back to the end, and the outline and the CLI layout can open by buttons in place of the handles, or by their keys alone, as you choose in Settings.
+7. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
 8. **Long conversations**: They open, scroll and take an answer far more smoothly, in much less memory, and Emaki starts sooner.
-9. **A new icon, colors and cursors**, settings in fewer sections, the same ones as in our other apps, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.
-10. **Fixes**: The five-hour and seven-day limits are always the account's latest, unsaved files are asked about however Emaki is quit, ⌘F goes to a match deep in a long turn, the window no longer stops redrawing after the system's appearance changes or a panel closes, Save As writes the file, ⌘F in a PDF or a deck keeps your typing, a link to a heading or a line goes there, and what a second press should close is closed, and scroll bars keep clear of round corners.
+9. **A new icon, colors and cursors**, the CLI under its agent's own mark, settings in fewer sections, the same ones as in our other apps, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.
+10. **Fixes**: A message with a numbered list no longer hangs at Sending, the five-hour and seven-day limits are always the account's latest, an edit to a remote file that could not be sent waits for the connection, a narrow page's handle keeps clear of the scroll bar, unsaved files are asked about however Emaki is quit, ⌘F goes to a match deep in a long turn, the window no longer stops redrawing after the system's appearance changes or a panel closes, Save As writes the file, ⌘F in a PDF or a deck keeps your typing, a link to a heading or a line goes there, and what a second press should close is closed, and scroll bars keep clear of round corners.
 
 ## v0.8.3
 

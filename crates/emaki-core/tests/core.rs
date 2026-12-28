@@ -922,6 +922,12 @@ fn dialog_on_screen_is_the_question_and_its_choices() {
     let d = dialog_on_screen(&screen).unwrap();
     assert_eq!((d.body, d.options.len(), d.tabs.len()), (vec!["Which color?".to_string()], 3, 3));
     assert_eq!(dialog_on_screen(&format!("{rule}\n⏺ 1. one\n  2. two\n{rule}\n❯ 3. typed\n{named}\n")), None);
+    // A message with a list of its own in the prompt is words, not choices:
+    // taken for a question, Return was never pressed on it (December 28, 2026).
+    let typed = format!("⏺ Done.\n\n✻ Waiting for 1 background agent to finish\n\n{rule}\n❯ One more thing:\n  1. count the tokens\n  of every session\n  2. a button for the outline\n{rule}\n  Context 38% | 5h: 0%\n  ⏵⏵ auto mode on · 2 background tasks\n\n  ● main\n  ○ claude  Adding a function      22m 39s\n");
+    assert_eq!(dialog_on_screen(&typed), None);
+    assert_eq!(emaki_core::driver::held_on_screen(&typed), emaki_core::driver::Held::Other);
+    assert_eq!(dialog_on_screen(&typed.replace("❯ One more", "! One more")), None);
 }
 
 #[test]
