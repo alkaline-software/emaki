@@ -25,13 +25,13 @@ The studio's seven, in `look::ACCENTS`, chosen in Settings, Appearance. They sta
 | Periwinkle | `#5061B3` `#4A5BAC` `#4050A0` | `#94A7ED` `#A0B3FB` `#879AE0` |
 | Leaf | `#46764C` `#417046` `#35653B` | `#88B98C` `#94C699` `#7CAD80` |
 | Rose | `#9C4A66` `#954360` `#893856` | `#DA93A9` `#E79FB5` `#CC879C` |
-| Gold | `#EDBB52` `#E5B146` `#D9A43A` | `#EBC46C` `#F3D187` `#DCB55C` |
+| Gold | `#E3C490` `#DABB87` `#CEAF7B` | `#E4C898` `#EDD4AB` `#D5B887` |
 | Teal | `#277580` `#1F6F79` `#0E646E` | `#6FB9C4` `#7BC5D0` `#61ACB7` |
 | Orchid | `#845293` `#7E4C8D` `#724181` | `#C498D2` `#D1A4DF` `#B78BC4` |
 | Peach | `#FE9B7D` `#F88F6F` `#EB8464` | `#FFA790` `#FEBBA6` `#F39980` |
 
 - **One family.** Periwinkle is emaki.lol's indigo, OKLCH lightness 0.52 and chroma 0.13 in the light appearance, 0.74 and 0.105 in the dark. The others are other hues near that lightness, so each accent weighs about the same on the page. Hover is 0.02 darker in the light appearance and 0.04 lighter in the dark, active 0.06 and 0.04 darker. A link is the hover shade in the light appearance and the base in the dark.
-- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased. Peach stays light in both appearances, the ink on it, and what is written in it is pink (`#CA4166`, `#FD9EB0`): an orange deep enough for white is rust. Gold stays light too, and is written in the navy of Onyx's stone on a light page (`#322D5F`, `#EDCA7A`): a gold deep enough for white is olive (brass, a gold at 0.52, was tried).
+- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased. Peach stays light in both appearances, the ink on it, and what is written in it is pink (`#CA4166`, `#FD9EB0`): an orange deep enough for white is rust. Gold is champagne, pale and with half the others' chroma, since a bright one was loud. It stays light too, and is written in the navy of Onyx's stone on a light page (`#322D5F`, `#E9CFA3`): a gold deep enough for white is olive (brass, a gold at 0.52, was tried).
 - **Steps a glance can tell.** The hues are 272, 148, 0, 82, 208, 318 and 45. The blues between teal and periwinkle are left out, which periwinkle stands for. Peach is near Claude's terracotta (`#D97757`), so an agent's color is never told by the accent: its mark stands beside its name. Terracotta was the accent until v0.2.8; graphite was dropped as too pale to mark anything.
 - **On an accent.** White on the light shade, the ink (`#1F1E1D`) on peach's, on gold's and on every dark one: 4.8 to 1 or more. What is filled is `theme.primary`; what is written in the accent, and a mark as thin as a letter, is `theme.link`.
 - **On the frame.** The sidebar stands on graphite beside a light page, where the light shade is 2 to 1. It wears the dark shade in both appearances (`look::on_frame`), as emaki.lol's navbar does.

@@ -40,7 +40,7 @@ pub const ACCENTS: &[Accent] = &[
     Accent { key: "periwinkle", name: phrase("Periwinkle"), light: ["#5061B3", "#4A5BAC", "#4050A0"], dark: ["#94A7ED", "#A0B3FB", "#879AE0"], link: ["#4A5BAC", "#94A7ED"], on: ON_LIGHT },
     Accent { key: "leaf", name: phrase("Leaf"), light: ["#46764C", "#417046", "#35653B"], dark: ["#88B98C", "#94C699", "#7CAD80"], link: ["#417046", "#88B98C"], on: ON_LIGHT },
     Accent { key: "rose", name: phrase("Rose"), light: ["#9C4A66", "#954360", "#893856"], dark: ["#DA93A9", "#E79FB5", "#CC879C"], link: ["#954360", "#DA93A9"], on: ON_LIGHT },
-    Accent { key: "gold", name: phrase("Gold"), light: ["#EDBB52", "#E5B146", "#D9A43A"], dark: ["#EBC46C", "#F3D187", "#DCB55C"], link: ["#322D5F", "#EDCA7A"], on: ON_DARK },
+    Accent { key: "gold", name: phrase("Gold"), light: ["#E3C490", "#DABB87", "#CEAF7B"], dark: ["#E4C898", "#EDD4AB", "#D5B887"], link: ["#322D5F", "#E9CFA3"], on: ON_DARK },
     Accent { key: "teal", name: phrase("Teal"), light: ["#277580", "#1F6F79", "#0E646E"], dark: ["#6FB9C4", "#7BC5D0", "#61ACB7"], link: ["#1F6F79", "#6FB9C4"], on: ON_LIGHT },
     Accent { key: "orchid", name: phrase("Orchid"), light: ["#845293", "#7E4C8D", "#724181"], dark: ["#C498D2", "#D1A4DF", "#B78BC4"], link: ["#7E4C8D", "#C498D2"], on: ON_LIGHT },
     Accent { key: "peach", name: phrase("Peach"), light: ["#FE9B7D", "#F88F6F", "#EB8464"], dark: ["#FFA790", "#FEBBA6", "#F39980"], link: ["#CA4166", "#FD9EB0"], on: ON_DARK },
