@@ -44,6 +44,8 @@ re!(RE_CAVEAT, r"(?s)<local-command-caveat>.*?</local-command-caveat>\s*");
 re!(RE_TASK_NOTIFICATION, r"(?s)<task-notification>.*?</task-notification>\s*");
 re!(RE_TASK_ID, r"<task-id>(.*?)</task-id>");
 re!(RE_TASK_STATUS, r"<status>(.*?)</status>");
+re!(RE_TASK_CALL, r"<tool-use-id>(.*?)</tool-use-id>");
+re!(RE_TASK_USAGE, r"(?s)<usage>(.*?)</usage>");
 re!(RE_TASK_SUMMARY, r"(?s)<summary>(.*?)</summary>");
 re!(RE_TASK_OUTPUT, r"written to: (\S+\.output)");
 re!(RE_TASK_EVENT, r"(?s)<event>(.*?)</event>");
@@ -1139,12 +1141,16 @@ struct Shells {
     /// Every subagent seen, by its id: its kind and its task, for one
     /// resumed that has no row yet.
     agents: HashMap<String, (String, String)>,
+    /// The ends told of each subagent. One end is told in several rows (put
+    /// in the queue, taken out of it, given to the agent), and those that
+    /// come after it was resumed are of the end before.
+    told: HashSet<String>,
     found: Vec<Shell>,
 }
 
 impl Shells {
     fn row(&mut self, row: &Value) {
-        let Self { calls, agents, found: shells } = self;
+        let Self { calls, agents, told, found: shells } = self;
         let end = |shells: &mut Vec<Shell>, id: &str, status: &str, summary: &str, ts: &str| {
             // What a monitor reports as it runs comes as a notification too,
             // with no status: only the one that ends it says one.
@@ -1255,7 +1261,12 @@ impl Shells {
                             sh.events.remove(0);
                         }
                     }
-                    end(shells, &id, &part(&RE_TASK_STATUS), &part(&RE_TASK_SUMMARY), ts);
+                    // The call it answers and what it used tell one end from another.
+                    let call = part(&RE_TASK_CALL);
+                    let again = !call.is_empty() && agents.contains_key(&id) && !told.insert([id.as_str(), &call, &part(&RE_TASK_USAGE)].join(" "));
+                    if !again {
+                        end(shells, &id, &part(&RE_TASK_STATUS), &part(&RE_TASK_SUMMARY), ts);
+                    }
                 }
             }
             _ => {}

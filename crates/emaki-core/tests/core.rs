@@ -5164,6 +5164,23 @@ fn a_resumed_agent_runs_again() {
     rows.push(done("bg", 7));
     rows.push(done("fg", 8));
     assert!(shells(&rows).iter().all(|sh| sh.status == "completed"));
+
+    // One end is told in several rows, and some of them come after the resume
+    // (2.1.358): taken for a new end, an agent at work for fifty minutes was
+    // over, its session's dot went out and the display with it (December 28, 2026).
+    let note = |call: &str, ms: u32| format!("<task-notification>\n<task-id>bg</task-id>\n<tool-use-id>{call}</tool-use-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n<usage><duration_ms>{ms}</duration_ms></usage>\n</task-notification>");
+    let queue = |operation: &str, call: &str, ms: u32, s: u32| json!({"type": "queue-operation", "operation": operation, "timestamp": at(s), "sessionId": "s1", "content": note(call, ms)});
+    let given = |call: &str, ms: u32, s: u32| json!({"type": "attachment", "uuid": format!("n-{call}-{ms}"), "timestamp": at(s), "sessionId": "s1", "attachment": {"type": "queued_command", "prompt": note(call, ms)}});
+    let mut rows = rows[..3].to_vec();
+    rows.push(queue("enqueue", "t1", 302, 9));
+    assert_eq!(shells(&rows)[0].status, "completed");
+    rows.extend(resume("t5", "bg", 10));
+    rows.extend([queue("remove", "t1", 302, 10), given("t1", 302, 9)]);
+    assert_eq!((shells(&rows)[0].started.as_str(), shells(&rows)[0].ended.as_str()), (at(10).as_str(), ""), "the end before is not the end now");
+    assert_eq!(emaki_core::build::background_started(&rows.iter().collect::<Vec<_>>()).len(), 1);
+    rows.push(queue("enqueue", "t5", 4958, 11));
+    assert_eq!(shells(&rows)[0].ended, at(11));
+    assert!(emaki_core::build::background_started(&rows.iter().collect::<Vec<_>>()).is_empty());
 }
 
 /// A page published with the Artifact tool is the session's, once however
