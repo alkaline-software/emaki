@@ -774,7 +774,19 @@ fn carried_line(old: &str, new: &str, line: usize) -> Option<usize> {
         return Some(line);
     }
     let (gone, come) = (count(&old[start..old_end]), count(&new[start..new_end]));
-    (line > first + gone || gone == come).then(|| line + come - gone)
+    if line > first + gone {
+        return Some(line + come - gone);
+    }
+    // Between two changes made at once, as another device's are: by the line
+    // itself, where it is still there.
+    let at = old.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
+    let edits = file_core::merge::edits(old, new);
+    let whole = edits.iter().any(|(r, _)| r.start <= at && r.end > at && old[at..r.end].contains('\n'));
+    let now = if whole { None } else { new.get(..file_core::merge::carried(at + 1, &edits).saturating_sub(1)) };
+    match now.filter(|now| now.is_empty() || now.ends_with('\n')) {
+        Some(now) => Some(count(now)),
+        None => (gone == come).then_some(line),
+    }
 }
 
 /// The view's styles carried over a change of the text, until it sets
@@ -925,23 +937,39 @@ impl Editor {
     }
 
     /// The text as it was changed elsewhere (in the other view of the file,
-    /// on the disk), as one step of undo, with nobody told and the view where
-    /// it is: the caret stays by the words it was in.
-    pub fn replace_text_quietly(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// on the disk), with nobody told and the view where it is: the caret and
+    /// what is selected stay by their words, wherever in the text the changes
+    /// are. One step of undo, or with `foreign` none: another device's words
+    /// are not this hand's to take back, and what it typed before them is.
+    pub fn replace_text_quietly(&mut self, text: &str, foreign: bool, cx: &mut Context<Self>) {
         let (old, text) = (self.doc.text(), text.replace("\r\n", "\n").replace('\r', "\n"));
-        let Some((span, with)) = crate::pane::difference(&old, &text) else { return };
-        let moved = |at: usize| if at <= span.start { at } else if at >= span.end { at + with.len() - span.len() } else { span.start + with.len() };
+        if old == text {
+            return;
+        }
+        let changes = file_core::merge::edits(&old, &text);
         let before = self.sel;
-        let (anchor, head) = (moved(self.doc.offset_of(before.anchor)), moved(self.doc.offset_of(before.head)));
-        let (from, to) = (self.doc.pos_of(span.start), self.doc.pos_of(span.end));
+        // The end of what is selected is by the letter before it, its start by the one after.
+        let (start, end) = (self.doc.offset_of(before.start()), self.doc.offset_of(before.end()));
+        let end = file_core::merge::carried(end, &changes);
+        let start = if before.is_caret() { end } else { file_core::merge::carried(start + 1, &changes).saturating_sub(1).min(end) };
         self.doc.end_step();
-        self.doc.replace_many(vec![(from, to, with)], before, before);
-        self.sel = Sel { anchor: self.doc.pos_of(anchor), head: self.doc.pos_of(head) };
+        if foreign {
+            self.doc.take_foreign(&text);
+        } else {
+            let places = changes.into_iter().map(|(r, with)| (self.doc.pos_of(r.start), self.doc.pos_of(r.end), with)).collect();
+            self.doc.replace_many(places, before, before);
+        }
+        let (start, end) = (self.doc.pos_of(start), self.doc.pos_of(end));
+        self.sel = if before.anchor <= before.head { Sel { anchor: start, head: end } } else { Sel { anchor: end, head: start } };
         self.marked = None;
         self.reanalyze();
         self.decor_afresh();
         if !self.find_query.is_empty() {
             self.refind();
+            // The one it stood on, which others may have come before.
+            if let Some(n) = self.find.iter().position(|(from, _)| *from >= self.sel.start()).filter(|_| self.find_on) {
+                self.find_at = n;
+            }
         }
         cx.notify();
     }
@@ -5279,6 +5307,8 @@ mod tests {
         assert_eq!(carried_line(old, "*a*\n*b*\n*c*\n*d*", 2), Some(2));
         // Joined to the one over it, no line stands for it.
         assert_eq!(carried_line(old, "a\nbc\nd", 2), None);
+        // Between two changes, by the line itself.
+        assert_eq!(carried_line(old, "0\na\nb\nc\nc2\nd!", 2), Some(3));
     }
 
     #[test]

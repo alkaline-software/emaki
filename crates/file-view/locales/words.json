@@ -27737,6 +27737,24 @@
   "de": "Dies konnte nicht wiedergegeben werden.",
   "es": "No se pudo reproducir."
  },
+ "What another device wrote in it is still on its way here.": {
+  "zh-Hans": "另一台设备写入的内容还在传到这里的途中。",
+  "zh-Hant": "另一台裝置寫入的內容還在傳到這裡的途中。",
+  "ja": "別のデバイスで書かれた内容がまだこちらに届いていません。",
+  "ko": "다른 기기에서 쓴 내용이 아직 여기로 오는 중입니다.",
+  "fr": "Ce qu’un autre appareil y a écrit est encore en route.",
+  "de": "Was ein anderes Gerät darin geschrieben hat, ist noch unterwegs hierher.",
+  "es": "Lo que otro dispositivo escribió en ella aún está en camino."
+ },
+ "Another program is writing it.": {
+  "zh-Hans": "另一个程序正在写入它。",
+  "zh-Hant": "另一個程式正在寫入它。",
+  "ja": "別のプログラムが書き込み中です。",
+  "ko": "다른 프로그램이 이 파일을 쓰는 중입니다.",
+  "fr": "Un autre programme est en train de l’écrire.",
+  "de": "Ein anderes Programm schreibt gerade hinein.",
+  "es": "Otro programa la está escribiendo."
+ },
  "Its folder is no longer there.": {
   "zh-Hans": "它所在的文件夹已不存在。",
   "zh-Hant": "它所在的檔案夾已不存在。",

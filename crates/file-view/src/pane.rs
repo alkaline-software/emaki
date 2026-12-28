@@ -213,6 +213,9 @@ pub struct Pane {
     /// The text last taken in from outside: come back as a change of this pane's
     /// own, it is not one, and no other window is told of it.
     took: Option<String>,
+    /// What the editor has taken in and the words as they read have not is
+    /// another device's.
+    foreign_due: bool,
     place_due: Option<(std::ops::Range<usize>, std::time::Instant)>,
     /// It takes no change, and its words are this large where that is not what
     /// the settings say.
@@ -415,6 +418,7 @@ impl Pane {
             doc_canvas: None,
             write_due: None,
             taken: None,
+            foreign_due: false,
             let_go: false,
             took: None,
             place_due: None,
@@ -1262,7 +1266,15 @@ impl Pane {
             if ed.key == want.key {
                 return;
             }
-            if ed.path == want.path && ed.dirty(cx) {
+            // Letters an input method is making a word of are let be: at the
+            // draw after them.
+            if ed.path == want.path && ed.saved.is_some() && self.composing(cx) {
+                return;
+            }
+            // Not with nothing unsaved either, where the cloud put what was
+            // written here aside for another device's.
+            let aside = || self.writes_itself().is_some() && want.saved.as_ref().zip(ed.saved.as_ref()).is_some_and(|(disk, saved)| crate::host().is_some_and(|h| h.began(&want.path, &saved.whole(), disk).is_some()));
+            if ed.path == want.path && (ed.dirty(cx) || ed.mtime != want.mtime && aside()) {
                 if let Some(disk) = want.saved.as_ref().filter(|_| ed.mtime != want.mtime) {
                     self.join_disk(&disk.clone(), want.mtime, &want.key, window, cx);
                 }
@@ -1272,14 +1284,11 @@ impl Pane {
             // editor takes the stretch that differs, one step of its undo,
             // and the caret stays by the words it was in.
             if ed.path == want.path && ed.lang == want.lang && ed.saved.is_some() && want.saved.is_some() {
-                let state = ed.state.clone();
-                let old = state.read(cx).value().to_string();
-                if let Some((span, with)) = difference(&old, &want.text) {
-                    state.update(cx, |s, cx| {
-                        let caret = s.cursor();
-                        let caret = if caret <= span.start { caret } else if caret >= span.end { caret + with.len() - span.len() } else { span.start + with.len() };
-                        s.replace_bytes(span, &with, caret, window, cx);
-                    });
+                if ed.state.read(cx).value().as_ref() != want.text.as_ref() {
+                    // A file a person saves has it as a step of undo: what an
+                    // agent wrote can be taken back where it shows.
+                    self.foreign_due = self.writes_itself().is_some();
+                    self.change_by_words(&want.text.clone(), window, cx);
                 }
                 if let Some(ed) = self.editor.as_mut() {
                     (ed.key, ed.saved, ed.mtime) = (want.key, want.saved.map(Held::new), want.mtime);
@@ -1487,6 +1496,12 @@ impl Pane {
     /// not thrown away.
     pub(crate) fn where_it_went(&self, path: &Path) -> Option<PathBuf> {
         self.held.as_ref().filter(|(held, _)| held == path).and_then(|(_, f)| file_core::follow::where_now(f)).filter(|p| p != path && p.is_file() && !in_trash(p))
+    }
+
+    /// Where the file it had at `from` is now, where another program moved it.
+    /// It may have followed it already, to write it.
+    pub fn went_to(&self, from: &Path) -> Option<PathBuf> {
+        if self.path != from { Some(self.path.clone()) } else { self.where_it_went(from) }
     }
 
     /// The file this tab shows is at `to` now, what was typed in it with it.

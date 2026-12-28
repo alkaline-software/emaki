@@ -7,7 +7,7 @@ use std::path::PathBuf;
 /// holding open to follow. Windows cannot, and there a folder is not let
 /// be renamed while a file in it is open: held, the file's folder could
 /// not be renamed by the agent or the person at all.
-pub const CAN_FOLLOW: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+pub const CAN_FOLLOW: bool = cfg!(any(target_os = "macos", target_os = "ios", target_os = "linux"));
 
 /// Whether an open file is the one a path has now: a file is often written by
 /// putting a new one in its place, and the handle then has the old one, which
@@ -32,7 +32,7 @@ pub fn is_same(file: &std::fs::File, there: &std::fs::Metadata) -> bool {
 /// where a file moved by another program is found again only when opened
 /// again, and for a file no longer anywhere.
 pub fn where_now(file: &std::fs::File) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::io::AsRawFd;
@@ -50,7 +50,7 @@ pub fn where_now(file: &std::fs::File) -> Option<PathBuf> {
         // A file removed is named "<path> (deleted)" there.
         (!path.to_string_lossy().ends_with(" (deleted)")).then_some(path)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
     {
         let _ = file;
         None

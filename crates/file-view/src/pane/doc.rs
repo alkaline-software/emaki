@@ -171,6 +171,7 @@ impl Pane {
             })];
             self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), drawn: HashMap::new(), cells: None, synced: None, names: Default::default(), _subs: subs });
         }
+        let foreign = changed && std::mem::take(&mut self.foreign_due);
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
             canvas.held = source;
@@ -178,7 +179,7 @@ impl Pane {
             // One step of its undo, so what was typed here before a turn to
             // the file as written can still be taken back.
             let text = book.as_ref().map_or(&*held, |(text, _)| text);
-            canvas.editor.update(cx, |e, cx| e.replace_text_quietly(text, cx));
+            canvas.editor.update(cx, |e, cx| e.replace_text_quietly(text, foreign, cx));
         }
         if let (Some(kept), Some((_, more))) = (&mut canvas.printed, book) {
             kept.extend(more);

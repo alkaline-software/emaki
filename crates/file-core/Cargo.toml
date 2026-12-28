@@ -17,7 +17,7 @@ formatters = ["dep:air_r_parser", "dep:air_r_formatter", "dep:dprint-core", "dep
 parquet = ["dep:parquet", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-json", "dep:arrow-schema"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 dirs = "5"
 chrono = { version = "0.4", features = ["serde"] }

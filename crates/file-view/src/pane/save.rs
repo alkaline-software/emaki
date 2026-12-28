@@ -499,7 +499,7 @@ impl Pane {
             let plain = file_core::coding::plain_ends;
             editor.update(cx, |e, cx| {
                 let caret = file_core::format::carry_caret(&plain(&text), &plain(&formed), e.caret_byte());
-                e.replace_text_quietly(&formed, cx);
+                e.replace_text_quietly(&formed, false, cx);
                 e.carry_selection(caret..caret, cx);
             });
             if let Some(c) = self.doc_canvas.as_mut() {

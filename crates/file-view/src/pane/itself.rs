@@ -8,6 +8,7 @@
 //! (`file_core::merge`): no word of either is lost and nothing is asked. The
 //! same note in two windows is one text: what is typed in one is in the other.
 
+use super::given::From;
 use super::*;
 
 impl Pane {
@@ -29,18 +30,49 @@ impl Pane {
                     pane.update(cx, |p, cx| {
                         if p.framed.is_none() && p.path == path && p.text(cx).is_some_and(|had| had != text) {
                             p.let_go = false;
-                            p.take(text.clone(), false, cx);
+                            p.take(text.clone(), From::Typed, cx);
                         }
                     });
                 }
             });
         }
         if self.write_due.is_none() {
-            self.write_due = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(after).await;
-                let _ = this.update(cx, |this, cx| this.write_now(cx));
-            }));
+            self.write_in(after, cx);
         }
+    }
+
+    fn write_in(&mut self, after: Duration, cx: &mut Context<Self>) {
+        self.write_due = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |this, cx| {
+                // Letters an input method is still making a word of are not
+                // written, and neither is a note whose newest words are on
+                // their way here: a while on, each is.
+                if this.composing(cx) || this.away() {
+                    return this.write_in(after, cx);
+                }
+                this.write_now(cx);
+            });
+        }));
+    }
+
+    /// Whether an input method has letters in the making in it.
+    pub(crate) fn composing(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|ed| ed.state.read(cx).composing()) || self.doc_canvas.as_ref().is_some_and(|c| c.editor.read(cx).composing())
+    }
+
+    /// Whether the file has words of another device's that are not on this one
+    /// yet: they are asked for, and joined when they have come.
+    fn away(&self) -> bool {
+        let Some(mtime) = self.editor.as_ref().map(|ed| ed.mtime) else { return false };
+        let on_disk = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
+        if on_disk.is_none() || on_disk == mtime || crate::notes().at_hand(&self.path) {
+            return false;
+        }
+        if let Some(host) = crate::host() {
+            host.bring(&self.path);
+        }
+        true
     }
 
     /// The note written now, where it has changes: as its tab is left or
@@ -87,27 +119,53 @@ impl Pane {
             }
         }
         let coding = self.view.as_ref().map(|v| v.coding).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        let (mut there, mut said) = (false, false);
-        if on_disk.is_some() && on_disk != mtime {
-            let theirs = std::fs::read(&path).ok().and_then(file_core::coding::read).map(|(_, text)| text);
-            if let Some(theirs) = theirs {
-                let (joined, _) = file_core::merge::merge(&saved, &text, &theirs);
-                there = joined == theirs;
-                said = !there && *theirs != *saved;
-                if joined != text {
-                    self.take(joined.clone(), false, cx);
-                    text = joined;
+        if self.away() {
+            return Err(t("What another device wrote in it is still on its way here.").into());
+        }
+        // The disk looked at, joined with and written while nothing else
+        // writes it, so nothing there goes unread.
+        let host = crate::host();
+        let was_there = path.exists();
+        let (mut there, mut said, mut joined, mut wrote) = (false, false, None, None);
+        let mut turn = || {
+            let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+            // Moved while this waited: the next writing follows it.
+            if was_there && on_disk.is_none() {
+                return;
+            }
+            let mut was = saved.clone();
+            if on_disk.is_some() && on_disk != mtime {
+                let theirs = std::fs::read(&path).ok().and_then(file_core::coding::read).map(|(_, text)| text);
+                if let Some(theirs) = theirs {
+                    let base = host.as_ref().and_then(|h| h.began(&path, &saved, &theirs)).unwrap_or_else(|| saved.clone());
+                    let (both, _) = file_core::merge::merge(&base, &text, &theirs);
+                    there = both == theirs;
+                    said = !there && *theirs != *saved;
+                    if both != text {
+                        joined = Some(both.clone());
+                        text = both;
+                    }
+                    was = theirs.into();
                 }
             }
+            let (bytes, coding) = coding.write(&text);
+            // Whole or not at all: a sync reads the old note or the new one.
+            // Another window's may be there already.
+            let done = if there { Ok(()) } else { file_core::paths::write_atomic(&path, &bytes).map_err(|e| e.to_string()) };
+            if let (Ok(()), false, Some(host)) = (&done, there, &host) {
+                host.wrote(&path, &was, on_disk, &text);
+            }
+            wrote = Some(done.map(|_| (coding, std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()))));
+        };
+        match &host {
+            Some(host) => host.alone(&path, &mut turn),
+            None => turn(),
         }
-        let (bytes, coding) = coding.write(&text);
-        // Whole or not at all: a sync reads the old note or the new one.
-        // Another window's may be there already.
-        if !there {
-            file_core::paths::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+        if let Some(joined) = joined {
+            self.take(joined, From::Else, cx);
         }
-        self.has_been_written(&path, &text, coding, cx);
+        let (coding, now) = wrote.unwrap_or_else(|| Err(t("Another program is writing it.").into()))?;
+        self.has_been_written(&path, &text, coding, now, cx);
         // In another window it is as the disk has it from now on as well: read
         // from the disk, what was typed there since was joined with itself.
         let (me, at, words) = (cx.entity_id(), path.clone(), text.clone());
@@ -115,7 +173,7 @@ impl Pane {
             for pane in super::all(cx).into_iter().filter(|p| p.entity_id() != me) {
                 pane.update(cx, |p, cx| {
                     if p.path == at && p.writes_itself().is_some() {
-                        p.has_been_written(&at, &words, coding, cx);
+                        p.has_been_written(&at, &words, coding, now, cx);
                     }
                 });
             }
@@ -131,8 +189,9 @@ impl Pane {
         Ok(())
     }
 
-    /// The file holds `text` now, by this window's writing or another's.
-    fn has_been_written(&mut self, path: &Path, text: &str, coding: file_core::coding::Coding, cx: &mut Context<Self>) {
+    /// The file holds `text` now, by this window's writing or another's, and
+    /// `at` is when it was written: a later time on it is another's.
+    fn has_been_written(&mut self, path: &Path, text: &str, coding: file_core::coding::Coding, at: Option<std::time::SystemTime>, cx: &mut Context<Self>) {
         // One that waits with no editor yet has what is to come from its text.
         if self.editor.is_none() && self.text(cx).as_deref() != Some(text) {
             return;
@@ -140,12 +199,12 @@ impl Pane {
         self.conflict = None;
         self.reads += 1;
         self.reading = false;
-        self.put(written_view(path, text, coding), cx);
+        self.put(FileView { mtime: at, ..written_view(path, text, coding) }, cx);
         let want = self.editor_want();
         match self.editor.as_mut() {
             Some(ed) => {
                 ed.saved = Some(Held::new(text));
-                ed.mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+                ed.mtime = at;
                 if let Some(want) = want.filter(|w| w.path == ed.path) {
                     ed.key = want.key;
                 }
@@ -163,23 +222,50 @@ impl Pane {
         if self.taken.is_none() {
             return;
         }
+        // Nothing is put among letters an input method is making a word of.
+        if self.composing(cx) {
+            return;
+        }
         // It waits for the editor of a file not drawn yet.
         let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
-        let Some(given::Taken { base, text, apart }) = self.taken.take() else { return };
+        let Some(given::Taken { base, text, from }) = self.taken.take() else { return };
         self.took = Some(text.clone());
         let (old, as_it_was) = (state.read(cx).value().to_string(), base.is(state.read(cx).text()));
         let text = if as_it_was { text } else { file_core::merge::merge(&base, &old, &text).0 };
-        if let Some((span, with)) = difference(&old, &text) {
-            state.update(cx, |s, cx| {
-                if apart {
-                    let at = s.cursor();
-                    let at = if at <= span.start { at } else if at >= span.end { at + with.len() - span.len() } else { span.start + with.len() };
-                    s.replace_bytes(span, &with, at, window, cx);
-                } else {
-                    s.carry_edit(span, &with, window, cx);
+        match from {
+            From::Typed => {
+                if let Some((span, with)) = difference(&old, &text) {
+                    state.update(cx, |s, cx| s.carry_edit(span, &with, window, cx));
                 }
-            });
+            }
+            From::Made => self.change_by_words(&text, window, cx),
+            From::Else => {
+                self.foreign_due = true;
+                self.change_by_words(&text, window, cx);
+            }
         }
+    }
+
+    /// The editor's text made into another, one step of its undo, each change
+    /// where it is: the caret and what is selected stay by their words.
+    pub(super) fn change_by_words(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
+        state.update(cx, |s, cx| {
+            let edits = file_core::merge::edits(&s.value(), text);
+            if edits.is_empty() {
+                return;
+            }
+            let (chosen, back) = (s.selected_range(), s.is_selection_reversed());
+            let end = file_core::merge::carried(chosen.end, &edits);
+            let start = if chosen.is_empty() { end } else { file_core::merge::carried(chosen.start + 1, &edits).saturating_sub(1).min(end) };
+            s.begin_undo_group();
+            for (span, with) in edits.iter().rev() {
+                let at = s.cursor();
+                s.replace_bytes(span.clone(), with, at, window, cx);
+            }
+            s.set_selected_range_with_direction(start..end, back, cx);
+            s.end_undo_group();
+        });
     }
 
     /// The disk has another text than the one the changes here were made to:
@@ -191,12 +277,13 @@ impl Pane {
         let Some(ed) = self.editor.as_mut() else { return false };
         let saved = ed.saved.as_ref().map(Held::whole).unwrap_or_default();
         let mine = ed.state.read(cx).value().to_string();
-        let (joined, _) = file_core::merge::merge(&saved, &mine, disk);
+        let base = crate::host().and_then(|h| h.began(&self.path, &saved, disk));
+        let (joined, _) = file_core::merge::merge(base.as_deref().unwrap_or(&saved), &mine, disk);
         if joined != disk && *disk != *saved {
             crate::ask_host(crate::Asked::Joined { file: self.path.clone() }, cx);
         }
         (ed.saved, ed.mtime, ed.key) = (Some(Held::new(disk)), mtime, key.to_string());
-        self.take(joined, false, cx);
+        self.take(joined, From::Else, cx);
         self.take_in(window, cx);
         self.changed_here(cx);
         true

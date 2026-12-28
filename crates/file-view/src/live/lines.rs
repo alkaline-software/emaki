@@ -11,6 +11,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use file_core::merge;
 use gpui_base::words;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -78,7 +79,13 @@ pub struct Edit {
     others_before: Vec<Sel>,
     others_after: Vec<Sel>,
     at: Instant,
+    /// Made by someone else, on another device or by another program: no step
+    /// of this hand's, and what lies under it was made on another text.
+    foreign: bool,
 }
+
+/// Stretches of a text, by its bytes, and what goes in the place of each.
+type Changes = Vec<(Range<usize>, String)>;
 
 /// Typing within this long of the last keystroke joins the same step.
 const COALESCE: Duration = Duration::from_millis(900);
@@ -279,7 +286,7 @@ impl Doc {
         self.revision += 1;
         let sel_after = Sel::caret(end);
         let now = Instant::now();
-        if let Some(last) = self.undo.last_mut().filter(|e| e.parts.len() == 1) {
+        if let Some(last) = self.undo.last_mut().filter(|e| e.parts.len() == 1 && !e.foreign) {
             let part = &mut last.parts[0];
             let typing = removed.is_empty() && !text.contains('\n') && text.chars().count() == 1 && part.removed.is_empty() && !part.inserted.is_empty();
             let last_end = end_of(part.from, &part.inserted);
@@ -308,7 +315,7 @@ impl Doc {
                 return end;
             }
         }
-        self.undo.push(Edit { parts: vec![Part { from, removed, inserted: text.to_string() }], sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: now });
+        self.undo.push(Edit { parts: vec![Part { from, removed, inserted: text.to_string() }], sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: now, foreign: false });
         end
     }
 
@@ -329,7 +336,7 @@ impl Doc {
         }
         self.redo.clear();
         self.revision += 1;
-        self.undo.push(Edit { parts, sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: Instant::now() - COALESCE });
+        self.undo.push(Edit { parts, sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: Instant::now() - COALESCE, foreign: false });
     }
 
     /// A change at each of several carets, `(from, to, text)` in the text as it is
@@ -351,7 +358,7 @@ impl Doc {
         self.redo.clear();
         self.revision += 1;
         let now = Instant::now();
-        let parts = match self.undo.last_mut().filter(|last| goes_on && now.duration_since(last.at) < COALESCE).map(|last| (went_on(&mut last.parts, &parts), last)) {
+        let parts = match self.undo.last_mut().filter(|last| goes_on && !last.foreign && now.duration_since(last.at) < COALESCE).map(|last| (went_on(&mut last.parts, &parts), last)) {
             Some((true, last)) => {
                 last.at = now;
                 return;
@@ -359,7 +366,7 @@ impl Doc {
             _ => parts,
         };
         let at = if goes_on { now } else { now - COALESCE };
-        self.undo.push(Edit { parts, sel_before, sel_after: sel_before, others_before, others_after: Vec::new(), at });
+        self.undo.push(Edit { parts, sel_before, sel_after: sel_before, others_before, others_after: Vec::new(), at, foreign: false });
     }
 
     /// More changes to the step just made, in the text as it is now, so
@@ -390,22 +397,121 @@ impl Doc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.undo.iter().any(|e| !e.foreign)
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.redo.iter().any(|e| !e.foreign)
     }
 
-    /// Take the last step back. The selection to show after it.
-    pub fn undo(&mut self) -> Option<Sel> {
-        let e = self.undo.pop()?;
-        // The parts were applied from the last place to the first, so
-        // they are taken back from the first to the last.
+    /// The parts were applied from the last place to the first, so they are
+    /// taken back from the first to the last.
+    fn unapply(&mut self, e: &Edit) {
         for p in e.parts.iter().rev() {
             let to = end_of(p.from, &p.inserted);
             self.splice(p.from, to, &p.removed);
         }
+    }
+
+    fn apply(&mut self, e: &Edit) {
+        for p in &e.parts {
+            let to = end_of(p.from, &p.removed);
+            self.splice(p.from, to, &p.inserted);
+        }
+    }
+
+    /// The text made into another, as a step on neither list yet.
+    fn turned_into(&mut self, text: &str, foreign: bool) -> (Edit, Changes) {
+        let changes = merge::edits(&self.text(), text);
+        let parts = changes
+            .iter()
+            .rev()
+            .map(|(r, with)| {
+                let (from, to) = (self.pos_of(r.start), self.pos_of(r.end));
+                Part { from, removed: self.slice(from, to), inserted: with.clone() }
+            })
+            .collect();
+        let e = Edit { parts, sel_before: Sel::default(), sel_after: Sel::default(), others_before: Vec::new(), others_after: Vec::new(), at: Instant::now() - COALESCE, foreign };
+        self.apply(&e);
+        (e, changes)
+    }
+
+    /// Another text for this one, which someone else wrote. It is no step of
+    /// undo: what was typed here is taken back from under it (`undo`). What
+    /// changed, by the bytes of the text as it was.
+    pub fn take_foreign(&mut self, text: &str) -> Changes {
+        let was = self.text();
+        // Several in a row are one, on either list.
+        for list in [true, false] {
+            let steps = if list { &mut self.undo } else { &mut self.redo };
+            let last = steps.pop_if(|e| e.foreign);
+            if steps.is_empty() {
+                continue;
+            }
+            if let Some(last) = last {
+                self.unapply(&last);
+            }
+            let (e, _) = self.turned_into(text, true);
+            if list { &mut self.undo } else { &mut self.redo }.push(e.clone());
+            // Both lists begin from the text as it was.
+            self.unapply(&e);
+            self.turned_into(&was, true);
+        }
+        let (_, changes) = self.turned_into(text, true);
+        self.revision += 1;
+        changes
+    }
+
+    /// The last step of a list taken back, or done again, from under what
+    /// someone else wrote since: the text without it, with theirs still in.
+    fn from_under(&mut self, back: bool) -> Option<Sel> {
+        let steps = if back { &mut self.undo } else { &mut self.redo };
+        let own = steps.iter().rposition(|e| !e.foreign)?;
+        let theirs = steps.split_off(own + 1);
+        let mine = steps.pop()?;
+        let now = self.text();
+        theirs.iter().rev().for_each(|e| self.unapply(e));
+        let with = self.text();
+        if back { self.unapply(&mine) } else { self.apply(&mine) };
+        let without = self.text();
+        let next = merge::without(&with, &without, &now);
+        let sel = if back { mine.sel_before } else { mine.sel_after };
+        let sel = (self.offset_of(sel.anchor), self.offset_of(sel.head));
+        let (under, changes) = self.turned_into(&next, true);
+        let sel = Sel { anchor: self.pos_of(merge::carried(sel.0, &changes)), head: self.pos_of(merge::carried(sel.1, &changes)) };
+        // The step itself, as it is on the text with theirs in it.
+        let (mut own, _) = self.turned_into(&now, false);
+        let end = own.parts.first().map_or(sel, |p| Sel::caret(end_of(p.from, &p.inserted)));
+        self.unapply(&own);
+        if !back {
+            (own, _) = self.turned_back(&now, &next);
+        }
+        (own.sel_before, own.sel_after) = if back { (sel, end) } else { (end, sel) };
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        if !from.is_empty() && !under.parts.is_empty() {
+            from.push(under);
+        }
+        // One of theirs that undid it already leaves nothing to do again.
+        if !own.parts.is_empty() {
+            to.push(own);
+        }
+        self.revision += 1;
+        Some(sel)
+    }
+
+    /// The step from `was` to `now`, the text being `now` before and after.
+    fn turned_back(&mut self, was: &str, now: &str) -> (Edit, Changes) {
+        self.turned_into(was, false);
+        self.turned_into(now, false)
+    }
+
+    /// Take the last step back. The selection to show after it.
+    pub fn undo(&mut self) -> Option<Sel> {
+        if self.undo.last()?.foreign {
+            return self.from_under(true);
+        }
+        let e = self.undo.pop()?;
+        self.unapply(&e);
         self.revision += 1;
         let sel = e.sel_before;
         self.redo.push(e);
@@ -413,11 +519,11 @@ impl Doc {
     }
 
     pub fn redo(&mut self) -> Option<Sel> {
-        let e = self.redo.pop()?;
-        for p in &e.parts {
-            let to = end_of(p.from, &p.removed);
-            self.splice(p.from, to, &p.inserted);
+        if self.redo.last()?.foreign {
+            return self.from_under(false);
         }
+        let e = self.redo.pop()?;
+        self.apply(&e);
         self.revision += 1;
         let sel = e.sel_after;
         self.undo.push(e);
@@ -427,7 +533,7 @@ impl Doc {
     /// The last step unmade and forgotten, where it was one change: what it
     /// was made on, from where to where, and the selection before it.
     pub fn unmake(&mut self) -> Option<(Pos, Pos, Sel)> {
-        let e = self.undo.pop_if(|e| e.parts.len() == 1)?;
+        let e = self.undo.pop_if(|e| e.parts.len() == 1 && !e.foreign)?;
         let p = &e.parts[0];
         self.splice(p.from, end_of(p.from, &p.inserted), &p.removed);
         self.revision += 1;
@@ -618,6 +724,89 @@ pub fn quote_line(text: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another device's words are not this hand's to take back: ⌘Z goes to
+    /// what was typed here under them, and ⌘⇧Z has it again.
+    #[test]
+    fn undo_takes_back_ones_own_words_and_leaves_the_others() {
+        let mut doc = Doc::from_text("one\ntwo\nthree");
+        let type_in = |doc: &mut Doc, at: Pos, text: &str| {
+            doc.end_step();
+            doc.replace(at, at, text, Sel::caret(at));
+        };
+        type_in(&mut doc, Pos::new(0, 3), " mine");
+        type_in(&mut doc, Pos::new(1, 3), " again");
+        doc.take_foreign("zero\none mine\ntwo again\nthree theirs");
+        doc.take_foreign("zero\none mine, theirs\ntwo again\nthree theirs");
+        let sel = doc.undo().unwrap();
+        assert_eq!(doc.text(), "zero\none mine, theirs\ntwo\nthree theirs");
+        assert_eq!(sel.head, Pos::new(2, 3));
+        // Theirs come again between two steps back.
+        doc.take_foreign("zero\none mine, theirs\ntwo\nthree theirs!");
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), "zero\none, theirs\ntwo\nthree theirs!");
+        assert!(doc.undo().is_none() && !doc.can_undo());
+        assert_eq!(doc.text(), "zero\none, theirs\ntwo\nthree theirs!");
+        doc.redo().unwrap();
+        assert_eq!(doc.text(), "zero\none mine, theirs\ntwo\nthree theirs!");
+        doc.redo().unwrap();
+        assert_eq!(doc.text(), "zero\none mine, theirs\ntwo again\nthree theirs!");
+        assert!(doc.redo().is_none());
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), "zero\none, theirs\ntwo\nthree theirs!");
+        // A text of theirs with nothing typed here leaves nothing to take back.
+        let mut doc = Doc::from_text("a");
+        doc.take_foreign("a\nb");
+        assert!(!doc.can_undo() && doc.undo().is_none());
+    }
+
+    /// Whatever is typed, taken back, done again and taken in, in any order,
+    /// the text and the steps stay in step.
+    #[test]
+    fn steps_hold_through_any_order_of_ones_own_and_the_others() {
+        let mut seed = 7u64;
+        let mut roll = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % n.max(1)
+        };
+        for _ in 0..300 {
+            let mut doc = Doc::from_text("one two\nthree four\n\nfive");
+            for n in 0..30 {
+                let line = roll(doc.line_count());
+                let words = doc.line(line).split(' ').next().map_or(0, str::len);
+                let at = Pos::new(line, if roll(2) == 0 { words } else { doc.line(line).len() });
+                match roll(5) {
+                    0 | 1 => {
+                        doc.end_step();
+                        doc.replace(at, at, &format!(" m{n}"), Sel::caret(at));
+                    }
+                    2 => {
+                        let mut lines: Vec<String> = doc.lines().to_vec();
+                        lines[line] = format!("t{n} {}", lines[line]);
+                        doc.take_foreign(&lines.join("\n"));
+                        assert_eq!(doc.text(), lines.join("\n"));
+                    }
+                    3 => {
+                        let theirs = |doc: &Doc| doc.text().split_whitespace().filter(|w| w.starts_with('t') && w[1..].parse::<usize>().is_ok()).count();
+                        let had = theirs(&doc);
+                        let sel = doc.undo();
+                        assert_eq!(theirs(&doc), had, "{}", doc.text());
+                        if let Some(sel) = sel {
+                            assert!(sel.head.line < doc.line_count() && sel.head.col <= doc.line(sel.head.line).len());
+                        }
+                    }
+                    _ => {
+                        let _ = doc.redo();
+                    }
+                }
+            }
+            while doc.undo().is_some() {}
+            assert!(!doc.text().split_whitespace().any(|w| w.starts_with('m') && w[1..].parse::<usize>().is_ok()), "{}", doc.text());
+        }
+    }
 
     #[test]
     fn edits_splice_lines_and_come_back_in_order() {

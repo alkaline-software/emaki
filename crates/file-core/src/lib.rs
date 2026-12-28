@@ -46,6 +46,7 @@ pub mod quarto;
 pub mod shelf;
 pub mod signatures;
 pub mod table;
+pub mod together;
 pub mod typst_doc;
 pub mod watch;
 pub mod web;

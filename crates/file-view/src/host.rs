@@ -106,6 +106,27 @@ pub trait Host: 'static {
         None
     }
 
+    /// `does`, which reads and writes a note, while nothing else writes it:
+    /// another program, or the cloud its folder is kept in.
+    fn alone(&self, _file: &Path, does: &mut dyn FnMut()) {
+        does()
+    }
+
+    /// The text a note's changes here are to be joined with the disk's against,
+    /// where that is another than the one last read or written: the cloud put
+    /// aside what was written here for what another device wrote
+    /// (`file_core::together::began`). `saved` is that text, and `disk` what the
+    /// file has.
+    fn began(&self, _file: &Path, _saved: &str, _disk: &str) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// A note wrote itself: what the file had and since when, and what it has now.
+    fn wrote(&self, _file: &Path, _was: &str, _when: Option<std::time::SystemTime>, _now: &str) {}
+
+    /// A file whose words are not on this device (`Notes::at_hand`) asked for.
+    fn bring(&self, _file: &Path) {}
+
     /// A file opened outside the product: with the app the system has for
     /// its kind.
     fn open_elsewhere(&self, path: &Path) {

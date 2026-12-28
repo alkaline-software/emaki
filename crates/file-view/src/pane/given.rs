@@ -12,9 +12,18 @@ use crate::live::LinkAsk;
 pub(super) struct Taken {
     pub(super) base: Held,
     pub(super) text: String,
-    /// A step of undo of its own. What is typed in another window goes on the
-    /// step it is typed in.
-    pub(super) apart: bool,
+    pub(super) from: From,
+}
+
+/// Whose a text to be taken in is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum From {
+    /// Typed in another window: it goes on the step of undo it is typed in.
+    Typed,
+    /// Made by the product: a step of undo of its own.
+    Made,
+    /// Another device's or another program's: no step of this hand's.
+    Else,
 }
 
 /// The two sides of a text that stands beside itself.
@@ -78,7 +87,7 @@ impl Pane {
         let text = put_in(&now, edits);
         if text != now {
             self.let_go = false;
-            self.take(text, true, cx);
+            self.take(text, From::Made, cx);
             self.changed_here(cx);
             cx.emit(PaneEvent::Changed);
         }
@@ -86,15 +95,15 @@ impl Pane {
     }
 
     /// Another text for this one, from the next draw on.
-    pub(super) fn take(&mut self, text: String, apart: bool, cx: &mut Context<Self>) {
+    pub(super) fn take(&mut self, text: String, from: From, cx: &mut Context<Self>) {
         match &mut self.taken {
-            Some(taken) => (taken.text, taken.apart) = (text, taken.apart || apart),
+            Some(taken) => (taken.text, taken.from) = (text, taken.from.max(from)),
             None => {
                 let base = match self.editor.as_ref() {
                     Some(ed) => Held::of(ed.state.read(cx).text()),
                     None => Held::new(self.text(cx).unwrap_or_default()),
                 };
-                self.taken = Some(Taken { base, text, apart });
+                self.taken = Some(Taken { base, text, from });
             }
         }
         cx.notify();
@@ -322,7 +331,8 @@ impl Pane {
     /// `where`, `sel` and `text` say where the caret is, what ⌘C would copy and
     /// what there is, and `carets` the text with every caret in it as a bar; `caret=<line>`, `cell=<table>,<row>,<col>`,
     /// `table=<what>,<table>,<row>,<col>` (what a table's menu does) and
-    /// `thing=<line>,<what>` (what a picture's or a card's does) act on it.
+    /// `thing=<line>,<what>` (what a picture's or a card's does) act on it, and
+    /// `ime=<letters>` and `imeput=<word>` are an input method's.
     pub fn step(&mut self, what: &str, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if what == "carets" {
             let (mut text, mut all) = match (self.rendered(), self.editor.as_ref()) {
@@ -361,6 +371,9 @@ impl Pane {
             }),
             "table" => editor.update(cx, |e, cx| e.table_do(word(0), crate::live::CellAt { table: n(1), row: n(2), col: n(3) }, cx)),
             "thing" => self.thing_do(word(1), &n(0).to_string(), window, cx),
+            // Letters an input method is making a word of, and the word put in.
+            "ime" => editor.update(cx, |e, cx| gpui::EntityInputHandler::replace_and_mark_text_in_range(e, None, with, None, window, cx)),
+            "imeput" => editor.update(cx, |e, cx| gpui::EntityInputHandler::replace_text_in_range(e, None, with, window, cx)),
             _ => return false,
         }
         cx.notify();
