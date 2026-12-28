@@ -91,7 +91,7 @@ impl Workbench {
                 // The settings' last card ends 48 points over their foot.
                 .bottom(px(if in_settings { 8. } else { 18. }))
                 .right_0()
-                .map(|d| d.left(if in_settings { super::settings::SETTINGS_RAIL_W } else { self.content_left() }))
+                .map(|d| d.left(if in_settings { settings_panel::RAIL_W } else { self.content_left() }))
                 .flex()
                 .justify_center()
                 .child(self.notice_pill(n, cx))

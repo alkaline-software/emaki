@@ -14,6 +14,9 @@ briefcase
 calculator
 calendar
 calendar-plus
+card-large
+card-medium
+card-small
 chart-pie
 check
 chevron-left
@@ -126,6 +129,8 @@ shield
 sitemap
 sparkles
 square-activity
+square-letter-a
+square-letter-cjk
 square-terminal
 star
 stash

@@ -22,7 +22,7 @@ use emaki_core::transcript::SessionRef;
 
 use crate::i18n::{count, phrase, t, tf};
 use crate::lane::{Lane, GAP};
-use crate::workbench::{page_in, passing, Page, Press, Said, Scope, Workbench, CONTENT_W, NOTE_FADE};
+use crate::workbench::{page_in, Page, Press, Scope, Workbench, CONTENT_W};
 
 /// How old what was found may be before a visit to the page looks again.
 const AGENTS_FRESH: Duration = Duration::from_secs(20);
@@ -77,7 +77,7 @@ fn card_bg(theme: &gpui_component::Theme) -> Hsla {
 pub(crate) enum AgentRun {
     Running,
     /// Done, said in the button's place for a while.
-    Done(std::cell::Cell<Said>),
+    Done(std::cell::Cell<settings_panel::Said>),
     /// What the installer said last.
     Failed(String),
 }
@@ -110,7 +110,24 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
             _ => "icons/os/linux.svg",
         });
     }
-    // Settings, Appearance: what each look is.
+    // Settings: what each choice is.
+    let is = match (control, key) {
+        ("file-view", "rendered") => Some("icons/eye.svg"),
+        ("file-view", _) => Some("icons/file-code.svg"),
+        ("settings-pages-shortcuts", "file") => Some("icons/file-text.svg"),
+        ("settings-pages-shortcuts", "editor") => Some("icons/pencil.svg"),
+        ("file-browser", "builtin") => Some("icons/folder-open.svg"),
+        ("file-browser", _) => Some("icons/device-desktop.svg"),
+        ("settings-pages-fonts", "size") => Some("icons/a-large-small.svg"),
+        ("settings-pages-fonts", _) => Some("icons/typography.svg"),
+        ("settings-pages-shortcuts", _) => Some("icons/app-window.svg"),
+        ("suggest-from", "codex") => Some(crate::workbench::agent_icon_path(AgentId::Codex)),
+        ("suggest-from", _) => Some(crate::workbench::agent_icon_path(AgentId::ClaudeCode)),
+        _ => None,
+    };
+    if is.is_some() {
+        return is;
+    }
     if control == "appearance" || control == "term-theme" {
         return Some(match key {
             "light" => "icons/sun.svg",
@@ -374,22 +391,17 @@ impl Workbench {
         let Some(AgentRun::Done(said)) = run else {
             return None;
         };
-        let out = passing(said, cx)?;
         let version = self.agent_found(a.id).map(|f| f.version.clone()).unwrap_or_default();
-        let (key, from, to) = if out { ("agent-updated-out", 1., 0.) } else { ("agent-updated-in", 0., 1.) };
-        Some(
-            h_flex()
-                .h(px(h))
-                .gap(px(5.))
-                .flex_shrink_0()
-                .items_center()
-                .text_size(px(text))
-                .text_color(ink)
-                .child(Icon::new(IconName::Check).with_size(px(13.)))
-                .child(if card { t("Updated").to_string() } else { tf("Updated to v{version}", &[("version", &version)]) })
-                .with_animation(ElementId::Name(format!("{key}-{place}-{}", a.id).into()), Animation::new(NOTE_FADE).with_easing(ease_out_quint()), move |d, t| d.opacity(from + (to - from) * t))
-                .into_any_element(),
-        )
+        let note = h_flex()
+            .h(px(h))
+            .gap(px(5.))
+            .flex_shrink_0()
+            .items_center()
+            .text_size(px(text))
+            .text_color(ink)
+            .child(Icon::new(IconName::Check).with_size(px(13.)))
+            .child(if card { t("Updated").to_string() } else { tf("Updated to v{version}", &[("version", &version)]) });
+        settings_panel::passing(&format!("agent-updated-{place}-{}", a.id), note, said, settings_panel::NOTE_FOR, cx)
     }
 
     /// Ask for the newest release of each agent that does not update

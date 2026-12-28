@@ -1,46 +1,23 @@
-//! The settings window (⌘,), Kotoba's settings window in Emaki
-//! (`docs/design.md`): a window of its own, the rail of sections at its
-//! left under the traffic lights, and at the right the chosen section's
-//! name in the window's top over its groups, each a card of rows with a
-//! name at the left and a control at the right. The window draws the
-//! workbench's own state (`SettingsView`), so every change is drawn at
-//! once in both windows and written to `config.json`.
+//! The settings window (⌘,), built from the studio's `settings-panel`
+//! (the standards' `docs/design.md`, The settings): a window of its own, the
+//! rail of sections at its left under the traffic lights, and at the right
+//! the chosen section's name in the window's top over its groups, each a
+//! card of rows with a name at the left and a control at the right. The
+//! window draws the workbench's own state (`SettingsView`), so every change
+//! is drawn at once in both windows and written to `config.json`.
 
 use file_view::widgets::{chosen, hover_layer, lit, lively, mix, turned};
 use crate::look::{light, over, toward, under};
 use emaki_core::remote::Account;
+use settings_panel::{card_ground, group, halves, line, line_noted, passing, rail_ground, APART, CARD_R, CONTROL_H, CONTROL_W, FOOT, LEAST, NOTE_FOR, PAGE_X, RAIL_ROW, RAIL_W, SIZE, TOP_H};
 use super::*;
 
 /// How long the settings take to fade into a new language.
 const LANG_FADE: Duration = Duration::from_millis(240);
 
-/// The window's size when it opens, and the least it is dragged to.
-/// Every section fits the first unscrolled. It is never narrower than
-/// it opens: the rows are laid out for that width (the controls'
-/// `CONTROL_W` beside a name and its line), and narrower, names broke
-/// mid-word and the monospace tiles cut their faces' names: a tile is a
-/// fifth of the page, and the longest name of a built-in face (JetBrains
-/// Mono) stands whole in it with a few points to spare. Shorter, the
-/// page scrolls.
-pub const SETTINGS_W: Pixels = px(874.);
-pub const SETTINGS_H: Pixels = px(600.);
-const SETTINGS_MIN: Size<Pixels> = Size { width: SETTINGS_W, height: px(460.) };
-/// The rail's width, and the page's margin at either side.
-pub const SETTINGS_RAIL_W: Pixels = px(204.);
-const PAGE_X: Pixels = px(36.);
-/// The window's top, clear for the traffic lights and dragged by, where
-/// the section's name stands level with them.
-const TOP_H: Pixels = px(52.);
-/// What the widest controls at a row's right take, so those on a page
-/// start and end together.
-const CONTROL_W: Pixels = px(336.);
-/// Every field, button and choice in a row is this tall.
-const CONTROL_H: Pixels = px(28.);
-/// The update's button at its least, so its words change in place; a
-/// language whose words run longer widens it.
-const UPDATE_W: Pixels = px(190.);
-/// A card's corner.
-const CARD_R: Pixels = px(12.);
+/// The update's button, as wide as its longest words in every language, so
+/// they change in place.
+const UPDATE_W: Pixels = px(224.);
 /// The room at either side inside a font's tile.
 const TILE_PAD: f32 = 10.;
 /// How long Connect's left says it could not.
@@ -60,7 +37,7 @@ const WAY_ROW_H: f32 = 40.;
 /// Where a saved computer's name starts, and the rows under it.
 const REMOTE_INDENT: f32 = 14. + 34. + 12.;
 /// How long the agents' sign-in, as a remote said it, stands before
-/// Connected Devices asks again.
+/// Devices asks again.
 const SIGN_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// A sign-in on a remote, an agent's or GitHub's, from Settings
@@ -89,23 +66,22 @@ pub(crate) enum LoginStage {
     Sending,
     Failed(String),
 }
-/// What Connected Devices takes besides its saved computers' card: the two
+/// What Devices takes besides its saved computers' card: the two
 /// sections' names, the new computer's group, the saved group's head, this
 /// computer's group, the gaps and the page's own padding. The card is no taller than the window
 /// leaves under these, so the page itself does not scroll.
 const REMOTE_REST: f32 = 406.;
-/// The language list at Appearance's title: as wide as its longest
-/// choice, "ZH-CN" by its flag, or the system's name in any language.
+/// The language list at General's name: as wide as its longest choice,
+/// "ZH-CN" by its flag, or the system's name in any language.
 const LANGUAGE_W: Pixels = px(136.);
 /// How long a command in Shortcuts says what has the keys pressed.
 const REFUSED_FOR: Duration = Duration::from_millis(2200);
 /// A row of Shortcuts, two commands side by side.
-const SHORTCUT_ROW: f32 = 44.;
-/// Panels' two choices, wider than the other controls: each choice is
+const SHORTCUT_ROW: f32 = 36.;
+/// The two choices of a side, wider than the other controls: each is
 /// two names with their icons, which in French and German ran to the
 /// track's edge at the controls' width.
 const SIDES_W: Pixels = px(412.);
-/// How long the pieces of Panels' picture take to move to their sides.
 /// What a download of `whole` bytes says of how much is here, and where it is
 /// heard, a hundredth of it at a time: the window is drawn again for what can
 /// be seen. It ends as the download does.
@@ -127,6 +103,7 @@ fn pack_size(bytes: u64) -> String {
     if mb < 10. { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }
 }
 
+/// How long the pieces of the panels' picture take to move to their sides.
 pub(super) const SIDES_ANIM: Duration = Duration::from_millis(320);
 /// The key context of the settings window, where Escape puts a list away.
 pub const SETTINGS_CONTEXT: &str = "Settings";
@@ -166,10 +143,10 @@ impl Render for SettingsView {
     }
 }
 
-/// Open the settings window, centerd on the screen, as a Mac's settings
+/// Open the settings window, centered on the screen, as a Mac's settings
 /// window opens.
 fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(SETTINGS_W, SETTINGS_H), cx);
+    let bounds = Bounds::centered(None, SIZE, cx);
     let titlebar = if cfg!(target_os = "macos") {
         TitlebarOptions { title: Some(t("Settings").into()), appears_transparent: true, traffic_light_position: Some(point(px(17.), px(19.))) }
     } else {
@@ -179,7 +156,7 @@ fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(titlebar),
-            window_min_size: Some(SETTINGS_MIN),
+            window_min_size: Some(LEAST),
             app_id: Some("Emaki".into()),
             // The top is the app's to drag by (`drag_region`): left to
             // AppKit, a press on a control there moved the window.
@@ -214,7 +191,7 @@ impl Workbench {
     /// Show the settings, on `section` when one is asked for: the window
     /// comes forward, or opens. It is opened once the update asking for
     /// it is over, since its first draw is the workbench's.
-    pub(crate) fn open_settings(&mut self, section: Option<&'static str>, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, section: Option<&str>, cx: &mut Context<Self>) {
         // The settings are the person's Emaki's, and a panel beside
         // another app follows them.
         if crate::beside::on() {
@@ -247,7 +224,7 @@ impl Workbench {
 
     /// A section, or a page of one, by its name (`settings_place`), with
     /// the page scrolled to its top.
-    pub(crate) fn settings_go(&mut self, name: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn settings_go(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some((section, page)) = settings_place(name) else { return };
         let moved = self.settings_section != section || page.is_some_and(|p| self.settings_page(section) != p);
         self.settings_section = section;
@@ -310,7 +287,7 @@ impl Workbench {
         })
         .detach();
         self.name_input = Some(name_input);
-        // Connected Devices' form: the address, and the password that lets this
+        // Devices' form: the address, and the password that lets this
         // computer in the first time. ↩ in either adds the remote.
         let remote_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Type address here")));
         // A computer may have no password, and one connected before needs
@@ -356,7 +333,7 @@ impl Workbench {
         })
         .detach();
         self.font_query = Some(font_query);
-        // Text Size's fields: a number with a tenth at most, set at ↩ or
+        // the Size page's fields: a number with a tenth at most, set at ↩ or
         // when the field is left; anything else put back as it was.
         self.size_inputs = SIZE_PLACES
             .iter()
@@ -378,13 +355,13 @@ impl Workbench {
             if !window.is_window_active() {
                 this.close_settings_lists(cx);
                 super::unhover(window, cx);
-            } else if this.settings_section == "text" && !this.font_families_reading {
+            } else if this.settings_section == "fonts" && !this.font_families_reading {
                 // A face installed while the window was away is in the
                 // list the next time it opens.
                 this.font_families = None;
             } else if this.settings_section == "files" {
                 this.formatters_look(cx);
-            } else if this.settings_section == "remote" {
+            } else if this.settings_section == "devices" {
                 // Back from the system's settings: Remote Login may have
                 // been turned on or off there.
                 this.ask_here(cx);
@@ -457,7 +434,7 @@ impl Workbench {
     pub(super) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let section = self.settings_section;
-        // Text Size's fields say the sizes as they are, but for the one
+        // the Size page's fields say the sizes as they are, but for the one
         // being typed in.
         let sizes = self.cfg.app.text_sizes();
         for (key, input) in self.size_inputs.clone() {
@@ -476,22 +453,21 @@ impl Workbench {
         }
         let page = self.settings_page(section);
         let rows = match (section, page) {
-            ("text", "size") => self.text_rows(cx),
-            ("text", _) => self.fonts_rows(cx),
-            ("conversation", _) => self.conversation_rows(cx),
-            ("models", _) => self.model_call_rows(cx),
-            ("panels", _) => self.panels_rows(window, cx),
+            ("fonts", "size") => self.text_rows(cx),
+            ("fonts", _) => self.fonts_rows(cx),
+            ("writing", _) => self.writing_rows(cx),
             ("files", _) => self.files_rows(cx),
+            ("conversation", _) => self.conversation_rows(window, cx),
+            ("agents", _) => self.agents_rows(cx),
             ("terminal", _) => self.terminal_rows(cx),
-            ("remote", _) => self.remote_rows(window, cx),
-            ("sessions", _) => self.sessions_rows(cx),
+            ("devices", _) => self.remote_rows(window, cx),
             ("shortcuts", _) => self.shortcut_rows(cx),
             ("about", _) => self.about_rows(cx),
-            _ => self.appearance_rows(cx),
+            _ => self.general_rows(cx),
         };
-        let title = SETTINGS_SECTIONS.iter().find(|(k, _, _)| *k == section).map(|(_, name, _)| t(name)).unwrap_or(t("Appearance"));
-        // The window's language, at the right of Appearance's name in the
-        // window's top, as Kotoba has it at General's: the system's, or a
+        let title = SETTINGS_SECTIONS.iter().find(|(k, _, _)| *k == section).map(|(_, name, _)| t(name)).unwrap_or(t("General"));
+        // The window's language, at the right of General's name in the
+        // window's top, as every product has it: the system's, or a
         // language by its flag and letters, in a list that drops down. A
         // press on it is not a drag of the top.
         let (lang_icon, lang_label) = match crate::i18n::CHOICES.iter().find(|(c, _, _)| *c == self.cfg.app.language) {
@@ -500,12 +476,12 @@ impl Workbench {
         };
         let language = page_in(
             "language-pick",
-            div().w(LANGUAGE_W).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.settings_pick_h(PickFor::Language, "language", lang_icon, PillText::plain(lang_label), CONTROL_H, cx)),
+            div().w(LANGUAGE_W).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.settings_pick(PickFor::Language, "language", lang_icon, PillText::plain(lang_label), cx)),
         );
         // A section of more than one page has its pages at the right of
-        // its name, as Appearance has its language.
+        // its name, as General has its language.
         let pages = SETTINGS_PAGES.iter().find(|(s, _)| *s == section).map(|(s, pages)| {
-            let control: &'static str = if *s == "text" { "settings-pages-text" } else { "settings-pages-shortcuts" };
+            let control: &'static str = if *s == "fonts" { "settings-pages-fonts" } else { "settings-pages-shortcuts" };
             let section: &'static str = s;
             page_in(
                 control,
@@ -523,42 +499,24 @@ impl Workbench {
                 )),
             )
         });
-        // New sessions' agents, by their marks, where Text has its pages.
-        let agents = page_in(
-            "settings-agents",
-            div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.segmented(
-                "new-sessions-agent",
-                AgentId::all().iter().map(|a| (a.as_str(), String::new(), None)).collect(),
-                self.settings_agent.as_str(),
-                Rc::new(|this, key, _, cx| {
-                    if let Some(agent) = AgentId::parse(key) {
-                        this.settings_agent = agent;
-                        this.close_pick(cx);
-                        cx.notify();
-                    }
-                }),
-                cx,
-            )),
-        );
         let aside = match section {
-            "appearance" => Some(language),
-            "sessions" => Some(agents),
+            "general" => Some(language),
             _ => pages,
         };
         let (title_anim, page_anim): (&'static str, &'static str) = match (section, page) {
-            ("text", "size") => ("title-text", "page-text-size"),
-            ("text", _) => ("title-text", "page-text-fonts"),
-            ("conversation", _) => ("title-conversation", "page-conversation"),
-            ("models", _) => ("title-models", "page-models"),
-            ("panels", _) => ("title-panels", "page-panels"),
+            ("fonts", "size") => ("title-fonts", "page-fonts-size"),
+            ("fonts", _) => ("title-fonts", "page-fonts"),
+            ("writing", _) => ("title-writing", "page-writing"),
             ("files", _) => ("title-files", "page-files"),
+            ("conversation", _) => ("title-conversation", "page-conversation"),
+            ("agents", _) => ("title-agents", "page-agents"),
             ("terminal", _) => ("title-terminal", "page-terminal"),
-            ("remote", _) => ("title-remote", "page-remote"),
-            ("sessions", _) => ("title-sessions", "page-sessions"),
+            ("devices", _) => ("title-devices", "page-devices"),
             ("shortcuts", "editor") => ("title-shortcuts", "page-shortcuts-editor"),
+            ("shortcuts", "file") => ("title-shortcuts", "page-shortcuts-file"),
             ("shortcuts", _) => ("title-shortcuts", "page-shortcuts"),
             ("about", _) => ("title-about", "page-about"),
-            _ => ("title-appearance", "page-appearance"),
+            _ => ("title-general", "page-general"),
         };
         div()
             .id("settings-window")
@@ -623,9 +581,10 @@ impl Workbench {
                             .child(
                                 // The window's own buttons stand at its right
                                 // where the system draws none (`csd.rs`).
-                                Self::drag_region(h_flex().min_h(TOP_H).flex_wrap().flex_shrink_0().w_full().pl(PAGE_X).pr(PAGE_X + crate::csd::room(window, cx).1).items_center(), cx)
-                                    .child(page_in(title_anim, h_flex().h(TOP_H).flex_shrink_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)))
-                                    .when_some(aside, |d, aside| d.child(div().flex_1().min_w(px(20.))).child(h_flex().h(px(40.)).flex_shrink_0().child(aside))),
+                                Self::drag_region(
+                                    settings_panel::top(page_in(title_anim, h_flex().h(TOP_H).flex_shrink_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)), aside, crate::csd::room(window, cx).1),
+                                    cx,
+                                ),
                             )
                             // The rows scroll under the top with the
                             // toolkit's scrollbar at their edge (it fades a
@@ -647,8 +606,8 @@ impl Workbench {
                                             .track_scroll(&self.settings_scroll)
                                             .px(PAGE_X)
                                             .pt(px(2.))
-                                            .pb(px(24.))
-                                            .child(page_in(page_anim, v_flex().gap(px(18.)).children(rows))),
+                                            .pb(FOOT)
+                                            .child(page_in(page_anim, v_flex().gap(APART).children(rows))),
                                     )
                                     .vertical_scrollbar(&self.settings_scroll),
                             ),
@@ -678,13 +637,13 @@ impl Workbench {
         let update_waiting = self.update.available.is_some();
         Self::drag_region(
             v_flex()
-                .w(SETTINGS_RAIL_W)
+                .w(RAIL_W)
                 .h_full()
                 .flex_shrink_0()
                 .pt(TOP_H)
                 .px(px(10.))
                 .gap(px(2.))
-                .bg(if theme.mode.is_dark() { theme.sidebar } else { theme.muted.opacity(0.5) })
+                .bg(rail_ground(&theme))
                 .border_r_1()
                 .border_color(theme.border),
             cx,
@@ -695,7 +654,7 @@ impl Workbench {
             let dot = key == "about" && update_waiting;
             h_flex()
                 .id(SharedString::from(format!("settings-nav-{key}")))
-                .h(px(30.))
+                .h(RAIL_ROW)
                 .px(px(10.))
                 .gap(px(9.))
                 .items_center()
@@ -728,6 +687,12 @@ impl Workbench {
     /// is turned (`presence`). A press anywhere on it turns it.
     #[allow(clippy::type_complexity)]
     pub(crate) fn switch(&self, id: &'static str, on: bool, turn: Rc<dyn Fn(&mut Self, bool, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
+        self.switch_live(id, on, true, turn, cx)
+    }
+
+    /// `switch`; not `live`, pale and taking no press.
+    #[allow(clippy::type_complexity)]
+    fn switch_live(&self, id: &'static str, on: bool, live: bool, turn: Rc<dyn Fn(&mut Self, bool, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
         const W: f32 = 36.;
         const H: f32 = 20.;
         const KNOB: f32 = 16.;
@@ -748,11 +713,13 @@ impl Workbench {
             .h(px(H))
             .rounded_full()
             .bg(theme.switch)
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                swallow_click(window, cx);
-                turn(this, !on, window, cx)
-            }))
+            .when(!live, |d| d.opacity(0.45))
+            .when(live, |d| {
+                d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                    swallow_click(window, cx);
+                    turn(this, !on, window, cx)
+                }))
+            })
             .child(fill)
             .child(knob)
             .into_any_element()
@@ -785,13 +752,15 @@ impl Workbench {
             .child(Input::new(input).appearance(false).bordered(false).px_0().on_secondary_click(self.input_menu(input, false, cx)))
     }
 
-    /// A choice from a list, the controls' width (`settings_pick_h`).
+    /// A choice from a list, the controls' width (`settings_pick`).
     fn pick_field(&self, what: PickFor, id: &'static str, icon: &'static str, label: PillText, cx: &Context<Self>) -> AnyElement {
-        div().w(CONTROL_W).child(self.settings_pick_h(what, id, icon, label, CONTROL_H, cx)).into_any_element()
+        div().w(CONTROL_W).child(self.settings_pick(what, id, icon, label, cx)).into_any_element()
     }
 
-    /// Appearance: who you are, then how the window looks.
-    fn appearance_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// General: who you are, how the window looks, and what the app does by
+    /// itself. The groups and their rows stand in the studio's one order
+    /// (`settings_panel::GENERAL`), and Emaki's own rows after the shared ones.
+    fn general_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let app = self.cfg.app.clone();
         let dark = theme.mode.is_dark();
@@ -805,11 +774,12 @@ impl Workbench {
         // The picture at the start of the controls, what is done with it
         // after: a click on the picture chooses one too.
         let avatar = h_flex()
+            .w(CONTROL_W)
             .gap(px(8.))
             .items_center()
             .child(self.avatar(28., cx).id("settings-avatar").cursor_pointer().opacity(1. - 0.15 * over("settings-avatar")).child(hover_layer("settings-avatar")).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
             .child(crate::branches::small_pill("avatar-choose", "icons/image.svg", t("Choose…"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
-            .when(self.you.picture.is_some(), |d| d.child(crate::branches::small_pill("avatar-remove", "icons/trash.svg", t("Remove"), Press::Danger, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.set_picture(None, cx)))))
+            .when(self.you.picture.is_some(), |d| d.child(crate::branches::small_pill("avatar-remove", "icons/trash.svg", t("Remove"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.set_picture(None, cx)))))
             .into_any_element();
 
         // Accents are swatches: a disc of the color, the chosen one with
@@ -828,7 +798,7 @@ impl Workbench {
                 div()
                     .id(SharedString::from(format!("accent-{key}")))
                     .child(hover_layer(light(SharedString::from(format!("accent-{key}")))))
-                    .size(px(24.))
+                    .size(px(22.))
                     .flex_shrink_0()
                     .rounded_full()
                     .flex()
@@ -838,7 +808,7 @@ impl Workbench {
                     .bg(color)
                     .managed_tooltip(move |window, cx| crate::workbench::tip(name, window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.set_accent(key, window, cx)))
-                    .child(div().size(px(16.)).rounded_full().border_2().border_color(under(SharedString::from(format!("accent-{key}")), active, ring.opacity(0.55), ring)))
+                    .child(div().size(px(14.)).rounded_full().border_2().border_color(under(SharedString::from(format!("accent-{key}")), active, ring.opacity(0.55), ring)))
             }))
             .into_any_element();
         let accent_name = t(crate::look::accent(&app.accent).name);
@@ -846,18 +816,46 @@ impl Workbench {
 
         let refused = self.away.refused.then(|| crate::branches::small_pill("notifications-pane", "icons/external-link.svg", t("System Settings"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(|_, _, cx| crate::sys::open_url(&crate::sys::notifications_pane(), cx)));
         let notify = h_flex().gap(px(12.)).children(refused).child(self.switch("notify", app.notify, Rc::new(|this, on, _, cx| this.set_notify(on, cx)), cx)).into_any_element();
-        let mut away = vec![line(t("When a session is done or needs me"), None, notify, &theme)];
+        let mut app_rows = vec![
+            line(t("File browser"), None, self.file_browser_control(&theme, cx), &theme),
+            line(t("Keep the display on while a session works"), None, display_on, &theme),
+            line(t("Notify me when a session is done or needs me"), None, notify, &theme),
+        ];
         // The Dock is the Mac's.
         if cfg!(target_os = "macos") {
-            away.push(line(t("Number on the Dock icon"), None, self.switch("dock-count", app.dock_count, Rc::new(|this, on, _, cx| this.set_dock_count(on, cx)), cx), &theme));
+            app_rows.push(line(t("Number on the Dock icon"), None, self.switch("dock-count", app.dock_count, Rc::new(|this, on, _, cx| this.set_dock_count(on, cx)), cx), &theme));
         }
 
+        // A person's name, which Chinese has a word of its own for: the one in
+        // the table is a file's.
+        let name = if crate::i18n::lang().starts_with("zh") { "名字" } else { t("Name") };
         vec![
-            group(Some(t("You")), None, vec![line(t("Avatar"), None, avatar, &theme), line(t("Name"), None, self.your_name_field(cx), &theme)], &theme),
-            group(Some(t("Window")), None, vec![line(t("Theme"), None, appearance, &theme), line(t("Accent"), Some(div().child(accent_name).into_any_element()), accents, &theme)], &theme),
-            group(Some(t("Power")), None, vec![line(t("Keep the display on while a session works"), None, display_on, &theme)], &theme),
-            group(Some(t("Notifications")), None, away, &theme),
+            group(Some(t("You").into()), None, vec![line(t("Picture"), None, avatar, &theme), line(name, None, self.your_name_field(cx), &theme)], &theme),
+            group(Some(t("Appearance").into()), None, vec![line(t("Theme"), None, appearance, &theme), line(t("Accent"), Some(div().child(accent_name).into_any_element()), accents, &theme)], &theme),
+            group(Some(t("App").into()), None, app_rows, &theme),
         ]
+    }
+
+    /// Where this computer's folders and files are chosen: Emaki's own
+    /// panel or the system's dialog. A remote's are always in Emaki's.
+    /// Before the choice, the reset of the folders pinned in the panel,
+    /// pale while none is.
+    fn file_browser_control(&self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
+        let system = self.cfg.app.file_browser == crate::browser::SYSTEM;
+        let choice = self.segmented(
+            "file-browser",
+            vec![("builtin", t("Built-in").into(), None), (crate::browser::SYSTEM, t("The System's").into(), None)],
+            if system { crate::browser::SYSTEM } else { "builtin" },
+            Rc::new(|this, key, _, cx| {
+                this.cfg.app.file_browser = key.to_string();
+                this.save_app_config();
+                cx.notify();
+            }),
+            cx,
+        );
+        let none = !file_browser::places_made(cx);
+        let reset = self.round_button("pinned-reset".into(), "icons/rotate.svg", t("Reset Pinned Folders").into(), false, none, theme, cx, |_, cx| file_browser::places_reset(cx));
+        h_flex().gap(px(8.)).items_center().child(reset).child(div().w(CONTROL_W).child(choice)).into_any_element()
     }
 
     /// Fonts: the conversation's face, the CJK face behind it and the
@@ -865,7 +863,7 @@ impl Workbench {
     /// the system's (`custom_tile`): at the end of the CJK and monospace
     /// rows, and beside the chat font's two rows, as tall as both, since it
     /// is one more choice of the eight and of neither kind. Their sizes
-    /// are Text Size's.
+    /// are the Size page's.
     fn fonts_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::fonts::{Custom, Slot, CUSTOM};
         let theme = cx.theme().clone();
@@ -921,7 +919,6 @@ impl Workbench {
             .gap(gap)
             .child(kind(t("Serif")))
             .child(tiles(crate::fonts::SERIFS, chat_now, "Ag", 0, None, cx))
-            .child(div().h(px(4.)))
             .child(kind(t("Sans serif")))
             .child(tiles(crate::fonts::SANS, chat_now, "Ag", 0, None, cx));
         // Its top level with the first row's: under a label's room, kept
@@ -933,11 +930,16 @@ impl Workbench {
             .gap(gap)
             .child(kind(t("Serif")).invisible())
             .child(div().flex_1().min_h_0().child(self.custom_tile(Slot::Chat, chat_now == CUSTOM, "Ag", 20., true, &theme, cx)));
-        let chat = h_flex().p(px(10.)).gap(gap).items_stretch().child(rows).child(own).into_any_element();
-        let mono = div().p(px(10.)).child(tiles(crate::fonts::monos(), mono_now, "fn(0) -> 1", 1, Some(Slot::Mono), cx)).into_any_element();
+        let chat = h_flex().px(px(14.)).py(px(10.)).gap(gap).items_stretch().child(rows).child(own).into_any_element();
+        let mono = div().px(px(14.)).py(px(10.)).child(tiles(crate::fonts::monos(), mono_now, "fn(0) -> 1", 1, Some(Slot::Mono), cx)).into_any_element();
         // Five columns, as the chat font's and the monospace font's.
-        let cjk = div().p(px(10.)).child(tiles(crate::fonts::CJK, cjk_now, "汉字", 2, Some(Slot::Cjk), cx)).into_any_element();
-        vec![group(Some(t("Chat font")), self.fetch_all_pill(cx), vec![chat], &theme), group(Some(t("CJK font")), None, vec![cjk], &theme), group(Some(t("Monospace font")), None, vec![mono], &theme), group(Some(t("Office documents")), None, vec![self.office_face(cx).into_any_element()], &theme)]
+        let cjk = div().px(px(14.)).py(px(10.)).child(tiles(crate::fonts::CJK, cjk_now, "汉字", 2, Some(Slot::Cjk), cx)).into_any_element();
+        vec![
+            group(Some(t("Chat font").into()), self.fetch_all_pill(cx), vec![chat], &theme),
+            group(Some(t("CJK font").into()), None, vec![cjk], &theme),
+            group(Some(t("Monospace font").into()), None, vec![mono], &theme),
+            group(None, None, vec![self.office_face(cx).into_any_element()], &theme),
+        ]
     }
 
     /// The row for Office's own face, made as the section is first drawn.
@@ -989,7 +991,9 @@ impl Workbench {
             // a narrow tile, or in a wider face drawn while its own loads,
             // the sample pushed the face's name out of the tile.
             .child(div().truncate().text_size(px(sample_px)).line_height(px(24.)).font_family(if ready { family } else { theme.font_family.clone() }).when(!ready, |d| d.text_color(quiet)).child(sample))
-            .child(h_flex().gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(mix(quiet, theme.foreground, there)).child(name)).children(mark))
+            // The sign of a list stands nearer the edge than words do, so the
+            // longest language's name has room.
+            .child(h_flex().gap(px(1.)).when(mark.is_some(), |d| d.mr(px(-5.))).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(mix(quiet, theme.foreground, there)).child(name)).children(mark))
             .children(sign)
             .children(bar)
             .when_some(words, |d, words| d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)))
@@ -1169,7 +1173,7 @@ impl Workbench {
             .gap(px(4.))
             .items_center()
             .children(style.map(|s| div().text_size(px(11.5)).text_color(quiet).child(s)))
-            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(12.)).text_color(quiet))
+            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(11.)).flex_shrink_0().text_color(quiet))
             .into_any_element();
         // A face chosen can be put away by the × at the tile's corner,
         // there only while there is one, and coming and going over a
@@ -1224,7 +1228,7 @@ impl Workbench {
                 .when(active || open, |d| d.bg(primary.opacity(0.08)))
                 .when(!(active || open), |d| d.border_color(toward(if active || open { primary } else { edge }, quiet, SharedString::from(format!("face-custom-{slot:?}")))).child(hover_layer(light(SharedString::from(format!("face-custom-{slot:?}"))))))
                 .child(div().whitespace_nowrap().overflow_hidden().text_size(px(30.)).line_height(px(38.)).font_family(face).child(sample))
-                .child(h_flex().gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(if active { theme.foreground } else { quiet }).child(name)).child(mark))
+                .child(h_flex().mr(px(-5.)).gap(px(1.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(if active { theme.foreground } else { quiet }).child(name)).child(mark))
         } else {
             self.font_tile(SharedString::from(format!("face-custom-{slot:?}")), None, active || open, face, sample, sample_px, name, Some(mark), theme)
         };
@@ -1637,7 +1641,7 @@ impl Workbench {
         div().id("font-list-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
 
-    /// Text Size: a preset for every place at once, and each place's
+    /// Fonts, Size: a preset for every place at once, and each place's
     /// size under it, which a preset sets. Custom is the person's own,
     /// set here by a step or by what is typed, and kept while a preset is
     /// chosen; under a preset the sizes are its and are only shown.
@@ -1775,25 +1779,54 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Conversation: how its tool calls are drawn and whether it has an
-    /// outline, then what is typed (the composer's rows).
-    fn conversation_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Conversation: how its tool calls are drawn and what sends a message,
+    /// then what stands around it, over a picture of the window.
+    fn conversation_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let fold = self.switch("fold-runs", self.cfg.app.fold_runs, Rc::new(|this, on, _, cx| this.set_fold_runs(on, cx)), cx);
-        let outline = self.switch("outline-on", self.cfg.app.outline, Rc::new(|this, on, _, cx| this.set_outline(on, cx)), cx);
-        let mut groups = vec![group(Some(t("Agent")), None, vec![line(t("Fold runs of tool calls"), Some(div().child(t("Three or more in a row show as one row that opens.")).into_any_element()), fold, &theme), line(t("Outline panel"), None, outline, &theme)], &theme)];
-        groups.extend(self.composer_rows(cx));
-        groups
+        // The key that sends, drawn as the keyboard has it (`key_text`:
+        // the Mac's signs on a Mac, Ctrl in words elsewhere), with what
+        // makes a new line under its name.
+        let enter_sends = self.cfg.app.send_key == "enter";
+        let send = div().w(CONTROL_W).child(self.segmented("send-key", vec![("cmd-enter", "⌘↩".into(), None), ("enter", "↩".into(), None)], if enter_sends { "enter" } else { "cmd-enter" }, Rc::new(|this, key, _, cx| this.set_send_key(key, cx)), cx)).into_any_element();
+        let send_note = key_text_wrap(if enter_sends { t("⇧↩ for a new line") } else { t("↩ or ⇧↩ for a new line") }).into_any_element();
+        let live_markdown = self.switch("live-markdown", self.cfg.app.live_markdown, Rc::new(|this, on, _, cx| this.set_writing(|a| a.live_markdown = on, cx)), cx);
+        vec![
+            group(
+                None,
+                None,
+                vec![
+                    line(t("Fold runs of tool calls"), Some(div().child(t("Three or more in a row show as one row that opens.")).into_any_element()), fold, &theme),
+                    line(t("Send with"), Some(send_note), send, &theme),
+                    line(t("Live markdown"), None, live_markdown, &theme),
+                ],
+                &theme,
+            ),
+            self.panels_group(window, cx),
+        ]
     }
 
-    /// Model calls: what the window asks a small model for, each a call
-    /// on the person's account, so each can be turned off, and which
-    /// model each agent's sessions are asked of.
-    fn model_call_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Writing: the check on what is typed and its language, capitals, and
+    /// what comes next.
+    fn writing_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         self.suggest_ask(cx);
+        let app = self.cfg.app.clone();
+        let spelling = app.check_writing;
+        let check = self.switch("check-writing", spelling, Rc::new(|this, on, _, cx| this.set_writing(|a| a.check_writing = on, cx)), cx);
+        // The languages are the check's choices: dimmed and out of the
+        // pointer's reach while it is off, as the formatters' are. A flag
+        // and two letters each; the name is the hover's.
+        let languages: Vec<&'static str> = emaki_core::check::LANGUAGES.iter().map(|l| l.0).collect();
+        let now = languages.iter().copied().find(|k| *k == app.writing_language).unwrap_or(languages[0]);
+        let language = self.segmented("writing-language", emaki_core::check::LANGUAGES.iter().map(|(key, _)| (*key, language_code(key).to_string(), None)).collect(), now, Rc::new(|this, key, _, cx| this.set_writing(|a| a.writing_language = key.into(), cx)), cx);
+        let language = div().relative().w(CONTROL_W).when(!spelling, |d| d.opacity(0.45)).child(language).when(!spelling, |d| d.child(div().absolute().inset_0().occlude())).into_any_element();
+        // Said only where a choice does nothing: off a Mac.
+        let language_note = (!crate::sys::SYSTEM_SPELLING).then(|| div().child(t("Spanish, French and German are checked on a Mac only.")).into_any_element());
+        let capitals = self.switch("auto-capitalize", app.auto_capitalize, Rc::new(|this, on, _, cx| this.set_writing(|a| a.auto_capitalize = on, cx)), cx);
+
         let whose = crate::copilot::agent_of(&self.cfg);
-        let suggest = self.switch("suggest-on", self.cfg.app.suggest, Rc::new(|this, on, _, cx| this.set_suggest(on, None, cx)), cx);
+        let suggest = self.switch("suggest-on", app.suggest, Rc::new(|this, on, _, cx| this.set_suggest(on, None, cx)), cx);
         let from = self.segmented(
             "suggest-from",
             ::copilot::Agent::ALL.map(|a| (a.key(), a.name().to_string(), None)).to_vec(),
@@ -1806,26 +1839,27 @@ impl Workbench {
         // Where the words go is the one thing a person has to know before
         // they turn it on.
         let sent = div().child(tf("The words around the caret are sent to {maker}.", &[("maker", &whose.maker())])).into_any_element();
-        let explain = self.switch("explain-on", self.cfg.explain.enabled, Rc::new(|this, on, _, cx| this.set_explain(on, cx)), cx);
-        let summaries = self.switch("summaries-on", self.cfg.app.outline_summaries, Rc::new(|this, on, _, cx| this.set_summaries(on, cx)), cx);
-        let model = |agent: AgentId, what: PickFor, id: &'static str| line(agent.display_name(), None, self.pick_field(what, id, "icons/cube.svg", PillText::plain(self.helper_model_name(agent)), cx), &theme);
+        // Its model is the agent's for all that is asked of it: shown here,
+        // set in Agents.
+        let agent = if whose == ::copilot::Agent::Codex { AgentId::Codex } else { AgentId::ClaudeCode };
+        let model = crate::branches::small_pill("suggest-model", "icons/cube.svg", self.helper_model_name(agent), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.settings_go("agents", cx))).into_any_element();
         vec![
-            group(None, None, vec![line(t("Explain tool calls"), None, explain, &theme), line(t("Outline summaries"), None, summaries, &theme)], &theme),
-            group(Some(t("Suggestions")), trouble, vec![line(t("Suggest what comes next in a file"), Some(sent), suggest, &theme), line(t("Written by"), None, from, &theme)], &theme),
+            group(None, None, vec![line(t("Check spelling and grammar"), None, check, &theme), line(t("Language"), language_note, language, &theme), line(t("Auto-capitalization"), None, capitals, &theme)], &theme),
             group(
-                Some(t("Model")),
-                None,
-                vec![model(AgentId::ClaudeCode, PickFor::HelperClaude, "helper-claude"), model(AgentId::Codex, PickFor::HelperCodex, "helper-codex")],
+                Some(t("Suggestions").into()),
+                trouble,
+                vec![line(t("Suggest what comes next"), Some(sent), suggest, &theme), line(t("Written by"), None, div().w(CONTROL_W).child(from).into_any_element(), &theme), line(t("Model"), None, model, &theme)],
                 &theme,
             ),
         ]
     }
 
-    /// Panels: the side of the conversation each side panel stands at,
-    /// and each margin's control, over a picture of the window whose
-    /// pieces move to their places as a choice is made. Each pair is one
-    /// choice, its two in the order they stand from left to right.
-    fn panels_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// What stands around the conversation: whether it has an outline, and
+    /// the side each side panel and each margin's control stands at, over a
+    /// picture of the window whose pieces move to their places as a choice
+    /// is made. Each pair is one choice, its two in the order they stand
+    /// from left to right.
+    fn panels_group(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (files_right, outline_right) = (self.files_right(), self.outline_right());
         // How far each pair has gone toward its right-hand order.
@@ -1853,8 +1887,8 @@ impl Workbench {
         // on GNOME the page came out narrower than the window's width
         // says, and a picture of a set width ran out of its card.
         let room = self.panels_room.get();
-        let w: f32 = if room > 0. { room.clamp(440., 528.) } else { 528. };
-        const H: f32 = 176.;
+        let w: f32 = if room > 0. { room.clamp(440., 568.) } else { 568. };
+        const H: f32 = 150.;
         const STRIP: f32 = 20.;
         const SIDE: f32 = 96.;
         const COL: f32 = 168.;
@@ -1929,11 +1963,11 @@ impl Workbench {
             .child(named(lerp(0., w - SIDE, kf), crate::look::files_ground(&theme), "icons/files.svg", t("Files")))
             .child(named(lerp(w - SIDE, 0., kf), self.term_ground(cx), "icons/terminal.svg", t("Terminal")))
             // The conversation: a prompt, a reply, a prompt, the composer.
-            .child(div().absolute().left(px(col_r - 14. - 64.)).top(px(STRIP + 14.)).w(px(64.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
-            .child(bar(col_l + 14., STRIP + 36., 126.))
-            .child(bar(col_l + 14., STRIP + 46., 110.))
-            .child(bar(col_l + 14., STRIP + 56., 80.))
-            .child(div().absolute().left(px(col_r - 14. - 48.)).top(px(STRIP + 72.)).w(px(48.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
+            .child(div().absolute().left(px(col_r - 14. - 64.)).top(px(STRIP + 10.)).w(px(64.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
+            .child(bar(col_l + 14., STRIP + 31., 126.))
+            .child(bar(col_l + 14., STRIP + 41., 110.))
+            .child(bar(col_l + 14., STRIP + 51., 80.))
+            .child(div().absolute().left(px(col_r - 14. - 48.)).top(px(STRIP + 65.)).w(px(48.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
             .child(div().absolute().left(px(col_l)).top(px(H - 32.)).w(px(COL)).h(px(22.)).rounded(px(8.)).border_1().border_color(theme.border))
             .child(seam(lerp(seam_l, seam_r, ko), "icons/list-details.svg", t("Outline")))
             .child(seam(lerp(seam_r, seam_l, ko), "icons/square-terminal.svg", t("Layout")));
@@ -1961,45 +1995,65 @@ impl Workbench {
             .w(SIDES_W)
             .child(self.segmented("outline-side", vec![("left", String::new(), None), ("right", String::new(), None)], if outline_right { "right" } else { "left" }, Rc::new(|this, side, _, cx| this.set_side(false, side, cx)), cx))
             .into_any_element();
-        vec![
-            group(None, None, vec![div().p(px(14.)).child(div().relative().w_full().child(measure).child(picture)).into_any_element()], &theme),
-            group(None, None, vec![line(t("Side panels"), None, files, &theme), line(t("Margins"), None, margins, &theme)], &theme),
-        ]
+        let outline = self.switch("outline-on", self.cfg.app.outline, Rc::new(|this, on, _, cx| this.set_outline(on, cx)), cx);
+        group(
+            Some(t("Panels").into()),
+            None,
+            vec![
+                div().p(px(14.)).child(div().relative().w_full().child(measure).child(picture)).into_any_element(),
+                line(t("Outline panel"), None, outline, &theme),
+                line(t("Side panels"), None, files, &theme),
+                line(t("Margins"), None, margins, &theme),
+            ],
+            &theme,
+        )
     }
 
-    /// The composer's groups, at the top of Conversation: the key that
-    /// sends, capitals, and spelling.
-    fn composer_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Agents: what a new session of each begins with, then what the window
+    /// itself asks a small model for.
+    fn agents_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![self.new_sessions_group(cx), self.model_calls_group(cx)]
+    }
+
+    /// What the window asks a small model for, each a call on the person's
+    /// account, so each can be turned off, and which model each agent's
+    /// sessions are asked of.
+    fn model_calls_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let app = self.cfg.app.clone();
-        // The key that sends, drawn as the keyboard has it (`key_text`:
-        // the Mac's signs on a Mac, Ctrl in words elsewhere), with what
-        // makes a new line under its name.
-        let enter_sends = app.send_key == "enter";
-        let send = div().w(CONTROL_W).child(self.segmented("send-key", vec![("cmd-enter", "⌘↩".into(), None), ("enter", "↩".into(), None)], if enter_sends { "enter" } else { "cmd-enter" }, Rc::new(|this, key, _, cx| this.set_send_key(key, cx)), cx)).into_any_element();
-        let send_note = key_text_wrap(if enter_sends { t("⇧↩ for a new line") } else { t("↩ or ⇧↩ for a new line") }).into_any_element();
-        let auto_cap = self.switch("auto-capitalize", app.auto_capitalize, Rc::new(|this, on, _, cx| this.set_writing(|a| a.auto_capitalize = on, cx)), cx);
-        let live_markdown = self.switch("live-markdown", app.live_markdown, Rc::new(|this, on, _, cx| this.set_writing(|a| a.live_markdown = on, cx)), cx);
-        let spelling = app.check_writing;
-        let check_writing = self.switch("check-writing", spelling, Rc::new(|this, on, _, cx| this.set_writing(|a| a.check_writing = on, cx)), cx);
-        // The languages are the check's choices: dimmed and out of the
-        // pointer's reach while it is off, as the formatters' are. A flag
-        // and two letters each; the name is the hover's.
-        let languages: Vec<&'static str> = emaki_core::check::LANGUAGES.iter().map(|l| l.0).collect();
-        let pick = |list: &[&'static str], now: &str| list.iter().copied().find(|k| *k == now).unwrap_or(list[0]);
-        let writing_language = self.segmented("writing-language", emaki_core::check::LANGUAGES.iter().map(|(key, _)| (*key, language_code(key).to_string(), None)).collect(), pick(&languages, &app.writing_language), Rc::new(|this, key, _, cx| this.set_writing(|a| a.writing_language = key.into(), cx)), cx);
-        let writing_language = div().relative().w(CONTROL_W).when(!spelling, |d| d.opacity(0.45)).child(writing_language).when(!spelling, |d| d.child(div().absolute().inset_0().occlude())).into_any_element();
-        // Said only where a choice does nothing: off a Mac.
-        let language_note = (!crate::sys::SYSTEM_SPELLING).then(|| div().child(t("Spanish, French and German are checked on a Mac only.")).into_any_element());
-        vec![
-            group(Some(t("Composer")), None, vec![line(t("Send with"), Some(send_note), send, &theme), line(t("Auto-capitalization"), None, auto_cap, &theme), line(t("Live markdown"), None, live_markdown, &theme)], &theme),
-            group(Some(t("Spelling and grammar")), None, vec![line(t("Check as you type"), None, check_writing, &theme), line(t("Language"), language_note, writing_language, &theme)], &theme),
-        ]
+        let explain = self.switch("explain-on", self.cfg.explain.enabled, Rc::new(|this, on, _, cx| this.set_explain(on, cx)), cx);
+        let summaries = self.switch("summaries-on", self.cfg.app.outline_summaries, Rc::new(|this, on, _, cx| this.set_summaries(on, cx)), cx);
+        // Whose model it is stands beside the word.
+        let model = |agent: AgentId, what: PickFor, id: &'static str| {
+            settings_panel::row()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(div().pr(px(3.)).text_size(px(13.)).child(t("Model")))
+                        .child(agent_icon(agent, px(13.), agent_color(agent, &theme)))
+                        .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(agent.display_name())),
+                )
+                .child(self.pick_field(what, id, "icons/cube.svg", PillText::plain(self.helper_model_name(agent)), cx))
+                .into_any_element()
+        };
+        group(
+            Some(t("Model calls").into()),
+            None,
+            vec![
+                line(t("Explain tool calls"), None, explain, &theme),
+                line(t("Outline summaries"), None, summaries, &theme),
+                model(AgentId::ClaudeCode, PickFor::HelperClaude, "helper-claude"),
+                model(AgentId::Codex, PickFor::HelperCodex, "helper-codex"),
+            ],
+            &theme,
+        )
     }
 
-    /// New sessions: what each agent's begin with. Whose three are
-    /// showing is chosen at the group's head, by the agents' marks.
-    fn sessions_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// What a new session of an agent begins with. Whose is chosen at the
+    /// right of the group's name, by the agents' marks, and named after it.
+    fn new_sessions_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let agent = self.settings_agent;
         // The same lists the pills under the composer open, since both
@@ -2029,14 +2083,31 @@ impl Workbench {
                 self.pick_field(PickFor::DefaultEffort, "default-effort", "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &self.next_effort, &theme) }, cx),
             )
         };
-        // Whose they are; the agent is chosen at the right of the
-        // section's name.
-        let head = h_flex().gap(px(7.)).items_center().child(agent_icon(agent, px(13.), agent_color(agent, &theme))).child(agent.display_name()).into_any_element();
-        let mut lines = vec![line(t("Model"), None, model, &theme), line(t("Effort"), None, effort, &theme)];
-        if !matches!(agent, AgentId::Pi(_)) {
-            lines.insert(0, line(t("Permission mode"), None, mode, &theme));
-        }
-        vec![group_with(Some(head), None, lines, &theme)]
+        // Pi has no modes. Its row stands all the same, pale, so a press on
+        // another agent's mark moves nothing under it.
+        let mode = match agent {
+            AgentId::Pi(_) => div().w(CONTROL_W).opacity(0.45).child(settings_panel::pick(Some(Icon::default().path("icons/shield.svg").with_size(px(14.)).text_color(theme.muted_foreground).into_any_element()), t("None"), 0., &theme)).into_any_element(),
+            _ => mode,
+        };
+        let marks = self.segmented(
+            "new-sessions-agent",
+            AgentId::all().iter().map(|a| (a.as_str(), String::new(), None)).collect(),
+            agent.as_str(),
+            Rc::new(|this, key, _, cx| {
+                if let Some(agent) = AgentId::parse(key) {
+                    this.settings_agent = agent;
+                    this.close_pick(cx);
+                    cx.notify();
+                }
+            }),
+            cx,
+        );
+        group(
+            Some(format!("{} · {}", t("New sessions"), agent.display_name()).into()),
+            Some(marks),
+            vec![line(t("Permission mode"), None, mode, &theme), line(t("Model"), None, model, &theme), line(t("Effort"), None, effort, &theme)],
+            &theme,
+        )
     }
 
     /// Terminal: how it looks, then how it acts, and whose design it is.
@@ -2047,7 +2118,7 @@ impl Workbench {
         let term_theme = div().w(CONTROL_W).child(self.segmented("term-theme", vec![("match", t("Match window").into(), None), ("dark", t("Dark").into(), None), ("light", t("Light").into(), None)], pick(&["match", "dark", "light"], &term.theme), Rc::new(|this, key, _, cx| this.set_terminal(|t| t.theme = key.into(), cx)), cx)).into_any_element();
         let term_cursor = div().w(CONTROL_W).child(self.segmented("term-cursor", vec![("bar", t("Bar").into(), None), ("block", t("Block").into(), None), ("underline", t("Underline").into(), None)], pick(&["bar", "block", "underline"], &term.cursor), Rc::new(|this, key, _, cx| this.set_terminal(|t| t.cursor = key.into(), cx)), cx)).into_any_element();
         let term_blink = self.switch("term-blink", term.cursor_blink, Rc::new(|this, on, _, cx| this.set_terminal(|t| t.cursor_blink = on, cx)), cx);
-        // The size is Text Size's terminal: shown here, set there.
+        // The size is Fonts, Size's terminal: shown here, set there.
         let term_size = crate::branches::small_pill("term-size", "icons/a-large-small.svg", format!("{} pt", size_words(self.cfg.app.text_sizes().terminal)), Press::Quiet, false, &theme)
             .h(CONTROL_H)
             .on_click(cx.listener(|this, _, _, cx| this.settings_go("size", cx)))
@@ -2057,7 +2128,7 @@ impl Workbench {
         // The face is the window's, set in Fonts.
         let fonts = crate::branches::small_pill("term-fonts", "icons/typography.svg", t("Open Fonts"), Press::Quiet, false, &theme)
             .h(CONTROL_H)
-            .on_click(cx.listener(|this, _, _, cx| this.settings_go("fonts", cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.settings_go("faces", cx)))
             .into_any_element();
         // The marks it joins, with a zero-width mark between the two
         // letters of each, or the window's own face would join them here.
@@ -2084,13 +2155,23 @@ impl Workbench {
         )
         .into_any_element();
         vec![
-            group(Some(t("Look")), None, vec![line(t("Theme"), None, term_theme, &theme), line(t("Cursor"), None, term_cursor, &theme), line(t("Blinking cursor"), None, term_blink, &theme), line(t("Font"), None, fonts, &theme), line(t("Size"), None, term_size, &theme)], &theme),
-            group(Some(t("Behavior")), None, vec![line(t("Ligatures"), Some(joins), term_ligatures, &theme), line(t("Copy on select"), None, term_copy, &theme)], &theme),
+            group(
+                Some(t("Look").into()),
+                None,
+                vec![
+                    line(t("Theme"), None, term_theme, &theme),
+                    line(t("Cursor"), None, term_cursor, &theme),
+                    line(t("Blinking cursor"), None, term_blink, &theme),
+                    halves(line(t("Font"), None, fonts, &theme), line(t("Size"), None, term_size, &theme), &theme),
+                ],
+                &theme,
+            ),
+            group(Some(t("Behavior").into()), None, vec![line(t("Ligatures"), Some(joins), term_ligatures, &theme), line(t("Copy on select"), None, term_copy, &theme)], &theme),
             credit,
         ]
     }
 
-    /// Connected Devices: the other computers sessions run on, a row each with how
+    /// Devices: the other computers sessions run on, a row each with how
     /// its link stands, the way to add one, and this computer as another
     /// reaches it.
     fn remote_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2112,15 +2193,15 @@ impl Workbench {
                 None => div().w(CONTROL_W).h(CONTROL_H).into_any_element(),
             }
         };
-        let address = field("remote-address", &self.remote_input, "Target Address");
-        let password = field("remote-password", &self.remote_password, "Target Password");
-        let target = vec![line(t("Target Address"), None, address, &theme), line(t("Target Password"), None, password, &theme)];
+        let address = field("remote-address", &self.remote_input, "Target address");
+        let password = field("remote-password", &self.remote_password, "Target password");
+        let target = vec![line(t("Target address"), None, address, &theme), line(t("Target password"), None, password, &theme)];
         // Two sections, one a way: this computer reaching a target, in two
         // parts, a new computer and the saved ones; and another computer
         // reaching this one.
         // The saved computers' group stands under New computer with the
         // room between them its own, so it folds away with it.
-        let mut reach = vec![group_with(Some(div().child(t("New connection")).into_any_element()), Some(self.connect_control(cx)), target, &theme)];
+        let mut reach = vec![group(Some(t("New connection").into()), Some(self.connect_control(cx)), target, &theme)];
         reach.extend(self.saved_group(window, cx));
         rows.push(section_spaced(t("This computer → Target computer"), reach, &theme));
         rows.push(div().pt(px(10.)).child(section(t("Other computer → This computer"), vec![self.here_group(window, cx)], &theme)).into_any_element());
@@ -3054,7 +3135,7 @@ impl Workbench {
             })
             .into_any_element();
         let login_note = div().child(t("Turn on to let this computer be controlled")).into_any_element();
-        // What the other computer's Target Address takes: the account at
+        // What the other computer's Target address takes: the account at
         // this computer's name.
         let by_name = if here.account.is_empty() || here.computer.is_empty() { String::new() } else { format!("{}@{}", here.account, here.computer) };
         let address_note = div().child(t("Provide to your controlling computer")).into_any_element();
@@ -3391,25 +3472,24 @@ impl Workbench {
     /// were changed has a button before them that puts its own back.
     fn shortcut_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        crate::shortcuts::groups(self.settings_page("shortcuts") == "editor")
+        crate::shortcuts::on_page(self.settings_page("shortcuts"))
             .iter()
             .map(|(name, list)| {
+                let last = list.len().div_ceil(2) - 1;
                 let rows = list
                     .chunks(2)
-                    .map(|pair| {
-                        let mut row = h_flex().w_full();
-                        for (i, c) in pair.iter().enumerate() {
-                            row = row.child(self.shortcut_cell(c, i > 0, cx));
-                        }
-                        // A short last row keeps its one command a half,
-                        // the empty half as a command's, room and edge alike.
-                        if pair.len() == 1 {
-                            row = row.child(div().flex_1().min_w_0().h(px(SHORTCUT_ROW)).px(px(14.)).border_l_1().border_color(theme.border));
-                        }
-                        row.into_any_element()
+                    .enumerate()
+                    .map(|(i, pair)| {
+                        // The corners of the card a cell stands in.
+                        let round = |on: bool| if on { CARD_R - px(1.) } else { px(0.) };
+                        let (top, foot) = (round(i == 0), round(i == last));
+                        let left = self.shortcut_cell(&pair[0], Corners { top_left: top, bottom_left: foot, ..Default::default() }, cx);
+                        // A short last row keeps its one command a half.
+                        let right = pair.get(1).map_or_else(|| div().into_any_element(), |c| self.shortcut_cell(c, Corners { top_right: top, bottom_right: foot, ..Default::default() }, cx));
+                        halves(left, right, &theme)
                     })
                     .collect();
-                group(Some(t(name)), None, rows, &theme)
+                group(Some(t(name).into()), None, rows, &theme)
             })
             .collect()
     }
@@ -3417,7 +3497,7 @@ impl Workbench {
     /// One command: its name, or for a moment what has the keys just
     /// pressed; and its keys, or while it waits for new ones the
     /// modifiers held, in a field that takes the accent.
-    fn shortcut_cell(&self, c: &'static crate::shortcuts::Command, right: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn shortcut_cell(&self, c: &'static crate::shortcuts::Command, corners: Corners<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         use crate::shortcuts;
         let theme = cx.theme().clone();
         let id = c.id;
@@ -3437,7 +3517,7 @@ impl Workbench {
             Animation::new(FOLD_ANIM).with_easing(ease_out_quint()),
             |d, t| d.opacity(t),
         );
-        let hover = theme.foreground.opacity(0.06);
+        let key = SharedString::from(format!("shortcut-{id}"));
         let field = div()
             .flex_shrink_0()
             .h(px(28.))
@@ -3447,23 +3527,28 @@ impl Workbench {
             .rounded(px(7.))
             .border_1()
             .border_color(if waiting { theme.primary } else { transparent_black() })
-            .bg(under(SharedString::from(format!("shortcut-{id}")), waiting, hover, theme.primary.opacity(0.08)))
+            .bg(if waiting { theme.primary.opacity(0.08) } else { transparent_black() })
             .child(keys_shown);
         let name = match refused {
             Some(said) => div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).text_color(theme.danger).child(crate::workbench::key_text(&said)),
             None => div().flex_1().min_w_0().truncate().text_size(px(13.)).child(t(c.name)),
         };
         h_flex()
-            .id(SharedString::from(format!("shortcut-{id}")))
-            .child(hover_layer(light(SharedString::from(format!("shortcut-{id}")))))
-            .flex_1()
-            .min_w_0()
+            .id(key.clone())
+            .relative()
+            .child(hover_layer(light(key.clone())))
+            // The whole of the cell takes the press, so the whole of it lights,
+            // with the card's corners where it has them.
+            .child(div().absolute().inset_0().rounded_tl(corners.top_left).rounded_tr(corners.top_right).rounded_bl(corners.bottom_left).rounded_br(corners.bottom_right).bg(toward(transparent_black(), theme.foreground.opacity(0.045), key)))
+            .w_full()
             .h(px(SHORTCUT_ROW))
-            .px(px(14.))
+            // The keys end where a row's control does, their field a little
+            // past them.
+            .pl(px(14.))
+            .pr(px(10.))
             .gap(px(8.))
             .items_center()
             .cursor_pointer()
-            .when(right, |d| d.border_l_1().border_color(theme.border))
             // Its own press is not the press elsewhere that stops a wait.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3481,7 +3566,7 @@ impl Workbench {
     }
 
     /// Before the keys of a command whose keys were changed: a button
-    /// that puts its own back, coming and going in motion as Text Size's
+    /// that puts its own back, coming and going in motion as the Size page's
     /// does.
     fn shortcut_reset(&self, c: &'static crate::shortcuts::Command, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = c.id;
@@ -3586,7 +3671,15 @@ impl Workbench {
             let lack = look.await;
             let _ = this.update(cx, |this, cx| {
                 if this.format_missing != lack {
+                    // A program that has come since the last look, fetched
+                    // here or installed by hand, turns its languages on: it
+                    // was had to format them.
+                    let came: Vec<&'static str> = this.format_missing.keys().filter(|k| !lack.contains_key(*k)).copied().filter(|k| !this.cfg.app.format_langs.iter().any(|on| on == k)).collect();
                     this.format_missing = lack;
+                    if !came.is_empty() {
+                        this.cfg.app.format_langs.extend(came.iter().map(|k| k.to_string()));
+                        this.save_app_config();
+                    }
                     cx.notify();
                 }
             });
@@ -3597,19 +3690,20 @@ impl Workbench {
     /// A language's formatter where this machine lacks its program: a pill
     /// that fetches it from its own release, a line along its foot as it comes;
     /// or, for one that comes with other tools, one that opens the page saying
-    /// how it is had.
+    /// how it is had. It is named for the formatter in every state, so nothing
+    /// beside it moves: how far it is, or that it did not come, is the hover's.
     fn formatter_pill(&self, key: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let program = *self.format_missing.get(key)?;
         let entry = emaki_core::formatters::named(program)?;
         let theme = cx.theme().clone();
         let id: SharedString = format!("formatter-{key}").into();
-        let pill = |icon, words: SharedString| crate::branches::small_pill(id, icon, words, Press::Quiet, false, &theme).h(px(23.));
+        let pill = |icon| crate::branches::small_pill(id, icon, entry.name, Press::Quiet, false, &theme);
         let Some(source) = entry.source() else {
             let needs = entry.needs.as_ref()?;
             let (home, how) = (entry.home, needs.how);
             let said: SharedString = [tf("Needs {program}", &[("program", &needs.program)]), how.to_string()].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n").into();
             return Some(
-                pill("icons/external-link.svg", entry.name.into())
+                pill("icons/external-link.svg")
                     .managed_tooltip(move |window, cx| crate::workbench::tip(said.clone(), window, cx))
                     .on_click(move |_, _, cx| crate::sys::open_url(home, cx))
                     .into_any_element(),
@@ -3617,14 +3711,13 @@ impl Workbench {
         };
         let came = self.formatter_fetching.get(program).map(|n| (*n as f32 / source.bytes.max(1) as f32).clamp(0., 1.));
         let (icon, words): (&'static str, SharedString) = match came {
-            Some(part) => ("icons/download.svg", format!("{}%", (part * 100.).round() as u32).into()),
+            Some(part) => ("icons/download.svg", tf("Downloading… {percent}%", &[("percent", &((part * 100.).round() as u32))]).into()),
             None if self.formatter_failed.contains(program) => ("icons/triangle-alert.svg", t("Download failed").into()),
-            None => ("icons/download.svg", entry.name.into()),
+            None => ("icons/download.svg", tf("Download {size}", &[("size", &pack_size(source.bytes))]).into()),
         };
-        let size: SharedString = tf("Download {size}", &[("size", &pack_size(source.bytes))]).into();
         Some(
-            pill(icon, words)
-                .managed_tooltip(move |window, cx| crate::workbench::tip(size.clone(), window, cx))
+            pill(icon)
+                .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
                 .relative()
                 .overflow_hidden()
                 .when_some(came, |d, came| d.cursor_default().child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(came.max(0.02))).bg(theme.primary)))
@@ -3675,9 +3768,10 @@ impl Workbench {
         .detach();
     }
 
-    /// Files: how a file that shows two ways opens; one switch, and the
-    /// languages it formats, in two columns
-    /// on one card, there whether it is on or not and dimmed while off.
+    /// Files: how a file that shows two ways opens, and the languages put in
+    /// their form as a file is saved, two to a row, each with its formatter and
+    /// a switch of its own. The rows are paler while formatting is off, and may
+    /// be set all the same.
     fn files_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
@@ -3692,70 +3786,58 @@ impl Workbench {
             }),
             cx,
         );
-        let column = |title: &'static str, code: bool, cx: &mut Context<Self>| {
-            let rows = emaki_core::format::LANGS.iter().filter(|l| l.code == code).map(|l| {
-                let (key, on) = (l.key, self.cfg.app.format_langs.iter().any(|k| k == l.key));
-                let get = self.formatter_pill(key, cx);
-                h_flex()
-                    .h(px(30.))
-                    .gap(px(9.))
-                    .items_center()
-                    // The tick first, beside the language it is for.
-                    .child(Checkbox::new(SharedString::from(format!("format-{key}"))).checked(on).disabled(!formatting).on_click(cx.listener(move |this, on: &bool, _, cx| {
-                        this.cfg.app.format_langs.retain(|k| k != key);
-                        if *on {
-                            this.cfg.app.format_langs.push(key.to_string());
-                        }
-                        this.save_app_config();
-                        cx.notify();
-                    })))
-                    .child(crate::assets::file_icon(l.file, dark, px(16.)).flex_shrink_0())
-                    // The names in a column of one width, so what follows
-                    // them starts at one place down the list.
-                    .child(div().w(px(92.)).flex_shrink_0().whitespace_nowrap().text_size(px(13.)).child(t(l.name)))
-                    // A formatter this machine lacks: the pill that brings
-                    // it, in its name's place.
-                    .child(get.unwrap_or_else(|| div().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(tf("by {tool}", &[("tool", &l.by)])).into_any_element()))
-            });
-            v_flex().flex_1().min_w_0().child(div().pb(px(4.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(title)).children(rows.collect::<Vec<_>>())
-        };
-        let lists = h_flex()
-            .p(px(14.))
-            .items_start()
-            .gap(px(16.))
-            .when(!formatting, |d| d.opacity(0.45))
-            .child(column(t("Code"), true, cx))
-            .child(column(t("Documents and data"), false, cx))
-            .into_any_element();
-        let raw = self.cfg.app.file_view == "raw";
-        let view = div().w(CONTROL_W).child(self.segmented("file-view", vec![("rendered", t("Rendered").into(), None), ("raw", t("Raw").into(), None)], if raw { "raw" } else { "rendered" }, Rc::new(|this, key, _, cx| this.set_file_view(key == "raw", cx)), cx)).into_any_element();
-        // Where this computer's folders and files are chosen: Emaki's own
-        // panel or the system's dialog. A remote's are always in Emaki's.
-        let system = self.cfg.app.file_browser == crate::browser::SYSTEM;
-        let browser = div()
-            .w(CONTROL_W)
-            .child(self.segmented(
-                "file-browser",
-                vec![("builtin", t("Built-in").into(), None), (crate::browser::SYSTEM, t("System").into(), None)],
-                if system { crate::browser::SYSTEM } else { "builtin" },
-                Rc::new(|this, key, _, cx| {
-                    this.cfg.app.file_browser = key.to_string();
+        let moving = self.amount("format-rows", formatting, cx);
+        let there = moving.unwrap_or(if formatting { 1. } else { 0. });
+        let half = || h_flex().w_full().h(px(40.)).px(px(14.)).gap(px(9.)).items_center();
+        let mut language = |l: &emaki_core::format::Lang| {
+            let key = l.key;
+            // Off, pale and deaf while its program is not here: turned on,
+            // it would leave the file as typed.
+            let get = self.formatter_pill(key, cx);
+            let missing = self.format_missing.contains_key(key);
+            let on = !missing && self.cfg.app.format_langs.iter().any(|k| k == key);
+            let switch = self.switch_live(
+                key,
+                on,
+                !missing,
+                Rc::new(move |this, on, _, cx| {
+                    this.cfg.app.format_langs.retain(|k| k != key);
+                    if on {
+                        this.cfg.app.format_langs.push(key.to_string());
+                    }
                     this.save_app_config();
                     cx.notify();
                 }),
                 cx,
-            ))
-            .into_any_element();
-        let made = file_browser::places_made(cx);
-        let pinned = crate::branches::small_pill("pinned-reset", "icons/rotate.svg", t("Reset"), Press::Quiet, !made, &theme)
-            .h(CONTROL_H)
-            .when(made, |d| d.on_click(|_, _, cx| file_browser::places_reset(cx)))
-            .into_any_element();
-        vec![
-            group(None, None, vec![line(t("Open files as"), Some(div().child(t("For supported files.")).into_any_element()), view, &theme), line(t("File browser"), None, browser, &theme), line(t("Folders pinned in Open a Project"), None, pinned, &theme)], &theme),
-            group(None, None, vec![line(t("Format on save"), Some(div().child(t("A file saved from its pane is put in its language's form.")).into_any_element()), format_on_save, &theme)], &theme),
-            group(Some(t("Languages")), None, vec![lists], &theme),
-        ]
+            );
+            half()
+                .child(crate::assets::file_icon(l.file, dark, px(16.)).flex_shrink_0())
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(7.))
+                        .items_baseline()
+                        .child(div().flex_shrink_0().text_size(px(13.)).child(t(l.name)))
+                        .when(get.is_none(), |d| d.child(div().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(l.by))),
+                )
+                // A formatter this machine lacks: the pill that brings it,
+                // in its name's place.
+                .children(get)
+                .child(switch)
+                .into_any_element()
+        };
+        let rows = emaki_core::format::LANGS
+            .chunks(2)
+            .map(|pair| {
+                let left = language(&pair[0]);
+                let right = pair.get(1).map(&mut language).unwrap_or_else(|| half().into_any_element());
+                div().opacity(0.75 + 0.25 * there).when(moving.is_some(), |d| d.child(crate::workbench::next_frame())).child(halves(left, right, &theme)).into_any_element()
+            })
+            .collect();
+        let raw = self.cfg.app.file_view == "raw";
+        let view = div().w(CONTROL_W).child(self.segmented("file-view", vec![("rendered", t("Rendered").into(), None), ("raw", t("Raw").into(), None)], if raw { "raw" } else { "rendered" }, Rc::new(|this, key, _, cx| this.set_file_view(key == "raw", cx)), cx)).into_any_element();
+        vec![group(None, None, vec![line(t("Open files as"), None, view, &theme)], &theme), group(Some(t("Format on save").into()), Some(format_on_save), rows, &theme)]
     }
 
     /// Updates, at About's foot, as little as possible:
@@ -3763,7 +3845,7 @@ impl Workbench {
     /// until a check finds something and "Update to x" after, in the
     /// same place. What a check found, or the new release's notes, stand
     /// beside the row's name, in room the row has in every state, and go
-    /// after `UPDATE_NOTE_FOR`: a line under the name grew the row and
+    /// after `NOTE_FOR`: a line under the name grew the row and
     /// moved the card under it (`docs/design.md`, A press moves nothing).
     /// A download's progress stays while it runs.
     fn updates_group(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3791,13 +3873,13 @@ impl Workbench {
         // At least `UPDATE_W`, so the words change in place; a language
         // whose words run longer widens it to them, its right edge where
         // the other controls end.
-        let press = |id: &'static str, label: SharedString, kind: Press, off: bool| crate::branches::small_pill(id, "icons/redo-2.svg", label, kind, off, &theme).h(CONTROL_H).min_w(UPDATE_W).justify_center();
+        let press = |id: &'static str, icon: &'static str, label: SharedString, kind: Press, off: bool| crate::branches::small_pill(id, icon, label, kind, off, &theme).h(CONTROL_H).min_w(UPDATE_W).justify_center();
         let button = if can_install {
-            press("update-now", tf("Update to {version}", &[("version", &u.available.as_deref().unwrap_or(""))]).into(), Press::Primary, false).on_click(cx.listener(|this, _, _, cx| this.install_update_now(cx))).into_any_element()
+            press("update-now", "icons/download.svg", tf("Update to {version}", &[("version", &u.available.as_deref().unwrap_or(""))]).into(), Press::Primary, false).on_click(cx.listener(|this, _, _, cx| this.install_update_now(cx))).into_any_element()
         } else if installing {
-            press("update-busy", t("Updating…").into(), Press::Quiet, true).into_any_element()
+            press("update-busy", "icons/download.svg", t("Updating…").into(), Press::Quiet, true).into_any_element()
         } else {
-            press("update-check", if checking { t("Checking…") } else { t("Check for updates") }.into(), Press::Quiet, checking).on_click(cx.listener(|this, _, _, cx| this.check_updates_now(cx))).into_any_element()
+            press("update-check", "icons/refresh.svg", if checking { t("Checking…") } else { t("Check for updates") }.into(), Press::Quiet, checking).on_click(cx.listener(|this, _, _, cx| this.check_updates_now(cx))).into_any_element()
         };
         let (link_color, link_hover) = (theme.muted_foreground, theme.link);
         // The version is on the title card above; the line says only what
@@ -3823,14 +3905,7 @@ impl Workbench {
             ),
             (None, None) => None,
         };
-        let note = note.and_then(|n| {
-            if lasting {
-                return Some(n);
-            }
-            let out = passing(&u.said, cx)?;
-            let (key, from, to) = if out { ("update-note-out", 1., 0.) } else { ("update-note-in", 0., 1.) };
-            Some(div().min_w_0().child(n).with_animation(key, Animation::new(NOTE_FADE).with_easing(ease_out_quint()), move |d, t| d.opacity(from + (to - from) * t)).into_any_element())
-        });
+        let note = note.and_then(|n| if lasting { Some(n) } else { passing("update-note", n, &u.said, NOTE_FOR, cx) });
         let auto_check = self.switch("update-auto", self.cfg.app.check_updates, Rc::new(|this, on, _, cx| this.set_check_updates(on, cx)), cx);
         group(None, None, vec![line_noted(t("Updates"), note, button, &theme), line(t("Check automatically"), None, auto_check, &theme)], &theme)
     }
@@ -3938,7 +4013,7 @@ impl Workbench {
     }
 }
 
-/// The places text is set in, as Text Size names them.
+/// The places text is set in, as the Size page names them.
 const SIZE_PLACES: [(&str, &str); 5] = [("conversation", phrase("Conversation")), ("composer", phrase("Composer")), ("preview", phrase("Rendered editor")), ("editor", phrase("Raw editor")), ("terminal", phrase("Terminal"))];
 
 /// A place's size in the sizes.
@@ -3964,31 +4039,6 @@ fn size_words(v: f32) -> String {
     if v.fract() == 0. { format!("{v:.0}") } else { format!("{v:.1}") }
 }
 
-/// A group of the settings: its name over it and its rows on one card.
-fn group(title: Option<&'static str>, aside: Option<AnyElement>, rows: Vec<AnyElement>, theme: &gpui_component::Theme) -> AnyElement {
-    group_with(title.map(|t| div().child(t).into_any_element()), aside, rows, theme)
-}
-
-/// `group` whose name is more than words (an agent's mark and name), and
-/// with what belongs to the whole group at the name's right (`aside`).
-fn group_with(title: Option<AnyElement>, aside: Option<AnyElement>, rows: Vec<AnyElement>, theme: &gpui_component::Theme) -> AnyElement {
-    let head = (title.is_some() || aside.is_some()).then(|| {
-        // In line with the rows' names and controls under it.
-        h_flex()
-            .min_h(px(20.))
-            .px(px(14.))
-            .gap(px(12.))
-            .items_center()
-            .justify_between()
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).children(title))
-            .children(aside)
-    });
-    v_flex().gap(px(6.)).children(head).child(card(rows, theme)).into_any_element()
-}
-
-/// A section of a page above its groups, where a page has two ways or
-/// sides to tell apart (Connected Devices): its name a step larger and in the
-/// ink, flush with the cards, over its groups.
 /// The room between two groups of a section.
 const GROUP_GAP: f32 = 14.;
 
@@ -4006,122 +4056,14 @@ fn section_spaced(title: &'static str, groups: Vec<AnyElement>, theme: &gpui_com
         .into_any_element()
 }
 
+/// A section of a page above its groups, where a page has two ways or
+/// sides to tell apart (Devices): its name a step larger and in the ink,
+/// flush with the cards, over its groups.
 fn section(title: &'static str, groups: Vec<AnyElement>, theme: &gpui_component::Theme) -> AnyElement {
     v_flex()
         .gap(px(12.))
         .child(div().px(px(2.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title))
         .child(v_flex().gap(px(GROUP_GAP)).children(groups))
-        .into_any_element()
-}
-
-/// The ground of a group: a card a shade off the page, with a hairline
-/// between its rows. A row that paints its own ground rounds it where it
-/// meets the card's corners: a clip in gpui is a rectangle.
-fn card(rows: Vec<AnyElement>, theme: &gpui_component::Theme) -> Div {
-    v_flex()
-        .w_full()
-        .rounded(CARD_R)
-        .border_1()
-        .border_color(theme.border)
-        .bg(card_ground(theme))
-        .children(rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |d| d.border_t_1().border_color(theme.border)).child(row)))
-}
-
-/// A card's ground: the muted shade thinned over the panel in the light
-/// appearance, the sidebar's, darker than the panel, in the dark one.
-fn card_ground(theme: &gpui_component::Theme) -> Hsla {
-    if theme.mode.is_dark() {
-        theme.sidebar
-    } else {
-        theme.muted.opacity(0.4)
-    }
-}
-
-/// A row of a card: its name, and under it a line where the name does
-/// not say it all; its control at the right.
-/// How long a note beside a row's name stands before it goes, and how long
-/// it takes to come and go.
-const UPDATE_NOTE_FOR: Duration = Duration::from_secs(6);
-pub(crate) const NOTE_FADE: Duration = Duration::from_millis(400);
-
-/// Where a passing note is in its time: not drawn yet, drawn since an
-/// instant, or fading out since one. `New` again at each new saying.
-#[derive(Clone, Copy, Default)]
-pub enum Said {
-    #[default]
-    New,
-    Since(Instant),
-    Going(Instant),
-}
-
-/// Whether a passing note, drawn now, fades out (`Some(true)`) or stands,
-/// having faded in as it was first drawn (`Some(false)`); `None` once it
-/// has gone. It stands `UPDATE_NOTE_FOR`, then fades out over
-/// `NOTE_FADE` from the first frame after that. A frame is asked for at
-/// each end, since nothing else moves then. The fade out is timed from
-/// the frame that starts it: the system wakes a timer of six seconds up
-/// to a tenth of its wait late, to gather wakeups, and a fade timed from
-/// the note's first drawing was cut short, or to nothing.
-pub(crate) fn passing(said: &std::cell::Cell<Said>, cx: &mut Context<Workbench>) -> Option<bool> {
-    fn wake(wait: Duration, cx: &mut Context<Workbench>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-    let now = Instant::now();
-    match said.get() {
-        Said::New => {
-            said.set(Said::Since(now));
-            wake(UPDATE_NOTE_FOR, cx);
-            Some(false)
-        }
-        Said::Since(at) if now.duration_since(at) < UPDATE_NOTE_FOR => Some(false),
-        Said::Since(_) => {
-            said.set(Said::Going(now));
-            wake(NOTE_FADE, cx);
-            Some(true)
-        }
-        Said::Going(at) if now.duration_since(at) < NOTE_FADE => Some(true),
-        Said::Going(_) => None,
-    }
-}
-
-/// A row whose name has a passing note beside it, on the name's own line,
-/// in room the row has in every state: the row is one height with the
-/// note or without it.
-fn line_noted(title: impl Into<SharedString>, note: Option<AnyElement>, control: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
-    let title: SharedString = title.into();
-    h_flex()
-        .min_h(px(46.))
-        .px(px(14.))
-        .py(px(8.))
-        .gap(px(16.))
-        .items_center()
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(10.))
-                .items_baseline()
-                .child(div().flex_shrink_0().text_size(px(13.)).child(title))
-                .children(note.map(|n| div().min_w_0().flex().text_size(px(11.5)).text_color(theme.muted_foreground).child(n))),
-        )
-        .child(div().flex_shrink_0().child(control))
-        .into_any_element()
-}
-
-fn line(title: impl Into<SharedString>, detail: Option<AnyElement>, control: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
-    let title: SharedString = title.into();
-    h_flex()
-        .min_h(px(46.))
-        .px(px(14.))
-        .py(px(8.))
-        .gap(px(16.))
-        .items_center()
-        .child(v_flex().flex_1().min_w_0().gap(px(1.)).child(div().text_size(px(13.)).child(title)).children(detail.map(|d| div().text_size(px(11.5)).line_height(px(15.)).text_color(theme.muted_foreground).child(d))))
-        .child(div().flex_shrink_0().child(control))
         .into_any_element()
 }
 
@@ -4190,4 +4132,40 @@ pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_componen
         .id(id)
         .cursor_text()
         .focus(move |s| s.border_color(ring))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{settings_place, SETTINGS_PAGES, SETTINGS_SECTIONS};
+
+    /// The sections every product has are named, drawn and ordered as in the others.
+    #[test]
+    fn the_sections_are_the_studios() {
+        assert_eq!(settings_panel::amiss(SETTINGS_SECTIONS), Vec::<String>::new());
+    }
+
+    /// A name a section had once leads to one there is, and a page's to its section.
+    #[test]
+    fn a_name_from_before_still_leads_somewhere() {
+        for (was, now) in [("appearance", "general"), ("text", "fonts"), ("models", "agents"), ("sessions", "agents"), ("panels", "conversation"), ("remote", "devices"), ("updates", "about")] {
+            assert_eq!(settings_place(was), Some((now, None)), "{was}");
+            assert!(SETTINGS_SECTIONS.iter().any(|(k, _, _)| *k == now), "{now}");
+        }
+        for (section, pages) in SETTINGS_PAGES {
+            for (page, _) in *pages {
+                assert_eq!(settings_place(page), Some((*section, Some(*page))));
+            }
+        }
+        assert_eq!(settings_place("nothing"), None);
+    }
+
+    /// Every command whose keys may change is on the page that a press on its name leads to.
+    #[test]
+    fn every_shortcut_is_on_its_page() {
+        use crate::shortcuts::{groups, on_page, page_of};
+        for c in groups(false).iter().chain(groups(true)).flat_map(|(_, list)| list.iter()) {
+            assert!(on_page(page_of(c)).iter().any(|(_, list)| list.iter().any(|o| o.id == c.id)), "{}", c.id);
+            assert_eq!(settings_place(page_of(c)), Some(("shortcuts", Some(page_of(c)))));
+        }
+    }
 }

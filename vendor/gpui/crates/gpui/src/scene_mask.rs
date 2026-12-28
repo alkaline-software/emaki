@@ -88,19 +88,22 @@ mod tests {
     #[test]
     fn only_what_is_by_a_corner_is_cut_and_by_the_innermost_box_there() {
         let clip = |b, r| RoundClip { bounds: b, radii: Corners::all(ScaledPixels(r)) };
-        let clips = [clip(at(0., 0., 400., 400.), 20.), clip(at(100., 100., 100., 100.), 10.)];
-        let cut = |seen| {
+        let (outer, inner) = (clip(at(0., 0., 400., 400.), 20.), clip(at(0., 0., 100., 100.), 10.));
+        // What is seen is always inside every box round it.
+        let cut = |clips: &[RoundClip], seen| {
             let mut mask = SceneMask::of(seen);
-            mask.cut_by(&clips, &seen);
+            mask.cut_by(clips, &seen);
             let first = mask;
-            mask.cut_by(&clips[..1], &seen);
+            mask.cut_by(&[outer], &seen);
             assert!(first.radii == Corners::default() || mask == first, "painted again as it was");
             first.radii.top_left.0
         };
-        assert_eq!(cut(at(120., 120., 40., 40.)), 0.);
-        assert_eq!(cut(at(100., 100., 100., 20.)), 10.);
-        assert_eq!(cut(at(0., 0., 400., 30.)), 20.);
-        assert_eq!(cut(at(0., 50., 400., 30.)), 0.);
+        assert_eq!(cut(&[outer], at(0., 0., 400., 30.)), 20.);
+        assert_eq!(cut(&[outer], at(0., 50., 400., 30.)), 0.);
+        assert_eq!(cut(&[outer, inner], at(20., 20., 40., 40.)), 0.);
+        assert_eq!(cut(&[outer, inner], at(0., 0., 100., 20.)), 10.);
+        // By a corner of the outer and none of the inner.
+        assert_eq!(cut(&[outer, inner], at(10., 11., 40., 40.)), 20.);
     }
 
     #[test]

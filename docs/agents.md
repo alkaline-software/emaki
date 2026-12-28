@@ -27,7 +27,7 @@ The catalog is four on purpose: Claude Code, Codex, the Antigravity CLI and Pi, 
 - There are ten at most, Pi among them (`harness::MOST`). With ten there, the place to add one and the plus at the row's title are gone. A list in `config.json` with more is drawn whole.
 - They come two ways, told apart by `Entry::dir`: built here, each a folder (Building one, below), and added by a command, each an entry in `config.json`. "Add Agent" opens one page with a choice of the two.
 - By a command, the page has its name, its command, the folder of its sessions and its color. The folder's field shows the one it will have when left empty, which follows the command. Once added, the same page is where it is changed, each field kept as it is written.
-- Its mark is Pi's in the color chosen. From then on it is an agent everywhere: the new session's list, All Sessions' filter, Settings' New sessions.
+- Its mark is Pi's in the color chosen. From then on it is an agent everywhere: the new session's list, All Sessions' filter, the new sessions in Settings, Agents.
 - Its card is an agent's, with "Built on Pi" where the maker stands and its command where the words are. One that starts `pi` itself says whether Pi is signed in, since it signs in as Pi does; a fork's card has no such line, its sign-in being its own to keep.
 - A command whose program is not on this machine says "Command not found" on its card and page, and the new session's list says it is not installed, as it does for any agent.
 - Remove takes the entry, its tabs and what runs of it. Its sessions stay on disk. The folder of one built here goes in the system's trash.

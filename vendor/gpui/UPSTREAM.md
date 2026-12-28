@@ -61,7 +61,7 @@ In `crates/gpui_platform_ios`, from Onyx.
 
 ## Its tests
 
-gpui's own suite runs over these changes in a clone of its repository at the tag above, with these crates' `src/` copied over it: `cargo test -p gpui -p gpui_platform -p gpui_platform_macos -p gpui_platform_apple --features gpui_platform/runtime_shaders,gpui_platform_macos/runtime_shaders,gpui_platform_apple/runtime_shaders --lib`. 548, 34 and 20 passed on December 27, 2026.
+gpui's own suite runs over these changes in a clone of its repository at the tag above, with these crates' `src/` copied over it: `cargo test -p gpui -p gpui_platform -p gpui_platform_macos -p gpui_platform_apple --features gpui_platform/runtime_shaders,gpui_platform_macos/runtime_shaders,gpui_platform_apple/runtime_shaders --lib`. 552, 34 and 20 passed on December 28, 2026.
 
 ## Taking a newer one
 

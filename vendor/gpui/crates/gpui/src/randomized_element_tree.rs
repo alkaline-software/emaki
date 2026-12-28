@@ -3082,7 +3082,7 @@ mod tests {
                 order: quad.order,
                 border_style: quad.border_style,
                 bounds: quad.bounds,
-                content_mask: quad.content_mask,
+                content_mask: ContentMask { bounds: quad.content_mask.bounds },
                 background: quad.background,
                 border_color: quad.border_color,
                 corner_radii: quad.corner_radii,

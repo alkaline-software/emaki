@@ -54,7 +54,7 @@ pub fn make_folder(remote: Option<&str>, path: &str, name: &str) -> Result<Strin
             Ok(to.to_string_lossy().to_string())
         }
         Some(id) => {
-            let d = remote::find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+            let d = remote::find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
             let to = format!("{}/{name}", path.trim_end_matches('/'));
             remote::run(&d, &format!("mkdir -- {}", remote::sh_quote(&to)), Duration::from_secs(15))?;
             Ok(to)
@@ -180,7 +180,7 @@ fn parse(out: &str) -> Listing {
 }
 
 fn list_there(id: &str, path: &str) -> Result<Listing, String> {
-    let d = remote::find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let d = remote::find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
     let out = remote::run(&d, &script(path), Duration::from_secs(15))?;
     Ok(parse(&out))
 }

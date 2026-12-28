@@ -28564,5 +28564,23 @@
   "fr": "{n} curseurs",
   "de": "{n} Cursor",
   "es": "{n} cursores"
+ },
+ "Office fonts": {
+  "zh-Hans": "Office 字体",
+  "zh-Hant": "Office 字型",
+  "ja": "Office フォント",
+  "ko": "Office 글꼴",
+  "fr": "Polices Office",
+  "de": "Office-Schriften",
+  "es": "Fuentes de Office"
+ },
+ "Stand-ins": {
+  "zh-Hans": "替代字体",
+  "zh-Hant": "替代字型",
+  "ja": "代替フォント",
+  "ko": "대체 글꼴",
+  "fr": "Substituts",
+  "de": "Ersatz",
+  "es": "Sustitutas"
  }
 }

@@ -8,6 +8,9 @@ box
 briefcase
 calculator
 calendar
+card-large
+card-medium
+card-small
 chart-pie
 circle-check
 cpu
@@ -64,6 +67,8 @@ shield
 sitemap
 sparkles
 square-activity
+square-letter-a
+square-letter-cjk
 square-terminal
 star
 stop

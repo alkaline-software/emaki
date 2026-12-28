@@ -11,7 +11,7 @@ crates/emaki-core/        everything without a window
   src/build.rs               Claude rows -> model, turn_state(); build/grow.rs, a session built on as its file grows
   src/archive.rs             copy-first mirror; runs before anything renders
   src/moves.rs               where a project's folder went: the moves the person confirmed, and the guesses offered for a folder that is gone
-  src/remote.rs              other computers (Settings, Connected Devices) reached over ssh, their sessions copied here as they are written, an agent started there
+  src/remote.rs              other computers (Settings, Devices) reached over ssh, their sessions copied here as they are written, an agent started there
   src/remote_files.rs        a remote computer's folders copied here as the files panel opens them, kept the same both ways; the tree's moves made there too
   src/browse.rs              a folder of any computer for the opening panel: what it holds, each one's size and when it was changed, in the order a person reads names; a new folder made there
   src/render_md.rs store.rs  model -> CommonMark on disk
@@ -45,6 +45,7 @@ crates/emaki-core/        everything without a window
 crates/file-core/         what files are, read and written, without a window: the studio's, the same in every product that shows them
 crates/file-view/         what shows a file and lets it be written in: the panes, the tools, the rendered editor, the widgets; its own docs/ (the studio's)
 crates/file-browser/      the panel that asks for a folder or files (the studio's)
+crates/settings-panel/    what the settings are built from: the measures, the group, the row, the field, the plan of the sections (the studio's)
 crates/copilot/           the person's own AI asked a small question: what comes next in a file, an explanation, a label (the studio's; its README.md)
 crates/icons/             the icons, and how some of them move (the studio's)
 crates/cursors/           the studio's cursors, the same crate in every product that has them (`docs/design.md`, Cursors)

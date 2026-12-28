@@ -1737,11 +1737,11 @@ impl Workbench {
             None => steps.push(quiet(t("Looking at how this machine signs in…").into()).into_any_element()),
             Some(a) if a.github() && !a.ssh && there.is_some() => {
                 let computer = there.as_ref().map(|r| r.name.clone()).unwrap_or_default();
-                let open = small_pill("gate-remote", "icons/devices.svg", t("Open Connected Devices"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
+                let open = small_pill("gate-remote", "icons/devices.svg", t("Open Devices"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.open_settings(Some("remote"), cx);
+                    this.open_settings(Some("devices"), cx);
                 }));
-                steps.push(step(1, t("Sign in to GitHub there"), vec![quiet(tf("This repository is on {computer}, where git cannot use the keychain over ssh. Press the GitHub mark beside {computer} in Settings, Connected Devices, then check again.", &[("computer", &computer)])).into_any_element(), h_flex().child(open).into_any_element()]).into_any_element());
+                steps.push(step(1, t("Sign in to GitHub there"), vec![quiet(tf("This repository is on {computer}, where git cannot use the keychain over ssh. Press the GitHub mark beside {computer} in Settings, Devices, then check again.", &[("computer", &computer)])).into_any_element(), h_flex().child(open).into_any_element()]).into_any_element());
             }
             Some(a) if !a.github() => {
                 steps.push(prose(tf("This repository is on {host}. Sign git in to it the way {host} documents, then check again.", &[("host", &host)])).into_any_element());

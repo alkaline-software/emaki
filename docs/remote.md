@@ -1,6 +1,6 @@
 # Working remotely
 
-About developing Emaki from a session on another computer, for any two computers: the person sits at one, **the person's computer**, while Claude Code runs on the other, **the remote**, reached through Emaki's Connected Devices. Either may be changed for another at any time, and nothing here belongs to one pair. What Connected Devices does for everyone is in `docs/core.md` (other computers) and `docs/window.md` (its settings page); this is how this repository is worked on that way.
+About developing Emaki from a session on another computer, for any two computers: the person sits at one, **the person's computer**, while Claude Code runs on the other, **the remote**, reached through Emaki's Devices. Either may be changed for another at any time, and nothing here belongs to one pair. What Devices does for everyone is in `docs/core.md` (other computers) and `docs/window.md` (its settings page); this is how this repository is worked on that way.
 
 ## Rules
 
@@ -16,7 +16,7 @@ ssh goes both ways, and each way is set up on its own:
 
 | Way | What it is for | Set up by | Kept in |
 |---|---|---|---|
-| The person's computer → the remote | Connected Devices: the remote's sessions, an agent started there, its files | Emaki, when the remote is added in Connected Devices | the remote's `~/.ssh/authorized_keys` (the person's computer's key); the person's computer's `~/.ssh/known_hosts` (the remote's host key) |
+| The person's computer → the remote | Devices: the remote's sessions, an agent started there, its files | Emaki, when the remote is added in Devices | the remote's `~/.ssh/authorized_keys` (the person's computer's key); the person's computer's `~/.ssh/known_hosts` (the remote's host key) |
 | The remote → the person's computer | `scripts/remote-build.R`: the changes, the build and the relaunch sent there; probe copies run there | hand, once a pair (below) | the person's computer's `~/.ssh/authorized_keys` (the remote's key); the remote's `~/.ssh/known_hosts` (the person's computer's host key, under each way to it) |
 
 Emaki writes the first way's two entries itself (`docs/core.md`: `install_key`, `StrictHostKeyChecking=accept-new`), and nothing in the app needs the second. The second is for developing Emaki alone, and a new pair, or a pair with either computer changed, has none of it.
@@ -25,8 +25,8 @@ Emaki writes the first way's two entries itself (`docs/core.md`: `install_key`, 
 
 On a new pair, or when either computer has been changed for another:
 
-1. **Remote Login on the person's computer.** Connected Devices shows it, under Other computer → This computer, with its address; on a Mac it is System Settings › General › Sharing › Remote Login.
-2. **A key on the remote.** `ls ~/.ssh/id_ed25519.pub` there; with none, `ssh-keygen -t ed25519` (a remote added in Connected Devices from another computer may have none of its own).
+1. **Remote Login on the person's computer.** Devices shows it, under Other computer → This computer, with its address; on a Mac it is System Settings › General › Sharing › Remote Login.
+2. **A key on the remote.** `ls ~/.ssh/id_ed25519.pub` there; with none, `ssh-keygen -t ed25519` (a remote added in Devices from another computer may have none of its own).
 3. **The remote's key in the person's computer's `authorized_keys`.** From the remote, `ssh-copy-id <user>@<the person's computer>`, the person's password typed once; or the line in the remote's `~/.ssh/id_ed25519.pub` added by hand to `~/.ssh/authorized_keys` on the person's computer.
 4. **The person's computer's host key on the remote**, under each way the remote may reach it (Trust, below). The first time there is no way already trusted: compare the fingerprint `ssh-keyscan` gets from the remote with the one the person's computer shows at its own screen, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 5. **Check**, from the remote, each way: `ssh -o BatchMode=yes <way> hostname`, then `Rscript scripts/remote-build.R --send`.
@@ -39,8 +39,8 @@ What each failure says is missing:
 
 ### When a computer is changed
 
-- **A new person's computer:** steps 1 to 5 for it. Its host key is new: on the remote, take the old computer's entries out of `known_hosts` (`ssh-keygen -R <way>` for each way it had) before trusting the new one under them, or ssh refuses the way as a changed key. In Connected Devices on the new computer, add the remote again.
-- **A new remote:** add it in Connected Devices on the person's computer, which lets the person's computer in there, then steps 2 to 5 on it. The old remote's key can be taken out of the person's computer's `authorized_keys`.
+- **A new person's computer:** steps 1 to 5 for it. Its host key is new: on the remote, take the old computer's entries out of `known_hosts` (`ssh-keygen -R <way>` for each way it had) before trusting the new one under them, or ssh refuses the way as a changed key. In Devices on the new computer, add the remote again.
+- **A new remote:** add it in Devices on the person's computer, which lets the person's computer in there, then steps 2 to 5 on it. The old remote's key can be taken out of the person's computer's `authorized_keys`.
 
 ## Which computer is which
 

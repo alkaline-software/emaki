@@ -66,7 +66,7 @@ The accent on a wash of itself. `md_view` sets the letters to `theme.link` and `
 
 ## The faces
 
-Fifteen (`fonts.rs`), chosen in Settings, Text, Fonts, where each is a tile drawn in itself, with a face of the system's beside them in each kind (Custom faces, below):
+Fifteen (`fonts.rs`), chosen in Settings, Fonts, where each is a tile drawn in itself, with a face of the system's beside them in each kind (Custom faces, below):
 
 - **Carried are the faces a new install is drawn with**: Source Serif, JetBrains Mono, the shell's signs, the math's and the wordmark's. Every other is a pack of the studio's (`emaki_core::faces`, `packs.rs`, written by the standards' `scripts/font-packs.R`), fetched at its tile's press, or at the launch that finds it chosen and not here (`fonts::wanted`, `fetch_chosen`), kept in `~/.alkaline/emaki/fonts/<key>/` and read from there (`add_fetched`). Until it is here its row's first face stands in for it, or the system's behind the chat font (`ready`). Auto's Chinese face, which is large, is fetched unasked only where the person reads Chinese (`i18n::reads_chinese`).
 - **The chat font**, one of eight (`app.chat_font`): the serifs Source Serif, Literata, Newsreader and Lora, and the sans serifs Source Sans, Inter, IBM Plex Sans and Geist. The first serif to begin with; the first of a kind is that kind's default wherever one is wanted. A file that says `serif` or `sans`, from when there were two, gets the first of each. Or a ninth, `custom`, a face of the system's (`app.chat_custom`). Whether it is a serif, which says whether the system's serif or sans serif CJK faces stand behind it, is the class its family says it is of (`fonts::is_serif_face`).
@@ -96,7 +96,7 @@ The window also sets `driver.default_mode` and `driver.default_model`. The termi
 
 ## The picture and the name
 
-The person is one for every app of the studio, in `~/.alkaline/you/` (`emaki_core::you`, the standards' `docs/you.md`): the first two rows of Settings, Appearance.
+The person is one for every app of the studio, in `~/.alkaline/you/` (`emaki_core::you`, the standards' `docs/you.md`): the first two rows of Settings, General.
 
 - `set_picture` cuts and keeps the picture off the window's thread, and `set_name` the name at each change. `see_you` reads them again as the window comes to the front, since another app may have changed them.
 - What Emaki kept by itself (`app.user_name`, `app.avatar`) was handed over once (`you_taken`). The two stay in `config.json` as they were, for an older Emaki beside this one.
@@ -107,5 +107,5 @@ The person is one for every app of the studio, in `~/.alkaline/you/` (`emaki_cor
 
 ## Probing
 
-- `EMAKI_SETTINGS=appearance` opens the settings window on that section. A scratch `config.json` under `EMAKI_HOME` sets a picture and a name.
+- `EMAKI_SETTINGS=general` opens the settings window on that section. A scratch `config.json` under `EMAKI_HOME` sets a picture and a name.
 - A `mouseMoved` event posted to the pid moves gpui's hover, so a hover state (the Remove pill) is one event and an `EMAKI_SHOT` away.

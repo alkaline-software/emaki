@@ -7287,7 +7287,7 @@ impl Workbench {
             // shortcutkey:cmd-shift-e).
             t if t.starts_with("shortcut:") => {
                 if let Some(c) = crate::shortcuts::command(&t["shortcut:".len()..]) {
-                    self.open_settings(Some(if c.editor { "editor" } else { "window" }), cx);
+                    self.open_settings(Some(crate::shortcuts::page_of(c)), cx);
                     self.shortcut_rec = Some(c.id);
                 }
             }
@@ -7298,7 +7298,7 @@ impl Workbench {
                     });
                 }
             }
-            // Settings, Connected Devices: a saved computer's name written
+            // Settings, Devices: a saved computer's name written
             // in its row, as a double click on it begins (remotename:<id>);
             // shortcutkey: types in it.
             t if t.starts_with("remotename:") => {

@@ -149,7 +149,7 @@ impl file_view::Host for Emaki {
         (!crate::beside::on()).then_some(|cx: &mut App| {
             cx.defer(|cx| {
                 crate::in_main(cx, |w, _, cx| {
-                    w.open_settings(Some("fonts"), cx);
+                    w.open_settings(Some("faces"), cx);
                     w.settings_to_foot();
                 })
             })

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 # The studio's shared crates are the same folder in every product, written in the standards and copied (`docs/components.md` there).
-members = ["crates/emaki-core", "crates/emaki-app", "crates/file-browser", "crates/file-core", "crates/file-view", "crates/icons", "crates/cursors", "crates/copilot"]
+members = ["crates/emaki-core", "crates/emaki-app", "crates/file-browser", "crates/settings-panel", "crates/file-core", "crates/file-view", "crates/icons", "crates/cursors", "crates/copilot"]
 # The vendored toolkit is a workspace of its own; see vendor/gpui-component/UPSTREAM.md.
 exclude = ["vendor"]
 

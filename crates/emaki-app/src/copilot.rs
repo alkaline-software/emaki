@@ -1,4 +1,4 @@
-//! What comes next as a person writes in a file, from the AI they have: the studio's copilot (`crates/copilot`) set by the settings and handed to the files' panes (`file_view::suggest`). Its processes are those the explanations and the outline are asked of (`explain::pool`), and its model is the one chosen beside them in Settings, Model calls.
+//! What comes next as a person writes in a file, from the AI they have: the studio's copilot (`crates/copilot`) set by the settings and handed to the files' panes (`file_view::suggest`). Its processes are those the explanations and the outline are asked of (`explain::pool`), and its model is the one chosen in Settings, Agents.
 
 use std::path::Path;
 use std::rc::Rc;

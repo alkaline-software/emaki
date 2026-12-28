@@ -88,7 +88,7 @@ impl Workbench {
     /// A step done as the person's own hand does it, with no draw asked for
     /// (`docs/probing.md`, What a press leaves undrawn): `move`, `click`,
     /// `double`, `right` and `drag` at places in points, `key`, `shot` (a
-    /// picture as the window stands), `fresh` (the window drawn anew),
+    /// picture as the window stands), `fresh` (the window drawn anew), `size`,
     /// `cursor` (which one is under the pointer, printed with a label) and
     /// `in:settings` or `in:main`, whose window the rest are for.
     fn probe_real(&mut self, what: &str, cx: &mut Context<Self>) {
@@ -153,6 +153,8 @@ impl Workbench {
                         }
                     }
                     "fresh" => window.refresh(),
+                    // The window as large as a person drags it.
+                    "size" => window.resize(size(at(0).x, at(0).y)),
                     // What the pointer looks like where `move` put it.
                     "cursor" => {
                         let style = window.cursor_style_now();

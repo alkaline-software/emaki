@@ -13,6 +13,30 @@ use file_view::reader;
 
 pub(crate) use file_view::shortcuts::{caps, changed, command, groups, held, keyed, keys_of, recorded, same, set_chosen, signs, Command, Group};
 
+/// The page of Settings, Shortcuts, a command is on: the editor's, else the
+/// window's own, or a file's and a PDF's, which the four groups together did
+/// not leave unscrolled.
+pub(crate) fn page_of(c: &Command) -> &'static str {
+    let of_window = |g: &Group| g.1.iter().any(|w| w.id == c.id);
+    match () {
+        _ if c.editor => "editor",
+        _ if WINDOW[..OF_WINDOW].iter().any(of_window) => "window",
+        _ => "file",
+    }
+}
+
+/// The groups on a page of Settings, Shortcuts.
+pub(crate) fn on_page(page: &str) -> &'static [Group] {
+    match page {
+        "editor" => groups(true),
+        "file" => &groups(false)[OF_WINDOW..],
+        _ => &groups(false)[..OF_WINDOW],
+    }
+}
+
+/// How many of the window's groups are its own: the rest are a file's.
+const OF_WINDOW: usize = 2;
+
 /// The window's commands, in four groups.
 static WINDOW: [Group; 4] = [
     (

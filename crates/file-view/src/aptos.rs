@@ -1,9 +1,10 @@
-//! Aptos in a product's settings: a row with the face, whether it is here,
-//! and a press that has it from Microsoft (`file_core::aptos`). Its terms are
-//! shown as the file brings them, and it is installed once they are agreed
-//! to. With Office on the machine it is read from inside Office and the row
-//! says so. Under it a row has the open faces that stand in for Office's
-//! others (`file_core::look_alikes`).
+//! Office's faces in a product's settings, one row: Aptos, which a press has
+//! from Microsoft (`file_core::aptos`), and the open faces that stand in for
+//! Office's others (`file_core::look_alikes`). Each is a pill as wide as the
+//! other, how much comes in its tooltip, until it is here, and then its name
+//! with a tick, in the same room. Aptos's terms are shown as the file brings them,
+//! and it is installed once they are agreed to. With Office on the machine it
+//! is read from inside Office.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -16,7 +17,13 @@ use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 
 use crate::i18n::{t, tf};
-use crate::widgets::{choice_pill, float_shadow, next_frame, run, small_pill, tip, MENU_IN, Press};
+use crate::widgets::{choice_pill, float_shadow, lively, next_frame, run, tip, Lights as _, MENU_IN, Press};
+
+/// Both pills with what is between them are as wide as the widest control of a
+/// settings page (`settings_panel::CONTROL_W`), so they end and begin where
+/// the others do.
+const PILL: Pixels = px(162.);
+const APART: Pixels = px(12.);
 
 enum State {
     Rest,
@@ -192,45 +199,32 @@ impl Render for Aptos {
             crate::office_faces::bring(["Aptos"], crate::office_faces::For::Sheet);
             crate::office_faces::read_in(cx);
         }
-        let said = |words: &str| h_flex().gap(px(5.)).text_size(px(12.5)).text_color(theme.muted_foreground).child(Icon::default().path("icons/check.svg").with_size(px(13.))).child(words.to_string()).into_any_element();
-        let load = |words: String, off: bool| small_pill("aptos-fetch", "icons/download.svg", words, Press::Quiet, off, &theme).h(px(28.));
-        let size = format!("{:.1} MB", file_core::aptos::BYTES as f64 / 1e6);
-        let side = match &self.state {
-            _ if here => said(t("Installed")),
-            _ if office => said(t("Comes with Office")),
-            State::Coming(came) => {
-                let part = came.load(Ordering::Relaxed) * 100 / file_core::aptos::BYTES;
-                load(tf("Downloading… {percent}%", &[("percent", &part.min(100))]), true).into_any_element()
-            }
-            State::Failed(why) => {
-                let why = why.clone();
-                h_flex()
-                    .gap(px(8.))
-                    .child(div().id("aptos-failed").text_size(px(12.5)).text_color(theme.danger).managed_tooltip(move |window, cx| tip(why.clone(), window, cx)).child(t("Download failed")))
-                    // Where the file is no longer the one known, Microsoft's own page has it.
-                    .child(small_pill("aptos-page", "icons/external-link.svg", "microsoft.com", Press::Quiet, false, &theme).h(px(28.)).on_click(|_, _, cx| cx.open_url(file_core::aptos::PAGE)))
-                    .child(load(tf("Download {size}", &[("size", &size)]), false).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
-                    .into_any_element()
-            }
-            State::Rest | State::Terms(..) => load(tf("Download {size}", &[("size", &size)]), false).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))).into_any_element(),
+        let aptos = match &self.state {
+            _ if here => tick("aptos-here", "Aptos".into(), t("Installed"), &theme),
+            _ if office => tick("aptos-here", "Aptos".into(), t("Comes with Office"), &theme),
+            state => pill("aptos-fetch", "Aptos", None, state, file_core::aptos::BYTES, &theme).when(!matches!(state, State::Coming(_)), |d| d.on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx)))).into_any_element(),
         };
-        let open_here = file_core::look_alikes::folder().is_some();
-        let open_size = format!("{:.1} MB", file_core::look_alikes::BYTES as f64 / 1e6);
-        let open_load = |words: String, off: bool| small_pill("look-alikes-fetch", "icons/download.svg", words, Press::Quiet, off, &theme).h(px(28.));
-        let open_side = match &self.open {
-            _ if open_here => said(t("Installed")),
-            State::Coming(came) => open_load(tf("Downloading… {percent}%", &[("percent", &(came.load(Ordering::Relaxed) * 100 / file_core::look_alikes::BYTES).min(100))]), true).into_any_element(),
-            State::Failed(why) => {
-                let why = why.clone();
-                h_flex()
-                    .gap(px(8.))
-                    .child(div().id("look-alikes-failed").text_size(px(12.5)).text_color(theme.danger).managed_tooltip(move |window, cx| tip(why.clone(), window, cx)).child(t("Download failed")))
-                    .child(open_load(tf("Download {size}", &[("size", &open_size)]), false).on_click(cx.listener(|this, _, _, cx| this.fetch_open(cx))))
-                    .into_any_element()
-            }
-            _ => open_load(tf("Download {size}", &[("size", &open_size)]), false).on_click(cx.listener(|this, _, _, cx| this.fetch_open(cx))).into_any_element(),
+        let open = match &self.open {
+            _ if file_core::look_alikes::folder().is_some() => tick("look-alikes-here", t("Stand-ins").into(), t("Stand-ins for Other Office Fonts"), &theme),
+            state => pill("look-alikes-fetch", t("Stand-ins"), Some(t("Stand-ins for Other Office Fonts")), state, file_core::look_alikes::BYTES, &theme).when(!matches!(state, State::Coming(_)), |d| d.on_click(cx.listener(|this, _, _, cx| this.fetch_open(cx)))).into_any_element(),
         };
-        let row = || h_flex().w_full().min_h(px(44.)).px(px(14.)).gap(px(12.)).justify_between();
+        // Where the file is no longer the one known, Microsoft's own page has it.
+        let page = matches!(self.state, State::Failed(_)).then(|| {
+            let id = "aptos-page";
+            div()
+                .id(id)
+                .size(px(28.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .lights(id, theme.foreground.opacity(0.06))
+                .managed_tooltip(|window, cx| tip("microsoft.com", window, cx))
+                .on_click(|_, _, cx| cx.open_url(file_core::aptos::PAGE))
+                .child(Icon::default().path(lively(id, "icons/external-link.svg")).with_size(px(14.)))
+        });
         let terms = match &self.state {
             State::Terms(words, since) => {
                 let (words, since) = (words.clone(), *since);
@@ -238,10 +232,70 @@ impl Render for Aptos {
             }
             _ => None,
         };
-        v_flex()
+        h_flex()
             .w_full()
-            .child(row().child(div().text_size(px(13.)).when(here || office, |d| d.font_family("Aptos")).child("Aptos")).child(side))
-            .child(row().border_t_1().border_color(theme.border).child(div().text_size(px(13.)).child(t("Stand-ins for Other Office Fonts"))).child(open_side))
+            .min_h(px(46.))
+            .px(px(14.))
+            .py(px(8.))
+            .gap(APART)
+            .items_center()
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(t("Office fonts")))
+            .children(page)
+            .child(aptos)
+            .child(open)
             .children(terms)
     }
+}
+
+/// A face that is here: its name and a tick, ending where its pill did.
+fn tick(id: &'static str, name: SharedString, whence: &str, theme: &gpui_component::Theme) -> AnyElement {
+    let whence = SharedString::from(whence.to_string());
+    let own = name == "Aptos";
+    h_flex()
+        .w(PILL)
+        .h(px(28.))
+        .flex_shrink_0()
+        .justify_end()
+        .child(
+            h_flex()
+                .id(id)
+                .gap(px(6.))
+                .items_center()
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .managed_tooltip(move |window, cx| tip(whence.clone(), window, cx))
+                .child(Icon::default().path("icons/check.svg").with_size(px(13.)))
+                .child(div().when(own, |d| d.font_family("Aptos")).child(name)),
+        )
+        .into_any_element()
+}
+
+/// A face to be had: its name, then how far it is with a line along the pill's
+/// foot, or a warning where it did not come, and a press tries again. What it
+/// is, how much comes and why it did not are in the tooltip. One width in
+/// every state.
+fn pill(id: &'static str, name: &str, about: Option<&str>, state: &State, bytes: u64, theme: &gpui_component::Theme) -> Stateful<Div> {
+    let came = match state {
+        State::Coming(came) => Some((came.load(Ordering::Relaxed) as f32 / bytes.max(1) as f32).clamp(0., 1.)),
+        _ => None,
+    };
+    let (icon, said) = match (came, state) {
+        (Some(part), _) => ("icons/download.svg", tf("Downloading… {percent}%", &[("percent", &((part * 100.) as u32))])),
+        (None, State::Failed(why)) => ("icons/triangle-alert.svg", format!("{}\n{why}", t("Download failed"))),
+        _ => {
+            let size = tf("Download {size}", &[("size", &format!("{:.1} MB", bytes as f64 / 1e6))]);
+            ("icons/download.svg", about.map_or(size.clone(), |about| format!("{about}\n{size}")))
+        }
+    };
+    let words = match came {
+        Some(part) => format!("{name}  {}%", (part * 100.) as u32),
+        None => name.to_string(),
+    };
+    choice_pill(id, icon, words, Press::Quiet, false, theme)
+        .w(PILL)
+        .justify_center()
+        .relative()
+        .overflow_hidden()
+        .managed_tooltip(move |window, cx| tip(said.clone(), window, cx))
+        .when_some(came, |d, came| d.cursor_default().child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(came.max(0.02))).bg(theme.primary)))
 }

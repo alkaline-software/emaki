@@ -918,7 +918,7 @@ pub fn moved(from: &Path, to: &Path, local: impl FnOnce() -> Result<(), String>)
     }
     match (a, b) {
         (Some((ia, pa)), Some((ib, pb))) if ia == ib => {
-            let e = engine(&ia).ok_or("that computer is not in Settings, Connected Devices")?;
+            let e = engine(&ia).ok_or("that computer is not in Settings, Devices")?;
             let _held = lock(&e.moving);
             let script = format!("[ -e {b} ] && {{ echo 'already there' >&2; exit 3; }}; mkdir -p {d} && mv {a} {b}", a = sh_quote(&pa), b = sh_quote(&pb), d = sh_quote(&parent_of(&pb)));
             remote::run(&e.now(), &script, Duration::from_secs(60))?;
@@ -936,7 +936,7 @@ pub fn moved(from: &Path, to: &Path, local: impl FnOnce() -> Result<(), String>)
         }
         (Some(_), Some(_)) => Err("a file cannot be moved from one computer to another".into()),
         (Some((id, path)), None) => {
-            let e = engine(&id).ok_or("that computer is not in Settings, Connected Devices")?;
+            let e = engine(&id).ok_or("that computer is not in Settings, Devices")?;
             let _held = lock(&e.moving);
             let out = remote::run(&e.now(), &format!("p={}\n{TRASH}", sh_quote(&path)), Duration::from_secs(60))?;
             let there = out.trim().to_string();
@@ -955,7 +955,7 @@ pub fn moved(from: &Path, to: &Path, local: impl FnOnce() -> Result<(), String>)
             Ok(())
         }
         (None, Some((id, path))) => {
-            let e = engine(&id).ok_or("that computer is not in Settings, Connected Devices")?;
+            let e = engine(&id).ok_or("that computer is not in Settings, Devices")?;
             let _held = lock(&e.moving);
             let back = lock(&e.state).held.remove(from);
             local()?;

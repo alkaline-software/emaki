@@ -1,0 +1,13 @@
+[package]
+name = "settings-panel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "What the settings of every product are built from: their size, their sections in order, and their groups and rows."
+
+# This crate is the same in every product: it is written in the standards'
+# template and copied from there (docs/components.md of the standards).
+[dependencies]
+gpui = "0.3.0"
+gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }

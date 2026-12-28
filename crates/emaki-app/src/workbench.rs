@@ -29,7 +29,7 @@ use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Disableable as _, Placement, Sizable as _};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Placement, Sizable as _};
 
 use crate::ui_state::{Rect, UiState};
 use emaki_core::adapters;
@@ -47,7 +47,6 @@ use crate::format::{day, elapsed_since, now_secs, stamp};
 use crate::hub::{Hub, HubEvent, UpdateEvent};
 use crate::i18n::{count, phrase, t, tf};
 use emaki_core::update::{self, UpdateState};
-use gpui_component::checkbox::Checkbox;
 
 mod away;
 mod export_talk;
@@ -59,7 +58,6 @@ pub(crate) use settings::typed_look;
 mod tray;
 pub(crate) use away::answer_presses;
 pub use settings::SETTINGS_CONTEXT;
-pub(crate) use settings::{passing, Said, NOTE_FADE};
 
 actions!(emaki, [ReopenTab, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFileAs, TermTab, TermBackTab, TermClear, TermNewTab]);
 
@@ -835,17 +833,19 @@ const YOUR_TURN_FOR: f64 = 1800.;
 /// part 0.
 pub(crate) const SELECT_CONVERSATION: u64 = 1;
 pub(crate) const SELECT_FILE: u64 = 2;
-/// The settings panel's sections, in rail order: key, label, icon.
-pub const SETTINGS_SECTIONS: &[(&str, &str, &str)] = &[
-    ("appearance", phrase("Appearance"), "icons/palette.svg"),
-    ("text", phrase("Text"), "icons/a-large-small.svg"),
-    ("conversation", phrase("Conversation"), "icons/messages.svg"),
-    ("models", phrase("Model calls"), "icons/cpu.svg"),
-    ("sessions", phrase("New sessions"), "icons/message-plus.svg"),
-    ("panels", phrase("Panels"), "icons/layout-dashboard.svg"),
+/// The settings' sections, in rail order: key, label, icon. What every
+/// product of the studio has is the same in all of them
+/// (`settings_panel::amiss`), and Emaki's own stand between Files and
+/// Shortcuts.
+pub const SETTINGS_SECTIONS: &[settings_panel::Section] = &[
+    ("general", phrase("General"), "icons/settings.svg"),
+    ("fonts", phrase("Fonts"), "icons/typography.svg"),
+    ("writing", phrase("Writing"), "icons/pencil.svg"),
     ("files", phrase("Files"), "icons/files.svg"),
+    ("conversation", phrase("Conversation"), "icons/messages.svg"),
+    ("agents", phrase("Agents"), "icons/sparkles.svg"),
     ("terminal", phrase("Terminal"), "icons/terminal.svg"),
-    ("remote", phrase("Connected Devices"), "icons/devices.svg"),
+    ("devices", phrase("Devices"), "icons/devices.svg"),
     ("shortcuts", phrase("Shortcuts"), "icons/keyboard.svg"),
     ("about", phrase("About"), "icons/info.svg"),
 ];
@@ -853,13 +853,18 @@ pub const SETTINGS_SECTIONS: &[(&str, &str, &str)] = &[
 /// right of the section's name: the section, and its pages, key and
 /// label, the first the one it opens on.
 pub const SETTINGS_PAGES: &[(&str, &[(&str, &str)])] = &[
-    ("text", &[("fonts", phrase("Fonts")), ("size", phrase("Size"))]),
-    ("shortcuts", &[("window", phrase("Window")), ("editor", phrase("Raw editor"))]),
+    ("fonts", &[("faces", phrase("Fonts")), ("size", phrase("Size"))]),
+    ("shortcuts", &[("window", phrase("Window")), ("file", phrase("Files")), ("editor", phrase("Editor"))]),
 ];
 
+/// The names sections had until v0.8.4, each with where its rows went.
+const SETTINGS_ONCE: &[(&str, &str)] = &[("appearance", "general"), ("text", "fonts"), ("models", "agents"), ("sessions", "agents"), ("panels", "conversation"), ("remote", "devices"), ("updates", "about")];
+
 /// The section a name stands for, and the page in it when it names a
-/// page: `size` is Text's Size page.
+/// page: `size` is Fonts' Size page. A name a section had once leads to
+/// where its rows went.
 pub fn settings_place(name: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let name = SETTINGS_ONCE.iter().find(|(once, _)| *once == name).map_or(name, |(_, now)| now);
     if let Some((k, _, _)) = SETTINGS_SECTIONS.iter().find(|(k, _, _)| *k == name) {
         return Some((k, None));
     }
@@ -969,7 +974,7 @@ fn without_number(words: &str) -> String {
     format!("{head}{}", tail.strip_prefix(')').unwrap_or(tail))
 }
 
-/// The two of a side's choice in Settings, Panels, in the order they
+/// The two of a side's choice in Settings, Conversation, in the order they
 /// stand from left to right, each by its icon and its name.
 pub(crate) fn side_pair(control: &str, key: &str) -> Option<[(&'static str, &'static str); 2]> {
     const FILES: (&str, &str) = ("icons/files.svg", phrase("Files"));
@@ -1517,9 +1522,9 @@ pub struct UpdateView {
     pub progress: Option<(u64, Option<u64>)>,
     pub installing: bool,
     pub install_error: String,
-    /// Where the line beside "Updates" is in its time (`settings::Said`);
+    /// Where the line beside "Updates" is in its time (`settings_panel::Said`);
     /// `New` again at each new answer.
-    pub said: std::cell::Cell<settings::Said>,
+    pub said: std::cell::Cell<settings_panel::Said>,
 }
 
 /// A tool body's scroll position and the wheel stroke in progress over it.
@@ -1967,16 +1972,16 @@ pub struct Workbench {
     pub(crate) rename_input: Entity<InputState>,
     /// The name's field in the settings, made with their window.
     name_input: Option<Entity<InputState>>,
-    /// Settings, Connected Devices: the address and the password of a computer being
+    /// Settings, Devices: the address and the password of a computer being
     /// added, made with the settings window as the name's field is.
     pub(crate) remote_input: Option<Entity<InputState>>,
-    /// Settings, Connected Devices: the code a remote's sign-in page shows,
+    /// Settings, Devices: the code a remote's sign-in page shows,
     /// typed here (`remote_sign_in`).
     pub(crate) remote_code: Option<Entity<InputState>>,
     /// The sign-in of Claude Code on a remote, from here, while it goes
     /// and a moment after.
     pub(crate) remote_login: Option<settings::RemoteLogin>,
-    /// When Connected Devices last asked each remote's agents whether they
+    /// When Devices last asked each remote's agents whether they
     /// are signed in, and whether it is asking now (`sign_check`).
     pub(crate) sign_checks: HashMap<String, (Instant, bool)>,
     /// `EMAKI_GO=remotecode:<code>`: typed and handed in at the settings
@@ -2004,7 +2009,7 @@ pub struct Workbench {
     /// it, and since when.
     pub(crate) remote_confirm: Option<(String, Instant)>,
     /// The saved computer whose name is being written, in its row, and
-    /// the field it is written in (Settings, Connected Devices).
+    /// the field it is written in (Settings, Devices).
     pub(crate) remote_naming: Option<String>,
     pub(crate) remote_name: Option<Entity<InputState>>,
     /// The saved computers' list, scrolled inside its card.
@@ -2021,10 +2026,10 @@ pub struct Workbench {
     /// by its id ("" for this one): the color before the last change,
     /// the color now, and the change's number (`side_stack`).
     side_tint: std::cell::RefCell<HashMap<String, (Option<Hsla>, Option<Hsla>, Glide)>>,
-    /// This computer as another reaches it, asked when Connected Devices shows.
+    /// This computer as another reaches it, asked when Devices shows.
     pub(crate) here: Option<emaki_core::remote::Here>,
     pub(crate) here_asked: Option<Instant>,
-    /// A value just copied from Connected Devices, and when: its button says so.
+    /// A value just copied from Devices, and when: its button says so.
     pub(crate) here_copied: Option<(String, Instant)>,
     /// Text Size's fields, a place each, made with the settings window.
     size_inputs: Vec<(&'static str, Entity<InputState>)>,
@@ -3650,7 +3655,7 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
                     .on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
-                        this.open_settings(Some("appearance"), cx);
+                        this.open_settings(Some("general"), cx);
                     })),
             );
         Some(rail.into_any_element())
@@ -4944,7 +4949,7 @@ impl Workbench {
             .detach();
         }
         let asked = std::env::var("EMAKI_SETTINGS").ok().and_then(|v| settings_place(&v));
-        let settings_section = asked.map(|(s, _)| s).unwrap_or("appearance");
+        let settings_section = asked.map(|(s, _)| s).unwrap_or("general");
         let settings_pages: HashMap<&'static str, &'static str> = asked.and_then(|(s, p)| Some((s, p?))).into_iter().collect();
         let page = match std::env::var("EMAKI_PAGE").as_deref() {
             Ok("sessions") => Page::Sessions,
@@ -6396,7 +6401,7 @@ impl Workbench {
         match ev {
             UpdateEvent::Checking => {
                 self.update.checking = true;
-                self.update.said.set(settings::Said::New);
+                self.update.said.set(settings_panel::Said::New);
             }
             UpdateEvent::UpToDate { latest } => {
                 self.update.checking = false;
@@ -6438,7 +6443,7 @@ impl Workbench {
         }
         // What the line beside "Updates" says changed: it stands its time
         // again from when it is drawn.
-        self.update.said.set(settings::Said::New);
+        self.update.said.set(settings_panel::Said::New);
         cx.notify();
     }
 
@@ -7565,7 +7570,7 @@ impl Workbench {
             Some("pick:model") => self.pick_toggle(PickFor::Model, cx),
             // Open a Project's folder picker.
             Some("picker") => self.picker_open(cx),
-            // Settings, Files, the pinned folders' Reset.
+            // Settings, General, the pinned folders' Reset.
             Some("pinreset") => file_browser::places_reset(cx),
             Some("panel:attach") => self.pick_files(cx),
             // The appearance for this run only, as the settings' shots set it.
@@ -7582,8 +7587,14 @@ impl Workbench {
             }
             Some("pick:default-mode") => self.pick_toggle(PickFor::DefaultMode, cx),
             // The settings window on a section, and the list of one of
-            // New sessions' fields opened there.
-            Some(t) if t.starts_with("settings:") => self.open_settings(SETTINGS_SECTIONS.iter().map(|(k, _, _)| *k).find(|k| *k == &t["settings:".len()..]), cx),
+            // the new sessions' fields opened there; whose they are.
+            Some(t) if t.starts_with("setagent:") => {
+                if let Some(agent) = AgentId::parse(&t["setagent:".len()..]) {
+                    self.settings_agent = agent;
+                    cx.notify();
+                }
+            }
+            Some(t) if t.starts_with("settings:") => self.open_settings(Some(&t["settings:".len()..]), cx),
             Some(t) if t.starts_with("setpick:") => {
                 let agent = self.settings_agent;
                 let what = match (&t["setpick:".len()..], agent) {
@@ -7608,7 +7619,7 @@ impl Workbench {
             Some("pick:place") => self.pick_toggle(PickFor::Place, cx),
             // Connect's left saying it could not, as a failed connect does.
             Some("remotefailed") => self.remote_failed(cx),
-            // The bin on a saved computer's row, Settings open on Connected Devices.
+            // The bin on a saved computer's row, Settings open on Devices.
             Some(t) if t.starts_with("remoteremove:") => self.remote_confirm_ask(&t["remoteremove:".len()..], cx),
             Some(t) if t.starts_with("remotegone:") => self.remote_remove(&t["remotegone:".len()..], cx),
             Some(t) if t.starts_with("remoteway:") => {
@@ -7625,7 +7636,6 @@ impl Workbench {
                     }
                 }
             }
-            Some("settings:remote") => self.open_settings(Some("remote"), cx),
             // The agents page's own half: a harness's page or the one that
             // adds (harness:new), its fields as typed
             // (harness:fill:<name>,<command>,<folder>, + for a space), and
@@ -7684,7 +7694,7 @@ impl Workbench {
                     self.agent_mark_pressed(rest, Account::Agent(AgentId::ClaudeCode), cx);
                 }
             }
-            // In Settings, Text: the list of the system's faces for a
+            // In Settings, Fonts: the list of the system's faces for a
             // place (`fontlist:chat`, `cjk`, `mono`), words typed in its
             // search, and the face ↑ and ↓ are on chosen, as ↩ does.
             // `aptos:fetch`, `aptos:agree` and `aptos:refuse`, in the settings.
@@ -7816,7 +7826,7 @@ impl Workbench {
             Some(t) if t.starts_with("sideplace:") => {
                 let to = &t["sideplace:".len()..];
                 if to == ADD_PLACE {
-                    self.open_settings(Some("remote"), cx);
+                    self.open_settings(Some("devices"), cx);
                 } else {
                     self.side_place_go((to != "local").then(|| to.to_string()), cx)
                 }
@@ -9389,7 +9399,7 @@ impl Workbench {
         // A choice that fills takes the width it is given, the choices
         // sharing it: the settings' rows, whose controls start and end
         // together, and the languages, which stand under their entry.
-        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "file-browser" | "term-theme" | "term-cursor" | "files-side" | "outline-side");
+        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "file-browser" | "suggest-from" | "term-theme" | "term-cursor" | "files-side" | "outline-side");
         // The plate slides from where it stands to the choice, so a press
         // while it is on its way turns it with no jump, and a control drawn
         // anew later (its panel opened again) slides nothing.
@@ -9498,6 +9508,17 @@ impl Workbench {
                     // A language has its flag before its name, in its
                     // own colors.
                     .when_some(flag_of(control, key), |d, flag| d.gap(px(6.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
+                    // A terminal's cursor is drawn as it stands there.
+                    .when(control == "term-cursor", |d| {
+                        let ink = ink(SharedString::from(format!("{control}-{key}")), active, theme.muted_foreground, theme.foreground);
+                        let mark = div().rounded(px(1.)).bg(ink);
+                        let mark = match key {
+                            "block" => mark.w(px(7.)).h(px(13.)),
+                            "underline" => mark.w(px(8.)).h(px(2.)).mt(px(11.)),
+                            _ => mark.w(px(2.)).h(px(13.)),
+                        };
+                        d.gap(px(6.)).child(mark.flex_shrink_0())
+                    })
                     // Keys are drawn on their caps, and a pair of sides as
                     // the two in their order, each by its icon.
                     .map(|d| match side_pair(control, key) {
@@ -9874,7 +9895,7 @@ impl Workbench {
             return self.via_terminal(TerminalAction::Pick(pill), cx);
         }
         self.settings_agent = self.agent_now();
-        self.open_settings(Some("sessions"), cx);
+        self.open_settings(Some("agents"), cx);
     }
 
     /// A pill that opens a list of choices (`PickFor`). Where it is drawn
@@ -9891,44 +9912,31 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// `pick_pill` as a field in the settings, `h` tall: the choice at
-    /// its left and the mark of a list at its right. Its ground is the
-    /// muted shade, which stands on a card in both appearances.
-    fn settings_pick_h(&self, what: PickFor, id: &'static str, icon: &'static str, label: PillText, h: Pixels, cx: &Context<Self>) -> AnyElement {
+    /// `pick_pill` as a field in the settings: the choice at its left and
+    /// the mark of a list at its right, the studio's (`settings_panel::pick`).
+    fn settings_pick(&self, what: PickFor, id: &'static str, icon: &'static str, label: PillText, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let open = self.pick.as_ref().is_some_and(|p| p.what == what && p.in_settings);
-        let well = theme.muted;
-        let over = theme.muted_foreground.opacity(0.16);
+        let id = SharedString::from(format!("{id}-trigger"));
+        let on = if open { 1. } else { lit(&light(id.clone())) };
+        // A flag keeps its colors: it is a picture, not an icon.
+        let mark = if icon.starts_with("icons/flags/") { img(icon).w(px(17.)).h(px(12.)).flex_shrink_0().into_any_element() } else { Icon::default().path(icon).with_size(px(14.)).text_color(theme.muted_foreground).into_any_element() };
+        let field = match label.tint {
+            Tint::Plain => settings_panel::pick(Some(mark), label.value, on, theme),
+            // A choice with a color of its own keeps it: the words, in the
+            // fields' weight, in the room the field has for its own.
+            _ => {
+                let words = div().flex_1().min_w_0().truncate().child(tinted(&label.value, &label.tint).font_weight(FontWeight::NORMAL));
+                settings_panel::pick(None, "", on, theme).child(h_flex().absolute().left(px(10.)).right(px(31.)).top_0().bottom_0().gap(px(8.)).items_center().child(mark).child(words))
+            }
+        };
         div()
             .relative()
             .w_full()
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("{id}-trigger")))
-                    .h(h)
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(well)
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .when(open, |d| d.bg(over))
-                    .bg(toward(well, over, SharedString::from(format!("{id}-trigger")))).child(hover_layer(light(SharedString::from(format!("{id}-trigger")))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        swallow_click(window, cx);
-                        this.pick_toggle_in(what, true, cx);
-                    }))
-                    .relative()
-                    .map(|d| {
-                        // A flag keeps its colors: it is a picture, not an icon.
-                        let mark = if icon.starts_with("icons/flags/") { img(icon).w(px(17.)).h(px(12.)).flex_shrink_0().into_any_element() } else { Icon::default().path(icon).with_size(px(14.)).text_color(theme.muted_foreground).into_any_element() };
-                        // The pills' color, in the fields' weight.
-                        let words = div().min_w_0().truncate().child(tinted(&label.value, &label.tint).font_weight(FontWeight::NORMAL));
-                        let list = Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).text_color(theme.muted_foreground);
-                        d.child(mark).child(words.flex_1()).child(list)
-                    }),
-            )
+            .child(field.id(id.clone()).cursor_pointer().child(hover_layer(light(id))).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                swallow_click(window, cx);
+                this.pick_toggle_in(what, true, cx);
+            })))
             .child(self.pick_mark_in(what, true, cx))
             .into_any_element()
     }
@@ -10236,7 +10244,7 @@ impl Workbench {
             PickFor::PiModel(agent) => self.codex_next_set(agent, Pill::Model, key, cx),
             PickFor::PiEffort(agent) => self.codex_next_set(agent, Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
-            PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
+            PickFor::Place if key == ADD_PLACE => self.open_settings(Some("devices"), cx),
             PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
             PickFor::HelperCodex => self.set_helper_model(AgentId::Codex, key, cx),
@@ -12316,7 +12324,7 @@ impl Workbench {
         // connected again.
         if let Some(id) = r.remote_id().filter(|id| !emaki_core::remote::is_on(id)) {
             let name = remote_name(r.folder()).unwrap_or_else(|| id.to_string());
-            return ("", tf("{computer} is disconnected: connect it in Settings, Connected Devices", &[("computer", &name)]));
+            return ("", tf("{computer} is disconnected: connect it in Settings, Devices", &[("computer", &name)]));
         }
         // A terminal of our own behind the session: the message is typed
         // at its prompt. Asked before the registry, where its Claude Code
@@ -15101,7 +15109,7 @@ impl Workbench {
                     .managed_tooltip(|window, cx| crate::workbench::tip(t("Your picture and name"), window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
-                        this.open_settings(Some("appearance"), cx);
+                        this.open_settings(Some("general"), cx);
                     })),
             )
             .child(
@@ -15558,9 +15566,9 @@ impl Workbench {
         });
         let card = v_flex().mt(px(16.)).w_full().max_w(px(300.)).rounded(px(10.)).border_1().border_color(edge).bg(theme.foreground.opacity(0.03)).overflow_hidden().children(rows);
         // Its settings, under the ways whatever their number.
-        let settings = crate::branches::small_pill("side-remote-settings", "icons/devices.svg", t("Connected Devices"), Press::Quiet, false, theme).mt(px(12.)).on_click(cx.listener(|this, _, window, cx| {
+        let settings = crate::branches::small_pill("side-remote-settings", "icons/devices.svg", t("Devices"), Press::Quiet, false, theme).mt(px(12.)).on_click(cx.listener(|this, _, window, cx| {
             swallow_click(window, cx);
-            this.open_settings(Some("remote"), cx);
+            this.open_settings(Some("devices"), cx);
         }));
         v_flex()
             .flex_1()
@@ -22341,7 +22349,7 @@ impl Workbench {
     /// chosen is the sidebar's computer too: one choice, wherever it is
     /// made. Past the column's width they scroll sideways, fading at the
     /// side where more lies; the + at the row's right end stays there and
-    /// opens Settings on Connected Devices. A hairline under the row.
+    /// opens Settings on Devices. A hairline under the row.
     fn home_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
@@ -22409,10 +22417,10 @@ impl Workbench {
             .justify_center()
             .cursor_pointer()
             .lights("home-tab-add", hover)
-            .managed_tooltip(|window, cx| tip(t("Connected Devices"), window, cx))
+            .managed_tooltip(|window, cx| tip(t("Devices"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                this.open_settings(Some("remote"), cx);
+                this.open_settings(Some("devices"), cx);
             }))
             .child(Icon::default().path(OPEN_ICON).with_size(px(14.)).text_color(theme.muted_foreground));
         h_flex().mt(px(24.)).w_full().items_center().gap(px(6.)).border_b_1().border_color(theme.border).child(strip).child(add).into_any_element()

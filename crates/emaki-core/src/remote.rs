@@ -1,4 +1,4 @@
-//! Connected Devices (Settings): other computers whose sessions this window lists,
+//! Devices (Settings): other computers whose sessions this window lists,
 //! reads and runs, over ssh. Each is a `Remote` here. Nothing of Emaki's is installed there; it needs the
 //! system's ssh server (Remote Login on a Mac), a key this computer signs
 //! in with, and the agents themselves.
@@ -1221,7 +1221,7 @@ exit "$s""#;
 
 fn agent_script(folder: &str, program: &str, args: &[String], env: &[(&str, &str)], start: Start) -> Result<(Remote, String), String> {
     let (id, path) = split(folder).ok_or_else(|| "not a remote computer's folder".to_string())?;
-    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
     let probe = match probed(id) {
         Some(p) => p,
         None => probe(&d)?,
@@ -1309,7 +1309,7 @@ fn github_from(auth: &str, helper: &str) -> Option<bool> {
 /// answers with the rest of what the remote said. Off the window's
 /// thread.
 pub fn check_sign_ins(remote: &str) -> Result<Probe, String> {
-    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Devices"))?;
     let mut p = match probed(remote) {
         Some(p) if !p.path.is_empty() => p,
         _ => return probe(&d),
@@ -1496,7 +1496,7 @@ impl Login {
 /// just now: for github.com alone, the helpers it had before (a Mac's
 /// keychain, locked to ssh) set aside there.
 fn github_for_git(remote: &str) -> Result<(), String> {
-    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Devices"))?;
     let path = probed(remote).map(|p| p.path).unwrap_or_default();
     let script = format!("{}gh auth setup-git --hostname github.com 2>&1", if path.is_empty() { String::new() } else { format!("PATH={}; export PATH; ", sh_quote(&path)) });
     run(&d, &script, Duration::from_secs(30)).map(|_| ())
@@ -1569,7 +1569,7 @@ fn last_words(said: &str) -> Option<String> {
 /// an agent there to read: a picture pasted at its prompt, which names
 /// a path there. Where it went, there. Off the window's thread.
 pub fn put_file(remote: &str, file: &Path) -> Result<String, String> {
-    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Devices"))?;
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
     let name: String = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '-' }).collect();
     let script = format!("d=\"${{TMPDIR:-/tmp}}\"; d=\"${{d%/}}/emaki-pasted\"; mkdir -p \"$d\" && f=\"$d/$$-{name}\" && cat > \"$f\" && printf '%s\\n' \"$f\"");
@@ -1619,7 +1619,7 @@ pub fn is_there(folder: &str) -> bool {
 /// the window's thread.
 pub fn folder_on_remote(folder: &str) -> Result<bool, String> {
     let (id, path) = split(folder).ok_or_else(|| "not a remote computer's folder".to_string())?;
-    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
     let out = run(&d, &format!("[ -d {} ] && echo yes || echo no", sh_quote(path)), Duration::from_secs(15))?;
     Ok(out.trim() == "yes")
 }
@@ -1629,7 +1629,7 @@ pub fn folder_on_remote(folder: &str) -> Result<bool, String> {
 /// projects as it names this computer's, a folder that is gone giving
 /// its name to the one that is there.
 pub fn gone_folders(id: &str, folders: &std::collections::BTreeSet<String>) -> Result<HashSet<String>, String> {
-    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
     let asked: Vec<(&String, &str)> = folders.iter().filter_map(|f| split(f).filter(|(of, p)| *of == id && !p.is_empty()).map(|(_, p)| (f, p))).collect();
     if asked.is_empty() {
         return Ok(HashSet::new());
@@ -1644,7 +1644,7 @@ pub fn gone_folders(id: &str, folders: &std::collections::BTreeSet<String>) -> R
 /// background command's output, which Claude Code writes there as the
 /// command runs. A file that cannot be read is `None`.
 pub fn tails(id: &str, paths: &[String], bytes: u64) -> Result<Vec<Option<String>>, String> {
-    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Devices"))?;
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -1660,7 +1660,7 @@ pub fn tails(id: &str, paths: &[String], bytes: u64) -> Result<Vec<Option<String
 /// The folders in a remote's folder, for choosing one to start in: their
 /// names, hidden ones left out, sorted. `~` and an empty path are home.
 pub fn list_folders(remote: &str, path: &str) -> Result<(String, Vec<String>), String> {
-    let d = self::find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Connected Devices"))?;
+    let d = self::find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Devices"))?;
     let at = if path.is_empty() || path == "~" { "\"$HOME\"".to_string() } else { sh_quote(path) };
     let script = format!("cd {at} || exit 3; pwd; for f in * ; do [ -d \"$f\" ] && printf '%s\\n' \"$f\"; done; true");
     let out = run(&d, &script, Duration::from_secs(15))?;

@@ -12,7 +12,7 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 6. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
 7. **Remote files kept**: An edit that could not be sent waits and goes when the connection is back.
 8. **Long conversations**: They open, scroll and take an answer far more smoothly, in much less memory, and Emaki starts sooner.
-9. **A new icon, colors and cursors**, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.
+9. **A new icon, colors and cursors**, settings in fewer sections, the same ones as in our other apps, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.
 10. **Fixes**: The five-hour and seven-day limits are always the account's latest, unsaved files are asked about however Emaki is quit, ⌘F goes to a match deep in a long turn, the window no longer stops redrawing after the system's appearance changes or a panel closes, Save As writes the file, ⌘F in a PDF or a deck keeps your typing, a link to a heading or a line goes there, and what a second press should close is closed, and scroll bars keep clear of round corners.
 
 ## v0.8.3
