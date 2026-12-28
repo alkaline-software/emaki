@@ -12,6 +12,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 4. `Cargo.toml` writes out what upstream's takes from its workspace.
 5. **The font folders are read again** (`FontDb::look_again`) when the system says fonts were installed.
 6. `STAND_IN` (`fontdb.rs`): the product names the open face drawn to the widths of one that is not here, which comes before the substitutes.
+7. `IN_PLACE` (`fontdb.rs`): the product names what PowerPoint takes for a face that is not here, after its stand-in and before the substitutes.
 
 ## Taking a newer one
 

@@ -935,6 +935,8 @@ pub const COMPOSER_MAX_ROWS: usize = 12;
 /// The composer's words set in from its room's edges: at the sides, and
 /// at the top and the foot.
 const COMPOSER_PAD: (f32, f32) = (10.5, 7.5);
+/// The room at each side of what the card holds.
+const COMPOSER_SIDE: f32 = 14.;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
@@ -2359,6 +2361,8 @@ pub struct Workbench {
     /// Which row of the slash-command list the keys are on, counted over
     /// every match; back to the first whenever the typed text changes.
     pub slash_sel: usize,
+    /// Where that list is scrolled to.
+    slash_scroll: ScrollHandle,
     /// Escape put the list away; typing brings it back.
     pub slash_closed: bool,
     /// What "@" offers, by folder: its files and folders with when they
@@ -4664,7 +4668,7 @@ impl Workbench {
         // (see `render_composer`), so what arrives is a bare or shifted ↩.
         crate::workbench::hear(cx, &composer, window, |this, _, ev: &file_view::live::EditorEvent, window, cx| match ev {
             file_view::live::EditorEvent::Changed => {
-                this.slash_sel = 0;
+                this.slash_first();
                 this.slash_closed = false;
                 this.writing_changed(window, cx);
                 this.mark_slash(cx);
@@ -5275,6 +5279,7 @@ impl Workbench {
             mode_cycle: ui.mode_cycle.clone().unwrap_or_default(),
             mode_touched: None,
             slash_sel: 0,
+            slash_scroll: ScrollHandle::new(),
             slash_closed: false,
             files: HashMap::new(),
             files_set: HashMap::new(),
@@ -10468,7 +10473,7 @@ impl Workbench {
                     .when(!detail.is_empty(), |d| d.child(div().when(mark.is_some(), |d| d.pl(px(19.))).text_size(px(11.5)).text_color(theme.muted_foreground).whitespace_normal().child(detail.clone()))),
             );
         }
-        let card = card.child(rows).vertical_scrollbar(&scroll);
+        let card = card.child(rows).flashing_scrollbar(&scroll);
         // Where it rests: its foot over the pill, or its head under it.
         let rest = if up { view.height - menu.by.top() + gap } else { menu.by.bottom() + gap };
         let card = if up { card.bottom(rest) } else { card.top(rest) };
@@ -12070,6 +12075,15 @@ impl Workbench {
         (entry.handle.clone(), new)
     }
 
+    /// The same for one that goes sideways alone, which is no scroller to the
+    /// router: a wheel turned down over it is the pane's.
+    fn kept_side(&self, key: SharedString) -> ScrollHandle {
+        let mut kept = self.inner_kept.borrow_mut();
+        let entry = kept.entry(key).or_default();
+        (entry.used, entry.in_list) = (true, self.in_list.get());
+        entry.handle.clone()
+    }
+
     /// The same for a scroller in the conversation that passes a stroke
     /// begun at its edge on to it (`Inner::Chained`), with the stroke.
     fn kept_body(&self, key: SharedString) -> (BodyScroll, bool) {
@@ -12099,20 +12113,23 @@ impl Workbench {
     /// `card_scroll` with `inset` of the card's room at each side that
     /// does not scroll: a body with grounds of its own that runs to the
     /// card's sides (a terminal's cells) keeps inside its corners when
-    /// scrolled sideways, since a clip is a rectangle. The bar stays at
-    /// the card's edge.
+    /// scrolled sideways, since a clip is a rectangle. The bars stay at
+    /// the card's edge, and one that goes sideways has `CARD_FOOT` of room
+    /// under the body, which such a body leaves out of its own.
     pub(crate) fn card_scroll_inset(&self, key: impl Into<SharedString>, wide: Option<Pixels>, tail: bool, inset: Pixels, body: impl IntoElement) -> AnyElement {
         let key: SharedString = key.into();
         let (scroll, new) = self.kept_body(key.clone());
         if tail && new {
             scroll.handle.scroll_to_bottom();
         }
+        let foot = if wide.is_some() { px(CARD_FOOT) } else { px(0.) };
         v_flex()
             .relative()
             .w_full()
+            .pb(foot)
             .on_scroll(chain_wheel(scroll.handle.clone(), scroll.stroke))
-            .child(div().id(key).when(inset == px(0.), |d| d.w_full()).mx(inset).max_h(self.card_most()).overflow_scroll().track_scroll(&scroll.handle).child(div().w_full().when_some(wide, |d, w| d.min_w(w)).child(body)))
-            .vertical_scrollbar(&scroll.handle)
+            .child(div().id(key).when(inset == px(0.), |d| d.w_full()).mx(inset).max_h(self.card_most() - foot).overflow_scroll().track_scroll(&scroll.handle).child(div().w_full().when_some(wide, |d, w| d.min_w(w)).child(body)))
+            .scrollbar(&scroll.handle, if wide.is_some() { gpui_component::scroll::ScrollbarAxis::Both } else { gpui_component::scroll::ScrollbarAxis::Vertical })
             .into_any_element()
     }
 
@@ -17621,6 +17638,7 @@ impl Workbench {
             .items_center()
             .gap(px(PILL_GAP))
             .overflow_x_scroll()
+            .scrolls_bare()
             // Sideways only: gpui turns an up-and-down wheel into across.
             .restrict_scroll_to_axis()
             .track_scroll(&self.tabs_scroll)
@@ -20498,13 +20516,13 @@ impl Workbench {
         // The card's height, which the animation runs: a row each and
         // the padding over and under them (12 each), no more than a
         // card shows (`card_scroll`), and the border (2).
-        let tall = (24. + lh * rows_n as f32).min(f32::from(self.card_most())) + 2.;
+        let tall = (12. + CARD_FOOT + lh * rows_n as f32).min(f32::from(self.card_most())) + 2.;
         // The rows do not wrap: in a column narrower than the longest
         // they scroll sideways.
         let wide = rows.iter().map(|row| crate::term_panel::cells_before(row, usize::MAX)).max().unwrap_or(0) as f32 * cell_w;
         // A picker's choices are at the screen's foot, so a screen
         // taller than the card starts there.
-        let screen = self.card_scroll_inset("card-terminal", Some(px(wide)), true, px(14.), div().py(px(12.)).child(div().relative().font(look.font).text_size(px(look.text)).text_color(ink).children(lines).children(typing.map(|(spot, words)| words.into_iter().map(|w| w.into_any_element()).chain([spot.into_any_element()]).collect::<Vec<_>>()).unwrap_or_default()).children(presses)));
+        let screen = self.card_scroll_inset("card-terminal", Some(px(wide)), true, px(14.), div().pt(px(12.)).child(div().relative().font(look.font).text_size(px(look.text)).text_color(ink).children(lines).children(typing.map(|(spot, words)| words.into_iter().map(|w| w.into_any_element()).chain([spot.into_any_element()]).collect::<Vec<_>>()).unwrap_or_default()).children(presses)));
         let card =
             v_flex()
                 .id("terminal-card")
@@ -20692,7 +20710,7 @@ impl Workbench {
             .gap(px(4.))
             .items_center()
             .children(tabs_left)
-            .child(h_flex().relative().flex_1().min_w_0().child(h_flex().id("dialog-tabs").flex_1().min_w_0().gap(px(8.)).items_center().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&tabs_scroll).children(d.tabs.iter().enumerate().map(|(ix, (name, done))| {
+            .child(h_flex().relative().flex_1().min_w_0().child(h_flex().id("dialog-tabs").flex_1().min_w_0().gap(px(8.)).items_center().overflow_x_scroll().scrolls_bare().restrict_scroll_to_axis().track_scroll(&tabs_scroll).children(d.tabs.iter().enumerate().map(|(ix, (name, done))| {
                 let here = d.current == Some(ix);
                 let reachable = d.current.is_some() && !here && !busy;
                 h_flex()
@@ -20900,6 +20918,7 @@ impl Workbench {
                         .when(!o.detail.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(o.detail.clone()))),
                 )
         });
+        let preview = self.kept_side("dialog-preview".into());
         // What is asked and its choices scroll inside the card past what
         // a card shows (`card_scroll`); its head and its buttons stay.
         let body = v_flex()
@@ -20934,9 +20953,10 @@ impl Workbench {
                 // face and never wrapped.
                 .when_some(d.preview.clone().filter(|p| !p.is_empty()), |el, lines| {
                     el.child(
-                        div().id("dialog-preview").w_full().overflow_x_scroll().restrict_scroll_to_axis().rounded(px(8.)).border_1().border_color(theme.border).bg(theme.muted).px(px(12.)).py(px(10.)).child(
-                            v_flex().font_family(theme.mono_font_family.clone()).text_size(px(12.)).line_height(px(17.)).children(lines.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.replace(' ', "\u{a0}") }))),
-                        ),
+                        div().relative().w_full().rounded(px(8.)).border_1().border_color(theme.border).bg(theme.muted).px(px(12.)).py(px(10.)).child(h_flex().id("dialog-preview").w_full().items_start().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&preview).child(
+                            // As wide as its longest line: held to the room it had nothing to scroll.
+                            v_flex().flex_shrink_0().font_family(theme.mono_font_family.clone()).text_size(px(12.)).line_height(px(17.)).children(lines.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.replace(' ', "\u{a0}") }))),
+                        )).horizontal_scrollbar(&preview),
                     )
                 });
         let body = self.card_scroll("card-dialog", None, false, body);
@@ -21437,7 +21457,7 @@ impl Workbench {
             s.set_value(text, window, cx);
             s.set_cursor_position(gpui_component::input::Position::new(line, column), window, cx);
         });
-        self.slash_sel = 0;
+        self.slash_first();
         self.mark_slash(cx);
     }
 
@@ -21481,6 +21501,20 @@ impl Workbench {
         }
     }
 
+    /// The list from its first row again.
+    fn slash_first(&mut self) {
+        self.slash_sel = 0;
+        self.slash_scroll.set_offset(Point::default());
+    }
+
+    /// The row of `n` the keys are on: the one chosen, or the nearest to it
+    /// in sight where the wheel has taken the list past it, so what ↩ does is
+    /// always seen.
+    fn slash_row(&self, n: usize) -> usize {
+        let room = f32::from(self.slash_scroll.bounds().size.height);
+        slash_in_sight(self.slash_sel, -f32::from(self.slash_scroll.offset().y), room, n)
+    }
+
     /// A key pressed in the composer while the list is showing: ↑ and ↓
     /// move the choice (round the ends), ↩ picks it, ⇥ puts its name in
     /// the text whatever it is, Escape puts the list away. False when the
@@ -21492,10 +21526,12 @@ impl Workbench {
             return false;
         }
         let n = rows.len();
-        let sel = self.slash_sel.min(n - 1);
+        let sel = self.slash_row(n);
         match key {
-            SlashKey::Up => self.slash_sel = (sel + n - 1) % n,
-            SlashKey::Down => self.slash_sel = (sel + 1) % n,
+            SlashKey::Up | SlashKey::Down => {
+                self.slash_sel = if key == SlashKey::Up { sel + n - 1 } else { sel + 1 } % n;
+                file_view::scroll::show_row(&self.slash_scroll, 0., SLASH_ROW, self.slash_sel);
+            }
             SlashKey::Run => self.slash_pick(&rows[sel].0, &at, window, cx),
             SlashKey::Complete if at.file => self.file_insert(&rows[sel].0, &at, window, cx),
             SlashKey::Complete => self.slash_insert(&rows[sel].0, &at, window, cx),
@@ -21870,9 +21906,7 @@ impl Workbench {
         }
         let file = at.file;
         let total = rows.len();
-        let sel = self.slash_sel.min(total.saturating_sub(1));
-        // Eight rows show; the window slides once the choice passes them.
-        let start = (sel + 1).saturating_sub(SLASH_ROWS);
+        let sel = self.slash_row(total);
         // What ↩ does to the row the keys are on: run it, or put it in
         // the message.
         let runs = !file && at.whole && rows.get(sel).is_some_and(|row| acts_alone(&row.0));
@@ -21898,7 +21932,11 @@ impl Workbench {
         let key = |cap: &'static str, does: &'static str| h_flex().flex_shrink_0().gap(px(5.)).items_center().child(keycap(cap)).child(does);
         let dark = theme.mode.is_dark();
         let wash = theme.primary.opacity(if theme.is_dark() { 0.16 } else { 0.10 });
-        let list = v_flex().p(px(6.)).gap(px(1.)).children(rows.into_iter().enumerate().skip(start).take(SLASH_ROWS).map(|(i, (name, description, hint))| {
+        // Eight rows show, and the rest is scrolled to, by the keys and by
+        // the wheel.
+        self.inner_scroller(&self.slash_scroll, Inner::Over);
+        let shown = file_view::scroll::rows_in_sight(&self.slash_scroll, 0., SLASH_ROW, 1., total, |i| {
+            let (name, description, hint) = rows[i].clone();
             // A file reads as its own name, with the folder it is in
             // where a command has what it does.
             let command = if file {
@@ -21944,7 +21982,9 @@ impl Workbench {
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).when(file, |d| d.font_family(mono.clone())).text_color(if chosen { theme.foreground } else { theme.muted_foreground }).child(description))
                 .when(chosen, |d| d.child(keycap("↩")))
-        }));
+                .into_any_element()
+        });
+        let list = div().relative().p(px(6.)).child(div().id("slash-rows").w_full().max_h(px(SLASH_ROW * SLASH_ROWS as f32 - 1.)).overflow_y_scroll().track_scroll(&self.slash_scroll).child(shown)).flashing_scrollbar(&self.slash_scroll);
         let foot = h_flex()
             .h(px(32.))
             .px(px(16.))
@@ -22084,7 +22124,7 @@ impl Workbench {
             .border_color(if theme.mode.is_dark() { theme.secondary_active } else { theme.border })
             .bg(theme.popover)
             .shadow(float_shadow(&theme))
-            .px(px(14.))
+            .px(px(COMPOSER_SIDE))
             .pt(px(10.))
             .pb(px(10.))
             .gap(px(6.))
@@ -22199,7 +22239,9 @@ impl Workbench {
                         .flex_shrink_0()
                         .child(v_flex().id("composer-chips").max_h(px(CHIPS_MOST)).overflow_y_scroll().track_scroll(&chips_scroll).gap(px(8.)).pb(px(2.)).children(wrap(chips)).when(both, |d| d.child(div().h(px(1.)).w_full().bg(line))).children(wrap(files)))
                         .child(crate::look::edge_fade(&chips_scroll, ground, true))
-                        .child(crate::look::edge_fade(&chips_scroll, ground, false)),
+                        .child(crate::look::edge_fade(&chips_scroll, ground, false))
+                        // In the card's own padding, clear of the last chip.
+                        .child(div().absolute().top_0().bottom_0().left_0().right(px(-COMPOSER_SIDE)).vertical_scrollbar(&chips_scroll)),
                 )
             })
             .child(
@@ -22315,7 +22357,13 @@ impl Workbench {
                     // with them between the fewest rows and the most, and
                     // scrolls past that. Set in from the edges as the
                     // toolkit's field set its words, where the hint is.
-                    .child(div().id("composer-room").w_full().min_h(px(composer_line * COMPOSER_MIN_ROWS as f32 + 15.)).max_h(px(composer_line * COMPOSER_MAX_ROWS as f32 + 15.)).overflow_y_scroll().track_scroll(&composer_scroll).px(px(COMPOSER_PAD.0)).py(px(COMPOSER_PAD.1)).cursor_text().child(self.composer.clone()))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(div().id("composer-room").w_full().min_h(px(composer_line * COMPOSER_MIN_ROWS as f32 + 15.)).max_h(px(composer_line * COMPOSER_MAX_ROWS as f32 + 15.)).overflow_y_scroll().track_scroll(&composer_scroll).px(px(COMPOSER_PAD.0)).py(px(COMPOSER_PAD.1)).cursor_text().child(self.composer.clone()))
+                            .vertical_scrollbar(&composer_scroll),
+                    )
                     .children(self.render_composer_hint(cx)),
             )
             .child(
@@ -22629,7 +22677,7 @@ impl Workbench {
             .relative()
             .flex_1()
             .min_w_0()
-            .child(div().id("home-tabs").w_full().overflow_x_scroll().track_scroll(handle).child(h_flex().relative().gap(px(HOME_TAB_GAP)).children(tabs).child(line)))
+            .child(div().id("home-tabs").w_full().overflow_x_scroll().scrolls_bare().track_scroll(handle).child(h_flex().relative().gap(px(HOME_TAB_GAP)).children(tabs).child(line)))
             .child(fade(false, offset < -0.5))
             .child(fade(true, most > 0.5 && offset > -most + 0.5));
         let hover = if dark { theme.foreground.opacity(0.06) } else { theme.foreground.opacity(0.04) };
@@ -23718,6 +23766,24 @@ fn sample_question() -> PermissionRequest {
 
 /// How many rows of the slash-command list show at once.
 const SLASH_ROWS: usize = 8;
+/// A row of that list with the gap after it.
+const SLASH_ROW: f32 = 33.;
+
+/// The row nearest `sel` of `n` that is whole in `room`, the list scrolled
+/// `off` down (`Workbench::slash_row`).
+fn slash_in_sight(sel: usize, off: f32, room: f32, n: usize) -> usize {
+    let last = n.saturating_sub(1);
+    if room <= 0. {
+        return sel.min(last);
+    }
+    // One a few points past an edge is whole still.
+    let first = ((off / SLASH_ROW - 0.15).ceil().max(0.) as usize).min(last);
+    let foot = ((off + room + 1.) / SLASH_ROW + 0.15).floor().max(1.) as usize - 1;
+    sel.clamp(first, foot.clamp(first, last))
+}
+
+/// The room under what a card scrolls sideways, which its bar stands in.
+const CARD_FOOT: f32 = 12.;
 
 /// The slash command being typed at the caret (`Workbench::slash_open`).
 struct SlashAt {
@@ -23740,7 +23806,7 @@ const FILES_FRESH: Duration = Duration::from_secs(10);
 const FOLDER_LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// A key the slash-command list takes from the composer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum SlashKey {
     Up,
     Down,
@@ -25096,6 +25162,27 @@ fn input_holds_words(agent: AgentId, screen: &str, words: &str) -> bool {
     let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let want = bare(words);
     !want.is_empty() && emaki_core::cli::prompt_words(agent, screen).is_some_and(|typed| bare(&typed) == want)
+}
+
+#[cfg(test)]
+mod slash_tests {
+    use super::{slash_in_sight, SLASH_ROW, SLASH_ROWS};
+
+    /// The row the keys are on is one that is seen, wherever the wheel has
+    /// taken the list, and is the one chosen again once it is back in sight.
+    #[test]
+    fn the_row_the_keys_are_on_is_in_sight() {
+        let room = SLASH_ROW * SLASH_ROWS as f32 - 1.;
+        let at = |sel, rows: f32| slash_in_sight(sel, rows * SLASH_ROW, room, 30);
+        assert_eq!((at(0, 0.), at(7, 0.), at(9, 0.)), (0, 7, 7));
+        assert_eq!((at(0, 5.), at(0, 5.5), at(29, 5.5)), (5, 6, 12));
+        assert_eq!((at(29, 22.), at(0, 22.)), (29, 22));
+        // Not laid out yet, past an end, and a list shorter than its room.
+        assert_eq!(slash_in_sight(4, 0., 0., 3), 2);
+        assert_eq!(slash_in_sight(0, -40., room, 30), 0);
+        assert_eq!(slash_in_sight(2, 0., 2. * SLASH_ROW - 1., 2), 1);
+        assert_eq!(slash_in_sight(0, 0., room, 0), 0);
+    }
 }
 
 #[cfg(test)]

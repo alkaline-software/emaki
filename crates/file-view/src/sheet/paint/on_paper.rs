@@ -607,7 +607,7 @@ impl Sheets<'_> {
 
     fn style(&self, look: &Look, k: f32) -> Letters {
         let size = look.size * if look.over_line == 0 { 1. } else { 0.66 };
-        Letters::new(look.family.as_deref().unwrap_or_default(), size * k, look.bold, look.italic)
+        Letters::new(&look.family.as_deref().map(crate::office_faces::in_cells).unwrap_or_default(), size * k, look.bold, look.italic)
     }
 
     fn set(&self, look: &Look, k: f32) -> paper::Line {

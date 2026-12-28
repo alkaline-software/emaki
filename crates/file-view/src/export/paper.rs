@@ -125,7 +125,11 @@ impl Faces {
                     _ if own.face.covers(c) || c.is_control() || joins => own,
                     _ => {
                         let key = (c, own.face.id(), style.bold, style.italic);
-                        let lent = self.lent.entry(key).or_insert_with(|| FontDb::global().fallback_styled(c, own.face.id(), style.bold, style.italic).map(|f| FaceRef::of(&f)));
+                        let lent = self.lent.entry(key).or_insert_with(|| {
+                            // Excel's for a letter of East Asia, else the first that has it.
+                            let theirs = crate::office_faces::east(c).then(|| wordcraft_fonts::word::lent(matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}'), style.bold, style.italic)).flatten();
+                            theirs.map(|r| r.face).filter(|f| f.covers(c)).or_else(|| FontDb::global().fallback_styled(c, own.face.id(), style.bold, style.italic).map(|f| FaceRef::of(&f)))
+                        });
                         lent.map_or(own, |face| Faced { face, bolder: style.bold && face.weight < 600., slanted: style.italic && !face.italic })
                     }
                 };

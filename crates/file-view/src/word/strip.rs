@@ -73,20 +73,24 @@ impl WordPane {
         self.drop("word-style", Card::List(List { rows, chosen, width: 210., entry: Entry::None }), window, cx);
     }
 
-    /// The document's own faces, then every one this machine has.
+    /// The faces of the document's theme, the last chosen, and every one this machine has.
     pub(super) fn drop_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut seen = std::collections::HashSet::new();
+        use crate::font_list::Given;
         let now = self.state("font");
-        let mut names: Vec<String> = now.iter().map(|n| n.to_string()).collect();
-        names.extend(["Calibri", "Cambria"].map(String::from));
-        let mut all = wordcraft_fonts::FontDb::global().families();
-        all.extend(crate::office_faces::families());
-        all.retain(|f| !f.starts_with('.') && !crate::office_faces::stands_in(f));
-        all.sort_by_key(|f| f.to_lowercase());
-        names.extend(all);
-        names.retain(|n| seen.insert(n.to_lowercase()));
-        let rows = names.into_iter().map(|n| Row { key: n.clone().into(), face: crate::office_faces::family(&n.clone().into(), window), words: n.into() }).collect();
-        self.drop("word-font", Card::List(List { rows, chosen: now, width: 250., entry: Entry::Filter }), window, cx);
+        let st = format::state(&self.session);
+        let on = |key: &str| st[key].as_bool().unwrap_or(false);
+        let of = &self.session.doc.settings;
+        let theme = vec![Given::theme(of.major_font.clone(), "Headings"), Given::theme(of.minor_font.clone(), "Body")];
+        let list = crate::font_list::list(now.as_deref(), (on("bold"), on("italic")), theme, Vec::new());
+        self.drop_faces("word-font", list, window, cx);
+    }
+
+    /// `drop` for a list of faces.
+    fn drop_faces(&mut self, what: &'static str, list: (List, crate::office_ui::Sets), window: &mut Window, cx: &mut Context<Self>) {
+        swallow_click(window, cx);
+        let Some(under) = self.anchors.borrow().get(what).copied() else { return };
+        window.focus(&self.focus, cx);
+        self.picker.update(cx, |p, cx| p.open_faces(what, under, list, window, cx));
     }
 
     pub(super) fn drop_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,8 +147,18 @@ impl WordPane {
             }
             "word-style" => ("para.style", json!({ "style": key })),
             "word-font" => {
-                crate::office_faces::bring([key], crate::office_faces::For::Word);
-                ("format.font", json!({ "name": key }))
+                let (name, look) = crate::font_list::asked(key);
+                crate::office_faces::bring([name], crate::office_faces::For::Word);
+                crate::font_list::chose(key);
+                self.run("format.font", json!({ "name": name }), cx);
+                // One face of a family is as bold and as slanted as it is.
+                let now = format::state(&self.session);
+                for (id, key, on) in look.iter().flat_map(|(bold, italic)| [("format.bold", "bold", *bold), ("format.italic", "italic", *italic)]) {
+                    if now[key].as_bool() != Some(on) {
+                        self.run(id, json!({ "on": on }), cx);
+                    }
+                }
+                return;
             }
             "word-size" => match key.trim().replace(',', ".").parse::<f64>() {
                 Ok(size) => ("format.size", json!({"size": size.clamp(1., 1638.)})),

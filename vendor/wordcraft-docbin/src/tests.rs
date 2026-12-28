@@ -1803,3 +1803,31 @@ fn alternate_font_name_keeps_later_entries() {
         assert_eq!(fonts, [Some("Arial".to_string()), Some("Courier New".to_string())], "alt {alt:?}");
     }
 }
+
+/// What the file says of a face is kept as a .docx's font table has it. (Studio addition.)
+#[test]
+fn the_font_table_says_what_each_face_is() {
+    let ffn = |ffid: u8, chs: u8, name: &str, alt: &str| {
+        let mut b = vec![ffid, 0x90, 0x01, chs, if alt.is_empty() { 0 } else { name.encode_utf16().count() as u8 + 1 }, 2, 2, 6, 3, 5, 4, 5, 2, 3, 4];
+        b.resize(39, 0);
+        for text in [name, alt].into_iter().filter(|t| !t.is_empty()) {
+            b.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        b.insert(0, b.len() as u8);
+        b
+    };
+    let mut table = vec![3, 0, 0, 0];
+    // Roman of any pitch, one with another name, and one said to be of a fixed pitch.
+    table.extend([ffn(0x16, 0, "Folio & Son", ""), ffn(0x06, 0x86, "仿宋_GB2312", "仿宋"), ffn(0x35, 0, "Folio Mono", "")].concat());
+    let len = table.len() as u32;
+    assert_eq!(crate::stsh::fonts(&table, 0, len), ["Folio & Son", "仿宋_GB2312", "Folio Mono"]);
+    let xml = crate::stsh::font_table(&table, 0, len);
+    for said in [
+        "<w:font w:name=\"Folio &amp; Son\"><w:panose1 w:val=\"02020603050405020304\"/><w:charset w:val=\"00\"/><w:family w:val=\"roman\"/><w:pitch w:val=\"variable\"/></w:font>",
+        "<w:font w:name=\"仿宋_GB2312\"><w:altName w:val=\"仿宋\"/><w:panose1 w:val=\"02020603050405020304\"/><w:charset w:val=\"86\"/><w:family w:val=\"auto\"/><w:pitch w:val=\"variable\"/></w:font>",
+        "<w:family w:val=\"modern\"/><w:pitch w:val=\"fixed\"/>",
+    ] {
+        assert!(xml.contains(said), "{xml}");
+    }
+    assert!(crate::stsh::font_table(&table, 3, 9_999).ends_with("<w:fonts xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:fonts>"));
+}

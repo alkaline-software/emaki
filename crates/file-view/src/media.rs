@@ -242,6 +242,9 @@ mod system {
                     None
                 };
                 let player: Retained<AnyObject> = msg_send![class(c"AVPlayer")?, playerWithPlayerItem: &*item];
+                if crate::sys::silent() {
+                    let _: () = msg_send![&*player, setMuted: true];
+                }
                 // It stops at its end and stays there.
                 let _: () = msg_send![&*player, setActionAtItemEnd: 1isize];
                 Some(Clip { player, item, output, frame: RefCell::new(None), _file: file })

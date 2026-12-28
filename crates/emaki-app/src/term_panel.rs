@@ -1224,7 +1224,7 @@ impl Workbench {
         } else {
             self.shell_reveal = None;
         }
-        let mut row = h_flex().id("shell-tabs").min_w_0().h_full().items_center().gap(px(TAB_GAP)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shell_scroll).on_drag_move::<DragShell>(cx.listener(move |this, e: &DragMoveEvent<DragShell>, _, cx| {
+        let mut row = h_flex().id("shell-tabs").min_w_0().h_full().items_center().gap(px(TAB_GAP)).overflow_x_scroll().scrolls_bare().restrict_scroll_to_axis().track_scroll(&self.shell_scroll).on_drag_move::<DragShell>(cx.listener(move |this, e: &DragMoveEvent<DragShell>, _, cx| {
             let id = e.drag(cx).0;
             this.shell_drag_to(id, e.event.position.x, e.bounds, tab_w, cx);
         }));

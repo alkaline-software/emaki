@@ -218,7 +218,7 @@ impl WordPane {
             .shadow(crate::widgets::float_shadow(&theme))
             .opacity(amount)
             .occlude()
-            .child(v_flex().id("word-comment-lines").max_h(px(260.)).overflow_y_scroll().track_scroll(&scroll).gap(px(10.)).children(all))
+            .child(div().relative().child(v_flex().id("word-comment-lines").max_h(px(260.)).overflow_y_scroll().track_scroll(&scroll).gap(px(10.)).children(all)).child(crate::widgets::bar_beside(&scroll, 12.)))
             .child(
                 h_flex()
                     .gap(px(2.))

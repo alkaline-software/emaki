@@ -318,6 +318,7 @@ impl Pane {
                 .bg(theme.popover)
                 .shadow(float_shadow(&theme))
                 .child(div().id("offers-rows").size_full().p(px(4.)).overflow_y_scroll().track_scroll(&o.rows).children(rows))
+                .flashing_scrollbar(&o.rows)
                 .when(shown < 1., |d| d.child(crate::widgets::next_frame()))
                 .into_any_element(),
         )

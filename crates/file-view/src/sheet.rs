@@ -437,6 +437,9 @@ pub struct SheetPane {
     title_down: Option<(objects::Object, crate::naming::chart::Title, Point<Pixels>)>,
     /// The cell whose note is out, or was last.
     noted: Cell<Option<(u32, u32)>>,
+    /// The pointer is on that note, which has more than its room, and where it is scrolled to.
+    note_held: Rc<Cell<bool>>,
+    note_scroll: ScrollHandle,
     pages: crate::ribbon::Kept<tools::Tab>,
     was_here: Option<tools::Here>,
     /// The chart's series a color is chosen for.
@@ -684,6 +687,8 @@ impl SheetPane {
             titled: None,
             title_down: None,
             noted: Default::default(),
+            note_held: Default::default(),
+            note_scroll: Default::default(),
             pages: crate::ribbon::Kept::new(first),
             was_here: None,
             series_at: 0,
@@ -2418,7 +2423,7 @@ impl Render for SheetPane {
             .children(self.render_inside(&geo, cx))
             .children(self.render_turn(&geo, &theme, cx))
             .children(self.render_title(&geo, window, cx))
-            .children(self.render_note(&geo, &theme))
+            .children(self.render_note(&geo, &theme, cx.entity_id()))
             .children(self.render_end(&geo, cx))
             .children(bars)
             .children(looked)

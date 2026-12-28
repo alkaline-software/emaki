@@ -189,7 +189,7 @@ impl Pane {
                         .when(!peek.old.is_empty(), |d| d.child(side(&peek.old, "−", red)))
                         .when(!peek.new.is_empty(), |d| d.child(side(&peek.new, "+", green))),
                 )
-                .vertical_scrollbar(&scroll),
+                .flashing_scrollbar(&scroll),
             )
             .with_animation(ElementId::Name(format!("file-peek-in-{}", self.peek_serial).into()), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
         div()

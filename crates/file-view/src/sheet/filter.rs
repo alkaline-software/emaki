@@ -146,6 +146,9 @@ fn dot(c: Option<u32>) -> Arc<gpui::RenderImage> {
     Arc::new(gpui::RenderImage::new(vec![image::Frame::new(b)]))
 }
 
+/// How tall a filter's card is without its values.
+const REST: f32 = 260.;
+
 impl SheetPane {
     /// The filter of a workbook's column, a table's or the sheet's, where the chosen cell is.
     pub(super) fn filter_at(&self, col: u32) -> Option<gridcraft_model::FilterCriterion> {
@@ -410,6 +413,9 @@ impl SheetPane {
                 .child(gpui_component::Icon::default().path(if half && !on { "icons/minus.svg" } else { "icons/check.svg" }).with_size(px(10.)).text_color(if on || half { theme.primary_foreground } else { gpui::transparent_black() }))
         };
         let shown = rows.len();
+        // As many of the values as the window has room for under the rest of
+        // the card, and nine at the most.
+        let seen = ((crate::widgets::no_taller(1000.) - REST) / 26.).floor().clamp(2., 9.) as usize;
         let (list_rows, entity) = (rows.clone(), cx.entity().downgrade());
         let list = uniform_list("sheet-values", shown, {
             let theme = theme.clone();
@@ -448,7 +454,8 @@ impl SheetPane {
             }
         })
         .track_scroll(&p.list)
-        .h(px((shown.min(9) as f32 * 26.).max(26.)));
+        .h(px((shown.min(seen) as f32 * 26.).max(26.)));
+        let list = div().relative().child(list).child(crate::widgets::bar_beside(&p.list, 6.));
         let typed = RULES[p.rule].1;
         let rest = theme.border;
         let card = v_flex()

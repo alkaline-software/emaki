@@ -1419,14 +1419,14 @@ impl Workbench {
     }
 
     /// What the list shows now: its kind's families narrowed by what is
-    /// typed, word by word in any order, in either of a family's names;
+    /// typed, in any of a family's names or by how a Chinese one sounds;
     /// and under a family that is open, its styles. A family shutting
     /// keeps its styles while they go.
     fn font_list_rows(&self, list: &FontList, cx: &App) -> Vec<FontRow> {
         let Some(families) = &self.font_families else { return Vec::new() };
-        let typed = self.font_query.as_ref().map(|q| q.read(cx).value().to_lowercase()).unwrap_or_default();
-        let words: Vec<&str> = typed.split_whitespace().collect();
-        let matched: Vec<&String> = families.of(list.slot.kinds()).iter().filter(|f| { let f = families.shown(f).to_lowercase(); words.iter().all(|w| f.contains(w)) }).collect();
+        let typed = self.font_query.as_ref().map(|q| q.read(cx).value().trim().to_string()).unwrap_or_default();
+        let native = |f: &str| families.about.get(f).and_then(|a| a.native.as_deref()).unwrap_or("").to_string();
+        let matched: Vec<&String> = families.of(list.slot.kinds()).iter().filter(|f| typed.is_empty() || file_view::font_list::goes_by(&[f.as_str(), &native(f)], &typed)).collect();
         let mut rows = Vec::with_capacity(matched.len());
         for family in matched {
             rows.push(FontRow::Family(family.clone()));
@@ -1670,7 +1670,7 @@ impl Workbench {
                     v_flex().w_full().px(px(5.)).child(head).children(block).into_any_element()
                 })
                 .size_full();
-                div().relative().h(px(content).min(list_h)).child(draw).into_any_element()
+                div().relative().h(px(content).min(list_h)).child(draw).flashing_scrollbar(&self.font_list_scroll).into_any_element()
             }
         };
         let card = v_flex()
@@ -2474,7 +2474,7 @@ impl Workbench {
             .child(v_flex().id("saved-remotes").w_full().max_h(px(shown)).overflow_y_scroll().track_scroll(&scroll).children(rows))
             .when(cut && off > 1., |d| d.child(fade(true)))
             .when(cut && off < max - 1., |d| d.child(fade(false)))
-            .when(cut, |d| d.vertical_scrollbar(&scroll));
+            .when(cut, |d| d.flashing_scrollbar(&scroll));
         let head = h_flex().min_h(px(20.)).px(px(14.)).items_center().child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t("Saved computers")));
         let group = v_flex().pt(px(GROUP_GAP)).gap(px(6.)).child(head).child(body);
         Some(match list.first().and_then(|(_, m)| *m).filter(|_| whole) {

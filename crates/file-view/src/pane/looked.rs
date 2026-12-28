@@ -139,7 +139,7 @@ impl Pane {
             }),
         );
         let to = cx.weak_entity();
-        div()
+        let whole = div()
             .id("file-picture")
             .size_full()
             .track_focus(&self.focus)
@@ -159,8 +159,9 @@ impl Pane {
                     .w(px((pw + ROUND * 2.).max(room.0)))
                     .h(px((ph + ROUND * 2.).max(room.1)))
                     .child(img(self.pane_picture(from.to_path_buf().into())).flex_shrink_0().w(px(pw)).h(px(ph))),
-            )
-            .into_any_element()
+            );
+        // Larger than the room, it runs under both: it has no edge there to keep them off.
+        div().relative().size_full().child(whole).scrollbar(&self.scroll, gpui_component::scroll::ScrollbarAxis::Both).into_any_element()
     }
 }
 

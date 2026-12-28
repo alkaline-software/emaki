@@ -841,6 +841,15 @@ thread_local! {
     static VOICE: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether this run makes no sound: one a script drives (`<APP>_GO`), or that takes a picture of itself (`<APP>_SHOT`). A probe that pressed every tool read a report aloud in the night (December 29, 2026). `FILE_VIEW_SOUND` lets it be heard.
+pub fn silent() -> bool {
+    static SILENT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let driven = |name: &str| name.ends_with("_GO") || name.ends_with("_SHOT");
+        std::env::var_os("FILE_VIEW_SOUND").is_none() && std::env::vars_os().any(|(name, _)| name.to_str().is_some_and(driven))
+    });
+    *SILENT
+}
+
 /// Words read aloud by the voice the person has the system speak with; what was being read stops, and with no words that is all. On the main thread.
 #[cfg(target_os = "macos")]
 pub fn speak(words: &str) {
@@ -850,6 +859,10 @@ pub fn speak(words: &str) {
         if v.is_none() && !words.is_empty() {
             // SAFETY: AppKit's own class, there on every Mac.
             *v = unsafe { msg_send![class!(NSSpeechSynthesizer), new] };
+            if let Some(voice) = v.as_ref().filter(|_| silent()) {
+                // SAFETY: the synthesizer just made.
+                let _: () = unsafe { msg_send![&**voice, setVolume: 0f32] };
+            }
         }
         let Some(voice) = &*v else { return };
         // SAFETY: the synthesizer made above, used on the thread it was made on.
@@ -963,4 +976,51 @@ pub fn caption_look() -> CaptionLook {
 #[cfg(not(target_os = "macos"))]
 pub fn caption_look() -> CaptionLook {
     CaptionLook::default()
+}
+
+/// The machine's collections of faces and the person's own, by their names as the system says them, each with its families. On the main thread.
+#[cfg(target_os = "macos")]
+pub fn font_sets() -> Vec<(String, Vec<String>)> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSString};
+    let class = objc2::class!(NSFontCollection);
+    // SAFETY: AppKit's own class and what it answers with: names, a collection, its descriptors, and of each its family.
+    unsafe {
+        let names: Option<Retained<NSArray<NSString>>> = objc2::msg_send![class, allFontCollectionNames];
+        let key = NSString::from_str("NSFontFamilyAttribute");
+        let mut sets = Vec::new();
+        for name in names.iter().flat_map(|n| n.iter()) {
+            // All of them, the recent and the favorites are the system's own lists.
+            if name.to_string().starts_with("com.apple.") {
+                continue;
+            }
+            let set: Option<Retained<AnyObject>> = objc2::msg_send![class, fontCollectionWithName: &*name];
+            let faces: Option<Retained<NSArray<AnyObject>>> = set.and_then(|set| objc2::msg_send![&*set, matchingDescriptors]);
+            let mut families: Vec<String> = Vec::new();
+            for face in faces.iter().flat_map(|f| f.iter()) {
+                let family: Option<Retained<NSString>> = objc2::msg_send![&*face, objectForKey: &*key];
+                families.extend(family.map(|f| f.to_string()));
+            }
+            families.sort();
+            families.dedup();
+            if !families.is_empty() {
+                sets.push((name.to_string(), families));
+            }
+        }
+        sets
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn font_sets() -> Vec<(String, Vec<String>)> {
+    Vec::new()
+}
+
+/// The languages the system is set to, by their tags, the first first.
+pub fn languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return objc2_foundation::NSLocale::preferredLanguages().iter().map(|l| l.to_string()).collect();
+    #[cfg(not(target_os = "macos"))]
+    vec![locale()]
 }

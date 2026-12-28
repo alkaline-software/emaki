@@ -408,7 +408,7 @@ impl Reader {
                     }))
                     .child(list),
             )
-            .vertical_scrollbar(&self.contact.scroll)
+            .flashing_scrollbar(&self.contact.scroll)
             .into_any_element()
     }
 

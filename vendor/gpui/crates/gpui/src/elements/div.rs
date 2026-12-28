@@ -1583,6 +1583,16 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// This scrolls and shows no bar on purpose, a strip of tabs say, and a
+    /// debug build does not ask for one (`clash.rs`). (Studio addition.)
+    fn scrolls_bare(mut self) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            self.interactivity().bare = true;
+        }
+        self
+    }
+
     /// Restrict scrolling of this element to the axis of the input gesture.
     ///
     /// See [`Style::restrict_scroll_to_axis`](crate::Style::restrict_scroll_to_axis) for details.
@@ -2298,6 +2308,13 @@ pub struct Interactivity {
     pub(crate) override_role: Option<accesskit::Role>,
     pub(crate) aria: AriaProperties,
 
+    /// It scrolls with no bar on purpose, and how much further it goes than it
+    /// shows. (Studio addition.)
+    #[cfg(debug_assertions)]
+    pub(crate) bare: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) more: Cell<Point<Pixels>>,
+
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) source_location: Option<&'static core::panic::Location<'static>>,
 
@@ -2618,6 +2635,12 @@ impl Interactivity {
                 scroll_handle_state.max_offset = scroll_max;
                 scroll_handle_state.bounds = bounds;
             }
+            // (Studio addition.)
+            #[cfg(debug_assertions)]
+            {
+                let goes = |o| if o == Overflow::Scroll && !self.bare { px(1.) } else { px(0.) };
+                self.more.set(point(scroll_max.x * f32::from(goes(style.overflow.x)), scroll_max.y * f32::from(goes(style.overflow.y))));
+            }
 
             *scroll_offset
         } else {
@@ -2723,6 +2746,9 @@ impl Interactivity {
                                                 cx,
                                             );
                                             self.paint_scroll_listener(hitbox, &style, window, cx);
+                                            // (Studio addition.)
+                                            #[cfg(debug_assertions)]
+                                            window.note_scroller(bounds, self.more.get(), self.source_location);
                                         }
 
                                         self.paint_keyboard_listeners(window, cx);

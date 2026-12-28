@@ -126,6 +126,7 @@ Slides were compared with PowerPoint 16.118's own PDFs and window: every shape, 
 - A table's style is a number, and a number PowerPoint does not know is a plain black grid. A side with no line has to say so.
 - A shape's words with no place said are at its top. A chart that says nothing of its look is black at 10 points. So what we make says all of it.
 - Two colors in a gradient lean to the light, three or more do not. A pattern is 8 points by 8. A blur is a third of what the file says.
+- A face that is not here is set as PowerPoint sets it (`docs/word.md`, A face that is not here): by its `charset`, then its name, then in Calibri.
 - Chinese in a run that names a Latin face alone is in the theme's face, or in the run's own if the theme names none and the face has Chinese in it. A space beside it is Latin.
 
 Apart still: the pictures on action buttons, the size of an arrow's head on a hairline, and a chart's marks in its legend and the step of a scatter's axis.

@@ -857,7 +857,7 @@ impl WordPane {
     fn drop_pairs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.session.doc.settings;
         let chosen = Some(format!("{}|{}", s.major_font, s.minor_font).into());
-        let rows = PAIRS.iter().map(|(h, b)| Row { key: format!("{h}|{b}").into(), words: if h == b { (*h).into() } else { format!("{h}, {b}").into() }, face: crate::office_faces::family(&(*h).into(), window) }).collect();
+        let rows = PAIRS.iter().map(|(h, b)| Row { key: format!("{h}|{b}").into(), words: if h == b { (*h).into() } else { format!("{h}, {b}").into() }, face: Some((*h).into()), ..Default::default() }).collect();
         self.drop("word-theme-fonts", Card::List(List { rows, chosen, width: 240., entry: Typed::None }), window, cx);
     }
 

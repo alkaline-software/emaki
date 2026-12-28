@@ -333,6 +333,23 @@ impl AppleTextSystemState {
         Ok(())
     }
 
+    /// The one face of this PostScript name, as a family of its own. (Studio addition.)
+    fn face_by_name(&self, name: &str) -> Option<font_kit::family_handle::FamilyHandle> {
+        // Such a name has no space in it, and most families that are not here have one.
+        if name.contains(' ') || !name.is_ascii() {
+            return None;
+        }
+        let one = |face| font_kit::family_handle::FamilyHandle::from_font_handles(std::iter::once(face));
+        if let Ok(face) = self.memory_source.select_by_postscript_name(name) {
+            return Some(one(face));
+        }
+        // font-kit takes the first of what is found, and there may be none.
+        let asked = core_text::font_descriptor::new_from_postscript_name(&CFString::new(name));
+        let found = core_text::font_collection::new_from_descriptors(&CFArray::from_CFTypes(&[asked])).get_descriptors();
+        found.filter(|found| !found.is_empty())?;
+        self.system_source.select_by_postscript_name(name).ok().map(one)
+    }
+
     fn load_family(
         &mut self,
         name: &str,
@@ -346,7 +363,11 @@ impl AppleTextSystemState {
         let family = self
             .memory_source
             .select_family_by_name(name)
-            .or_else(|_| self.system_source.select_family_by_name(name))?;
+            .or_else(|_| self.system_source.select_family_by_name(name))
+            // (Studio addition.) One face by its own name (its PostScript name): a
+            // family may give several weights one number, and no weight asked for
+            // tells them apart.
+            .or_else(|e| self.face_by_name(name).ok_or(e))?;
         for font in family.fonts() {
             let mut font = font.load()?;
 

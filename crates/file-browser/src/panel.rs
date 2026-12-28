@@ -225,10 +225,12 @@ pub struct Browser {
     typed: (String, Option<Instant>),
     /// The list of the folders the one showing is in.
     crumbs: bool,
+    crumbs_scroll: ScrollHandle,
     /// What is hidden is left out (⌘⇧.).
     hide: bool,
     /// The computer switcher's list is open.
     computers: bool,
+    computers_scroll: ScrollHandle,
     /// The columns as dragged; the one held (which, where the press was,
     /// its width then); Name's width fitting the names showing, and what
     /// it was counted for; Name's width at this draw.
@@ -278,6 +280,7 @@ pub struct Browser {
     /// Each column's scroll, by its folder, and the columns' own across.
     col_scrolls: HashMap<String, ScrollHandle>,
     cols_scroll: ScrollHandle,
+    side_scroll: ScrollHandle,
     /// How many columns stood at the last draw, so a new one is brought
     /// into sight.
     cols_seen: usize,
@@ -296,6 +299,7 @@ pub struct Browser {
     preview_for: String,
     /// The pane's width at this draw.
     pane_w: f32,
+    pane_h: f32,
     /// The theme's icons drawn large, each written at the size it is
     /// drawn (an icon is drawn at the size it says it is): held while
     /// the panel's pictures are.
@@ -374,8 +378,10 @@ impl Browser {
             scroll: Default::default(),
             typed: Default::default(),
             crumbs: Default::default(),
+            crumbs_scroll: Default::default(),
             hide: Default::default(),
             computers: Default::default(),
+            computers_scroll: Default::default(),
             col_drag: Default::default(),
             name_fit: Default::default(),
             name_now: Default::default(),
@@ -398,6 +404,7 @@ impl Browser {
             trail: Default::default(),
             col_scrolls: Default::default(),
             cols_scroll: Default::default(),
+            side_scroll: Default::default(),
             cols_seen: Default::default(),
             grid_cols: Default::default(),
             reveal_after: Default::default(),
@@ -406,6 +413,7 @@ impl Browser {
             preview_pictures: Default::default(),
             preview_for: Default::default(),
             pane_w: Default::default(),
+            pane_h: Default::default(),
             big_icons: Default::default(),
             cols_slide: Default::default(),
             folder_at: Default::default(),
@@ -2181,6 +2189,7 @@ impl Browser {
             None => self.picker_name_fit(window, cx).clamp(NAME_W, NAME_MAX),
         };
         self.name_now = want.min(room).max(NAME_MIN);
+        self.pane_h = f32::from(window.viewport_size().height);
         self.view_prepare(pane, cx);
         let dragging = self.col_drag.is_some();
         let mut root = self
@@ -2475,19 +2484,20 @@ impl Browser {
         // A folder let go anywhere under the computer goes at the end of
         // Places, as on their own head; on a place, before it.
         .child(
-            div()
+            div().relative().flex_1().min_h_0().child(div()
                 .id("browser-side")
-                .flex_1()
-                .min_h_0()
+                .size_full()
                 .px(px(10.))
                 .overflow_y_scroll()
+                .track_scroll(&self.side_scroll)
                 .on_drop(cx.listener(|this, d: &DragPlace, _, cx| this.picker_place_put(d.path.clone(), None, cx)))
                 .on_drop(cx.listener(|this, d: &DragItems, _, cx| {
                     for dir in this.picker_folders_of(&d.paths, cx) {
                         this.picker_place_put(dir, None, cx);
                     }
                 }))
-                .child(side),
+                .child(side))
+                .vertical_scrollbar(&self.side_scroll),
         )
         .into_any_element()
     }
@@ -2522,6 +2532,7 @@ impl Browser {
                     .child(hover_layer("browser-switch"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.computers = !this.computers;
+                        this.computers_scroll.set_offset(Point::default());
                         this.crumbs = false;
                         cx.notify();
                     }))
@@ -2543,12 +2554,13 @@ impl Browser {
         if !p.computers && !moving {
             return None;
         }
-        let mut menu = v_flex().w(px(260.)).p(px(5.)).rounded(px(10.)).bg(theme.popover).border_1().border_color(theme.border).shadow(float_shadow(&theme)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut rows: Vec<(f32, AnyElement)> = Vec::new();
         for (place, name) in std::iter::once((None, t("This computer").to_string())).chain(p.known.iter().map(|c| (Some(c.id.clone()), c.name.clone()))) {
             let (icon, tint) = self.place_look(place.as_deref());
             let on = place == p.place;
             let to = place.clone();
-            menu = menu.child(
+            rows.push((
+                28.,
                 menu_row(format!("browser-computer-{}", place.as_deref().unwrap_or("")).into(), theme.foreground, (theme.primary, theme.primary_foreground))
                     .h(px(28.))
                     .gap(px(8.))
@@ -2562,12 +2574,14 @@ impl Browser {
                             this.picker_go(to.clone(), start, true, cx);
                         }
                         cx.notify();
-                    })),
-            );
+                    }))
+                    .into_any_element(),
+            ));
         }
         let top = if cfg!(target_os = "macos") { BAR_H - 8. } else { 8. } + SWITCH_H + 4.;
         // Flush with the switcher, its icons and names in the switcher's
         // columns (`SWITCH_IN`).
+        let menu = drop_card(260., rows, self.pane_h - top, &self.computers_scroll, &theme);
         let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).opacity(out).when(moving, |d| d.child(next_frame()));
         Some(
             div()
@@ -2797,6 +2811,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.crumbs = !this.crumbs && !this.path.is_empty();
+                this.crumbs_scroll.set_offset(Point::default());
                 this.computers = false;
                 cx.notify();
             }))
@@ -2860,26 +2875,28 @@ impl Browser {
                 // button's left edge to line the icons up.
                 .child(div().w(px(12.)).flex().flex_shrink_0().justify_center().when(on, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(12.)))))
         };
-        let mut menu = v_flex().w(px(CRUMBS_W)).p(px(5.)).rounded(px(10.)).bg(theme.popover).border_1().border_color(theme.border).shadow(float_shadow(&theme)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut rows: Vec<(f32, AnyElement)> = Vec::new();
         for (ix, path) in steps.into_iter().enumerate() {
             let name = step_name(&path);
             let icon = icons::icon(self.host.icon(&name, true, false, dark), px(16.)).into_any_element();
             let place = p.place.clone();
-            menu = menu.child(item(format!("browser-crumb-{ix}").into(), icon, name, ix == 0).on_click(cx.listener(move |this, _, _, cx| {
+            rows.push((26., item(format!("browser-crumb-{ix}").into(), icon, name, ix == 0).on_click(cx.listener(move |this, _, _, cx| {
                 if this.path != path {
                     this.picker_go(place.clone(), path.clone(), true, cx);
                 } else {
                     this.crumbs = false;
                     cx.notify();
                 }
-            })));
+            })).into_any_element()));
         }
         let (icon, tint) = self.place_look(p.place.as_deref());
         let computer = self.place_name(p.place.as_deref());
         let place = p.place.clone();
-        menu = menu.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(theme.border)).child(
-            item("browser-crumb-computer".into(), Icon::default().path(icon).with_size(px(15.)).when_some(tint, |i, c| i.text_color(c)).into_any_element(), computer, false).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), String::new(), true, cx))),
-        );
+        rows.push((9., div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(theme.border).into_any_element()));
+        rows.push((
+            26.,
+            item("browser-crumb-computer".into(), Icon::default().path(icon).with_size(px(15.)).when_some(tint, |i, c| i.text_color(c)).into_any_element(), computer, false).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), String::new(), true, cx))).into_any_element(),
+        ));
         // Under the folder's button, flush with its left edge, as the
         // computers' list is under theirs, and kept inside the pane.
         let (x, y) = match p.folder_at.get() {
@@ -2889,6 +2906,7 @@ impl Browser {
             None => (14., BAR_H - 8.),
         };
         let x = x.min(p.pane_w - CRUMBS_W - 8.).max(8.);
+        let menu = drop_card(CRUMBS_W, rows, self.pane_h - y, &self.crumbs_scroll, &theme);
         let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).when(moving, |d| d.child(next_frame()));
         Some(
             div()
@@ -3592,6 +3610,33 @@ fn row_icon(path: SharedString, on_accent: bool, ink: Hsla) -> AnyElement {
 /// How far there something is, `t` of its time on its way in or out.
 fn toward(coming: bool, t: f32) -> f32 {
     if coming { t } else { 1. - t }
+}
+
+/// A list dropped from a control: a card as wide as asked, of rows each as
+/// tall as is said beside it, in `room` from its top to the pane's foot. What
+/// does not fit is scrolled to, the card cut at a whole row.
+fn drop_card(wide: f32, rows: Vec<(f32, AnyElement)>, room: f32, scroll: &ScrollHandle, theme: &gpui_component::Theme) -> Div {
+    // Its padding, its edges and the room under it.
+    let most = (room - 12. - 8.).max(60.);
+    let (mut tall, mut cut) = (0., false);
+    for (h, _) in &rows {
+        cut |= tall + h > most;
+        if !cut {
+            tall += h;
+        }
+    }
+    v_flex()
+        .relative()
+        .w(px(wide))
+        .p(px(5.))
+        .rounded(px(10.))
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(float_shadow(theme))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(v_flex().id("browser-drop-rows").h(px(tall)).overflow_y_scroll().track_scroll(scroll).children(rows.into_iter().map(|(h, row)| div().h(px(h)).flex_shrink_0().child(row))))
+        .when(cut, |d| d.flashing_scrollbar(scroll))
 }
 
 /// How far down a list is, `tall` in all and shown `room` high. The scroller

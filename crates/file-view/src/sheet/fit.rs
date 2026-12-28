@@ -33,7 +33,7 @@ impl Face {
     pub fn new(family: &str, size: f32, bold: bool, italic: bool) -> Face {
         static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Default::default);
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        let (face, widths) = kept.entry((family.to_string(), bold, italic, size.to_bits(), crate::office_faces::arrivals())).or_insert_with(|| (crate::office_faces::face(family, bold, italic), Widths::default())).clone();
+        let (face, widths) = kept.entry((family.to_string(), bold, italic, size.to_bits(), crate::office_faces::arrivals())).or_insert_with(|| (crate::office_faces::face(&crate::office_faces::in_cells(family), bold, italic), Widths::default())).clone();
         Face { face, size, bold, widths }
     }
 

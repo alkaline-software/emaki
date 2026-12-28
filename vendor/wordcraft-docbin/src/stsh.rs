@@ -117,22 +117,28 @@ pub(crate) fn fonts(table: &[u8], fc: u32, lcb: u32) -> Vec<String> {
         _ => return Vec::new(),
     };
     let Some(sttb) = table.get(fc as usize..end) else { return Vec::new() };
+    ffns(sttb).into_iter().map(name_of).collect()
+}
+
+/// FFN: ffid(1) wWeight(2) chs(1) ixchSzAlt(1) panose(10) fs(24) = 39 bytes, then the
+/// primary name, NUL-terminated, as UTF-16LE in the Word 97 files we accept (8-bit names
+/// from older writers fall back to Windows-1252).
+fn name_of(ffn: &[u8]) -> String {
+    let tail = ffn.get(FFN_HEADER.min(ffn.len())..).unwrap_or(&[]);
+    let units: Vec<u16> = tail.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).take(64).collect();
+    let s = String::from_utf16_lossy(&units);
+    if s.chars().any(|c| c as u32 > 0x7F || c.is_ascii_graphic() || c == ' ') || s.is_empty() {
+        s
+    } else {
+        // An 8-bit name reads as garbage through UTF-16; fall back to Windows-1252.
+        tail.iter().take_while(|&&b| b != 0).take(64).map(|&b| wordcraft_doc::encoding::cp1252(b)).collect()
+    }
+}
+
+/// The records of the table, as they lie.
+fn ffns(sttb: &[u8]) -> Vec<&[u8]> {
     let u16at = |o: usize| -> Option<u16> { sttb.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]])) };
     let Some(first) = u16at(0) else { return Vec::new() };
-    // FFN: ffid(1) wWeight(2) chs(1) ixchSzAlt(1) panose(10) fs(24) = 39 bytes, then the
-    // primary name, NUL-terminated, as UTF-16LE in the Word 97 files we accept (8-bit names
-    // from older writers fall back to Windows-1252).
-    let name_of = |ffn: &[u8]| -> String {
-        let tail = ffn.get(FFN_HEADER.min(ffn.len())..).unwrap_or(&[]);
-        let units: Vec<u16> = tail.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).take(64).collect();
-        let s = String::from_utf16_lossy(&units);
-        if s.chars().any(|c| c as u32 > 0x7F || c.is_ascii_graphic() || c == ' ') || s.is_empty() {
-            s
-        } else {
-            // An 8-bit name reads as garbage through UTF-16; fall back to Windows-1252.
-            tail.iter().take_while(|&&b| b != 0).take(64).map(|&b| wordcraft_doc::encoding::cp1252(b)).collect()
-        }
-    };
     // STTB header: [fExtend 0xFFFF] cData(2) cbExtra(2); each entry is followed by cbExtra
     // bytes (0 for font tables, but skip them if present).
     let (extended, cdata, cb_extra, mut at) =
@@ -149,9 +155,35 @@ pub(crate) fn fonts(table: &[u8], fc: u32, lcb: u32) -> Vec<String> {
         let start = at.saturating_add(len_bytes);
         let stop = start.saturating_add(cb);
         // A record cut short by the end of the table still yields what it holds.
-        out.push(name_of(sttb.get(start..stop.min(sttb.len())).unwrap_or(&[])));
+        out.push(sttb.get(start..stop.min(sttb.len())).unwrap_or(&[]));
         at = stop.saturating_add(usize::from(cb_extra));
     }
+    out
+}
+
+/// The same table as a .docx has it, `word/fontTable.xml`: each face's other name, its PANOSE number, character set, family and pitch, by which one that is not here is set in another. (Studio addition.)
+pub(crate) fn font_table(table: &[u8], fc: u32, lcb: u32) -> String {
+    use std::fmt::Write as _;
+    let sttb = (fc as usize).checked_add(lcb as usize).and_then(|end| table.get(fc as usize..end)).unwrap_or(&[]);
+    let said = |text: &str| text.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:fonts xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+    let mut named = std::collections::HashSet::new();
+    for ffn in ffns(sttb) {
+        let name = name_of(ffn);
+        let (Some(head), true) = (ffn.get(..FFN_HEADER), !name.is_empty() && named.insert(name.clone())) else { continue };
+        let at = |i: usize| head.get(i).copied().unwrap_or(0);
+        let _ = write!(out, "<w:font w:name=\"{}\">", said(&name));
+        // Where the other name begins, counted in letters from where the first does.
+        let alt: Vec<u16> = ffn.get(FFN_HEADER + 2 * usize::from(at(4))..).filter(|_| at(4) > 0).unwrap_or(&[]).as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).take(64).collect();
+        if !alt.is_empty() {
+            let _ = write!(out, "<w:altName w:val=\"{}\"/>", said(&String::from_utf16_lossy(&alt)));
+        }
+        let panose: String = (5..15).map(|i| format!("{:02X}", at(i))).collect();
+        let family = ["auto", "roman", "swiss", "modern", "script", "decorative"].get(usize::from(at(0) >> 4 & 7)).unwrap_or(&"auto");
+        let pitch = ["default", "fixed", "variable"].get(usize::from(at(0) & 3)).unwrap_or(&"default");
+        let _ = write!(out, "<w:panose1 w:val=\"{panose}\"/><w:charset w:val=\"{:02X}\"/><w:family w:val=\"{family}\"/><w:pitch w:val=\"{pitch}\"/></w:font>", at(3));
+    }
+    out.push_str("</w:fonts>");
     out
 }
 

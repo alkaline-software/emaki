@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use skrifa::raw::TableProvider;
 
+use crate::missing::{self, By, Here};
 use crate::{FaceRef, FontDb};
 
 /// A requested font resolved to a face.
@@ -79,7 +80,7 @@ struct EastAsian {
     line: f64,
 }
 
-const EAST_ASIAN: [EastAsian; 13] = [
+const EAST_ASIAN: [EastAsian; 15] = [
     EastAsian { names: &["simsun", "宋体", "nsimsun", "新宋体"], near: &["Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC"], line: 1.3 },
     EastAsian { names: &["simhei", "黑体"], near: &["Heiti SC", "STHeiti", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC"], line: 1.3 },
     EastAsian { names: &["kaiti", "楷体", "楷体_gb2312", "kaiti_gb2312"], near: &["Kaiti SC", "STKaiti", "LXGW WenKai"], line: 1.3 },
@@ -93,6 +94,8 @@ const EAST_ASIAN: [EastAsian; 13] = [
     EastAsian { names: &["yu gothic", "游ゴシック", "yu gothic light", "游ゴシック light", "yu gothic medium", "游ゴシック medium"], near: &["YuGothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP"], line: 1.43 },
     EastAsian { names: &["yu mincho", "游明朝", "yu mincho light", "游明朝 light", "yu mincho demibold", "游明朝 demibold"], near: &["YuMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"], line: 1.43 },
     EastAsian { names: &["malgun gothic", "맑은 고딕"], near: &["Apple SD Gothic Neo", "Noto Sans CJK KR"], line: 1.73 },
+    EastAsian { names: &["batang", "바탕", "batangche", "바탕체"], near: &["AppleMyungjo", "Noto Serif CJK KR", "Apple SD Gothic Neo"], line: 1.3 },
+    EastAsian { names: &["pmingliu", "新細明體", "mingliu", "細明體"], near: &["Songti TC", "LiSong Pro", "Noto Serif CJK TC", "PingFang TC"], line: 1.3 },
 ];
 
 fn east_asian(family: &str) -> Option<&'static EastAsian> {
@@ -100,16 +103,58 @@ fn east_asian(family: &str) -> Option<&'static EastAsian> {
     EAST_ASIAN.iter().find(|f| f.names.contains(&family.as_str()))
 }
 
-/// How tall Word makes a line of an East Asian face, in ems, for one that stands in for it: measured on Word's own pages, by ElyOffice's makers and by the studio's. Those of Meiryo, Yu Gothic, Yu Mincho and MS Mincho are figures others have published (file-view's `docs/word.md`, Faces). (Studio addition.)
-pub fn east_asian_line(family: &str) -> Option<f64> {
-    east_asian(family).map(|f| f.line)
+/// The open faces and those of other systems that stand in for one of Office's, or of the systems', the nearest first. None for a name that is no such face's. (Studio addition.)
+pub fn near(family: &str) -> impl Iterator<Item = &'static str> + use<> {
+    stand_in(family).into_iter().chain(east_asian(family).into_iter().flat_map(|f| f.near.iter().copied())).chain(substitutes(family).iter().copied())
 }
 
-/// Substitutes to try, in order, for a family that isn't installed. Open fonts that are
+/// Whether a family of Office's or of Windows' is one for Chinese, Japanese or Korean, by its name. (Studio addition.)
+pub fn is_east_asian_name(family: &str) -> bool {
+    east_asian(family).is_some()
+}
+
+/// Whether a family is here, or is one of Office's or of the systems' that others stand in for: Office has those wherever it is. (Studio addition.)
+fn known_or_here(db: &FontDb, family: &str) -> bool {
+    db.has_family(family) || near(family).next().is_some()
+}
+
+/// The face Word takes for one that is not here, by what the files opened said of it, where the name is not one of Office's that has its own to stand in for it. (Studio addition.)
+pub fn in_place(family: &str) -> Option<String> {
+    let db = FontDb::global();
+    let said = missing::said(By::Word, family);
+    let eastern = |f: &str| east_asian(f).is_some() || db.has_family(f) && db.face(f, "Regular").is_east_asian();
+    let has = |f: &str| known_or_here(db, f);
+    let on = Here { has: &has, eastern: &eastern };
+    if family.trim().is_empty() || stand_in(family).is_some_and(|open| db.has_family(open)) {
+        return None;
+    }
+    match near(family).next() {
+        Some(_) => missing::other_name(said.as_ref(), &on),
+        None => Some(missing::in_place(By::Word, family, said.as_ref(), false, &on)),
+    }
+}
+
+/// How tall Word makes a line of an East Asian face, in ems, for one that stands in for it: measured on Word's own pages, by ElyOffice's makers and by the studio's. Those of Meiryo, Yu Gothic, Yu Mincho and MS Mincho are figures others have published (file-view's `docs/word.md`, Faces). (Studio addition.)
+pub fn east_asian_line(family: &str) -> Option<f64> {
+    // One no table knows is as tall as what Word takes for it, where that is not here itself.
+    east_asian(family).or_else(|| in_place(family).filter(|f| !FontDb::global().has_family(f)).and_then(|f| east_asian(&f))).map(|f| f.line)
+}
+
+/// The face Word lends a letter of East Asia where the one named for it is Latin. (Studio addition.)
+pub fn lent(hangul: bool, bold: bool, italic: bool) -> Option<Resolved> {
+    missing::lent(hangul).map(|f| resolve(f, bold, italic)).filter(|r| r.face.is_east_asian())
+}
+
+const SANS: &[&str] = &["Carlito", "Helvetica Neue", "Arial", "Liberation Sans", "Noto Sans", "DejaVu Sans", "Source Sans 3"];
+
+/// The sans faces of Office and Windows that have no open face of their own here. (Studio addition.)
+const SANS_FACES: [&str; 22] = ["impact", "arial black", "calibri", "calibri light", "carlito", "aptos", "aptos display", "aptos narrow", "aptos light", "aptos semibold", "candara", "corbel", "segoe ui", "segoe ui light", "segoe ui semibold", "verdana", "tahoma", "trebuchet ms", "century gothic", "franklin gothic book", "franklin gothic medium", "gill sans mt"];
+
+/// Substitutes to try, in order, for a family that isn't installed. None for one this list does not know, which goes by `missing`. (Studio change.)
+/// Open fonts that are
 /// metric-compatible come first (Carlito ↔ Calibri, Caladea ↔ Cambria, Liberation ↔ Arial /
 /// Times New Roman / Courier New), then common system fonts, then our bundled families.
 fn substitutes(family: &str) -> &'static [&'static str] {
-    const SANS: &[&str] = &["Carlito", "Helvetica Neue", "Arial", "Liberation Sans", "Noto Sans", "DejaVu Sans", "Source Sans 3"];
     const SERIF: &[&str] = &["Caladea", "Times New Roman", "Liberation Serif", "Georgia", "Noto Serif", "DejaVu Serif", "Source Serif 4"];
     const MONO: &[&str] = &["Courier New", "Liberation Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "JetBrains Mono"];
     const ARIAL: &[&str] = &["Liberation Sans", "Helvetica", "Helvetica Neue", "Arimo", "Source Sans 3"];
@@ -149,7 +194,7 @@ fn substitutes(family: &str) -> &'static [&'static str] {
         "palatino linotype" | "book antiqua" | "palatino" => PALATINO,
         "arial" | "helvetica" | "arial nova" => ARIAL,
         "times new roman" | "times" => TIMES,
-        "courier new" | "courier" | "consolas" | "lucida console" | "cascadia code" | "cascadia mono" => MONO,
+        "courier new" | "courier" | "consolas" | "lucida console" => MONO,
         "symbol" | "wingdings" | "segoe ui symbol" | "webdings" => SYMBOL,
         "cambria"
         | "cambria math"
@@ -163,9 +208,9 @@ fn substitutes(family: &str) -> &'static [&'static str] {
         | "sitka text"
         | "sitka"
         | "aptos serif" => SERIF,
-        _ if f.contains("mono") || f.contains("code") => MONO,
-        _ if f.contains("serif") && !f.contains("sans") => SERIF,
-        _ => SANS,
+        "aptos mono" => MONO,
+        _ if SANS_FACES.contains(&f.as_str()) => SANS,
+        _ => &[],
     }
 }
 
@@ -261,11 +306,12 @@ fn style_name(bold: bool, italic: bool) -> &'static str {
 /// Resolve `family` with bold/italic to a face (memoised until user fonts are added or removed,
 /// [`FontDb::generation`]).
 pub fn resolve(family: &str, bold: bool, italic: bool) -> Resolved {
-    type Memo = (u64, HashMap<(String, bool, bool), Resolved>);
+    // By the faces there are and what files have said of them. (Studio change.)
+    type Memo = ((u64, u64), HashMap<(String, bool, bool), Resolved>);
     static CACHE: OnceLock<Mutex<Memo>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new((0, HashMap::new())));
+    let cache = CACHE.get_or_init(|| Mutex::new(((0, 0), HashMap::new())));
     let db = FontDb::global();
-    let generation = db.generation();
+    let generation = (db.generation(), missing::told());
     let key = (family.to_string(), bold, italic);
     {
         let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -279,10 +325,10 @@ pub fn resolve(family: &str, bold: bool, italic: bool) -> Resolved {
     let (fam, substituted) = if db.has_family(family) {
         (family.to_string(), false)
     } else {
-        // (Studio change: the open face drawn to its widths first, and an East Asian one's own kind.)
-        let near = stand_in(family).into_iter().chain(east_asian(family).into_iter().flat_map(|f| f.near.iter().copied()));
-        let s = near.chain(substitutes(family).iter().copied()).find(|s| db.has_family(s)).unwrap_or(crate::FALLBACK_FAMILY);
-        (s.to_string(), true)
+        // (Studio change: what Word takes for it, by what the file says; then one of the same kind.)
+        let first = |name: &str| db.has_family(name).then(|| name.to_string()).or_else(|| near(name).find(|s| db.has_family(s)).map(String::from));
+        let put = in_place(family).and_then(|f| first(&f)).or_else(|| first(family));
+        (put.or_else(|| SANS.iter().find(|s| db.has_family(s)).map(|s| s.to_string())).unwrap_or_else(|| crate::FALLBACK_FAMILY.into()), true)
     };
     let face = db.face(&fam, style_name(bold, italic));
     let r = Resolved { synth_bold: bold && face.weight < 600.0, synth_italic: italic && !face.italic, substituted, face: FaceRef::of(&face) };

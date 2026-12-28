@@ -76,6 +76,8 @@ pub(super) fn thing(words: impl Into<SharedString>, press: (&'static str, &'stat
 
 /// The room about a formula being worked out, at its sides and over it, and how tall a line of it is.
 const WORKED: (f32, f32, f32) = (9., 6., 18.);
+/// The room a scroll bar has beside words.
+const BESIDE: f32 = 12.;
 
 /// The key a card says it by that one of its names is written over for a while: Escape puts it back, and the card stays.
 pub(super) const WRITING: &str = "writing";
@@ -506,7 +508,8 @@ impl SheetPane {
                     .into_any_element()
             }
             Part::Said(words) => div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).child(words.clone()).into_any_element(),
-            Part::Worked { shown, .. } => {
+            Part::Worked { nth, shown } => {
+                let scroll = self.worked_scroll(*nth);
                 use gpui::{FontStyle, HighlightStyle, UnderlineStyle};
                 let mut looks: Vec<(std::ops::Range<usize>, HighlightStyle)> = vec![];
                 let next = HighlightStyle { color: Some(theme.primary), underline: Some(UnderlineStyle { thickness: px(1.), color: Some(theme.primary), wavy: false }), ..Default::default() };
@@ -522,29 +525,51 @@ impl SheetPane {
                 looks.retain(|(r, _)| !r.is_empty());
                 looks.sort_by_key(|(r, _)| r.start);
                 div()
-                    .id(SharedString::from(format!("sheet-worked-{}-{}", shown.sheet, shown.at.a1())))
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(px(WORKED.0))
-                    .py(px(WORKED.1))
                     .rounded(px(6.))
                     .bg(theme.foreground.opacity(0.045))
-                    .text_size(px(12.5))
-                    .line_height(px(WORKED.2))
-                    .text_color(theme.foreground)
-                    .overflow_y_scroll()
-                    .child(gpui::StyledText::new(shown.words.clone()).with_highlights(looks))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sheet-worked-{}-{}", shown.sheet, shown.at.a1())))
+                            .size_full()
+                            .pl(px(WORKED.0))
+                            .pr(px(WORKED.0.max(BESIDE)))
+                            .py(px(WORKED.1))
+                            .text_size(px(12.5))
+                            .line_height(px(WORKED.2))
+                            .text_color(theme.foreground)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(gpui::StyledText::new(shown.words.clone()).with_highlights(looks)),
+                    )
+                    .flashing_scrollbar(&scroll)
                     .into_any_element()
             }
         }
+    }
+
+    /// Where the formula `nth` being worked out is scrolled to.
+    fn worked_scroll(&self, nth: usize) -> ScrollHandle {
+        let working = self.working.borrow();
+        let Some(mut all) = working.as_ref().map(|w| w.scrolls.borrow_mut()) else { return ScrollHandle::new() };
+        while all.len() <= nth {
+            all.push(ScrollHandle::new());
+        }
+        all[nth].clone()
+    }
+
+    pub(super) fn worked_scrollers(&self) -> Vec<ScrollHandle> {
+        self.form.as_ref().and(self.working.borrow().as_ref()).map_or_else(Vec::new, |w| w.scrolls.borrow().clone())
     }
 
     /// How tall the room of a formula being worked out is: its lines, and never less than it had.
     fn worked_tall(&self, nth: usize, words: &str, wide: f32, window: &Window) -> f32 {
         let style = window.text_style();
         let run = TextRun { len: words.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
-        let lines = window.text_system().shape_text(words.to_string().into(), px(12.5), &[run], Some(px(wide - 2. * WORKED.0 - 1.)), None).map_or(1, |all| all.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>());
+        let lines = window.text_system().shape_text(words.to_string().into(), px(12.5), &[run], Some(px(wide - WORKED.0 - WORKED.0.max(BESIDE) - 1.)), None).map_or(1, |all| all.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>());
         let now = lines.clamp(1, 10) as f32 * WORKED.2 + 2. * WORKED.1;
         let working = self.working.borrow();
         let Some(mut had) = working.as_ref().map(|w| w.tall.borrow_mut()) else { return now };
@@ -739,7 +764,7 @@ impl SheetPane {
                 cx.stop_propagation();
             }))
             // The bar of a long one stands in the card's own margin, beside the lines.
-            .child(div().relative().mr(px(-12.)).child(v_flex().id("sheet-form-rows").pr(px(12.)).gap(px(4.)).max_h(px(high)).overflow_y_scroll().track_scroll(&f.rows).children(rows).when(spare > 0.5, |d| d.child(div().h(px(spare)).mt(px(-4.)).flex_shrink_0()))).when(cover > 0.5, |d| d.child(div().absolute().left_0().right(px(12.)).bottom_0().h(px(cover)).bg(theme.popover))).child(edges).vertical_scrollbar(&f.rows))
+            .child(div().relative().mr(px(-12.)).child(v_flex().id("sheet-form-rows").pr(px(12.)).gap(px(4.)).max_h(px(high)).overflow_y_scroll().track_scroll(&f.rows).children(rows).when(spare > 0.5, |d| d.child(div().h(px(spare)).mt(px(-4.)).flex_shrink_0()))).when(cover > 0.5, |d| d.child(div().absolute().left_0().right(px(12.)).bottom_0().h(px(cover)).bg(theme.popover))).child(edges).flashing_scrollbar(&f.rows))
             .child(feet);
         let sheet = press_round("sheet-form-off", room, self.refer_room(window), cx.listener(|this, _, window, cx| {
             if this.menus.open.is_none() {

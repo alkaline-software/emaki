@@ -121,6 +121,7 @@ impl Lane {
                     .gap(px(GAP))
                     .items_stretch()
                     .overflow_x_scroll()
+                    .scrolls_bare()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
                     // The fingers have it from a button's way.

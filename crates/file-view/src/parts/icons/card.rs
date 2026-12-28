@@ -309,8 +309,8 @@ impl Render for IconsCard {
                 .flex_1()
                 .min_h_0()
                 .items_start()
-                .child(div().relative().w(px(side)).h_full().flex_shrink_0().border_r_1().border_color(theme.border).child(div().id("part-icon-groups").size_full().overflow_y_scroll().track_scroll(&self.groups).child(groups)).vertical_scrollbar(&self.groups))
-                .child(div().relative().flex_1().min_w_0().h_full().p(px(8.)).pb_0().child(div().w_full().h(px(seen)).child(grid)).vertical_scrollbar(&self.grid.0.borrow().base_handle)),
+                .child(div().relative().w(px(side)).h_full().flex_shrink_0().border_r_1().border_color(theme.border).child(div().id("part-icon-groups").size_full().overflow_y_scroll().track_scroll(&self.groups).child(groups)).flashing_scrollbar(&self.groups))
+                .child(div().relative().flex_1().min_w_0().h_full().p(px(8.)).pb_0().child(div().w_full().h(px(seen)).child(grid)).flashing_scrollbar(&self.grid.0.borrow().base_handle)),
         ).child(foot);
         let focus = self.focus.clone();
         card::render(self, &focus, body, window, cx)

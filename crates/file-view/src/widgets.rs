@@ -351,6 +351,20 @@ pub fn drawing(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// How tall what floats in the window drawn now may be, `most` where it has
+/// the room.
+pub(crate) fn no_taller(most: f32) -> f32 {
+    let view = TALL.get();
+    crate::touch::no_taller(if view > 0. { most.min((view - 28.).max(120.)) } else { most })
+}
+
+/// The bar of what scrolls in a card, laid over it `pad` further to the right,
+/// in the card's own padding, so it stands beside the rows and not on them.
+pub(crate) fn bar_beside<H: gpui_component::scroll::ScrollbarHandle + Clone>(handle: &H, pad: f32) -> Div {
+    use gpui_component::scroll::ScrollableElement as _;
+    div().absolute().top_0().bottom_0().left_0().right(px(-pad)).flashing_scrollbar(handle)
+}
+
 /// Whether what drops from a control goes up from it: a control at the
 /// window's foot has no room for it below, where it was pushed up over the
 /// control and took the press that would have put it away.

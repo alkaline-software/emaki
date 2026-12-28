@@ -264,8 +264,11 @@ impl SheetPane {
         self.menus.name(scrollers);
         self.picker.read(cx).name(scrollers);
         self.things_name(scrollers, cx);
-        for list in [self.pop_scroller(), self.form_scroller()].into_iter().flatten() {
+        for list in [self.pop_scroller(), self.form_scroller()].into_iter().flatten().chain(self.worked_scrollers()) {
             scrollers.name_over(&list);
+        }
+        if let Some(note) = self.note_scroller() {
+            scrollers.name(&note);
         }
     }
 

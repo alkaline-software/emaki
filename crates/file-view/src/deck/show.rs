@@ -1309,7 +1309,14 @@ impl Screen {
                             .h_full()
                             .gap(px(14.))
                             .child(edge(div()).flex_shrink_0().w(px(nw)).h(px(nh)).bg(theme.muted).children(next.map(|i| img(ImageSource::Render(i)).size_full())))
-                            .child(div().id("show-notes").flex_1().min_h_0().overflow_y_scroll().track_scroll(&show.notes_scroll).text_size(px(17.)).line_height(px(26.)).child(notes)),
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(div().id("show-notes").size_full().overflow_y_scroll().track_scroll(&show.notes_scroll).text_size(px(17.)).line_height(px(26.)).child(notes))
+                                    .child(crate::widgets::bar_beside(&show.notes_scroll, PAD)),
+                            ),
                     ),
             )
             .child(bar)

@@ -390,7 +390,7 @@ impl Render for ThesaurusCard {
             .w(px(wide))
             .capture_key_down(cx.listener(Self::key))
             .child(div().p(px(8.)).when(!empty || none, |d| d.border_b_1().border_color(theme.border)).child(div().h(px(28.)).flex().items_center().rounded(px(6.)).bg(gpui_component::input::ground(&theme)).child(Input::new(&self.typed).appearance(false).bordered(false))))
-            .children((!empty || none).then(|| div().relative().child(div().id("part-words").w_full().max_h(px(tall - 45.)).overflow_y_scroll().track_scroll(&self.scroll).p(px(6.)).children(rows).when(none, |d| d.child(div().p(px(8.)).text_color(theme.muted_foreground).child(t("No results"))))).vertical_scrollbar(&self.scroll)));
+            .children((!empty || none).then(|| div().relative().child(div().id("part-words").w_full().max_h(px(tall - 45.)).overflow_y_scroll().track_scroll(&self.scroll).p(px(6.)).children(rows).when(none, |d| d.child(div().p(px(8.)).text_color(theme.muted_foreground).child(t("No results"))))).flashing_scrollbar(&self.scroll)));
         let focus = self.focus.clone();
         card::render(self, &focus, body, window, cx)
     }

@@ -333,7 +333,7 @@ impl Render for DiagramCard {
                     }))
             }))
         });
-        let list = div().relative().flex_1().min_w_0().when(galleries, |d| d.h_full()).child(div().id("part-diagram-list").w_full().max_h(px(tall)).when(galleries, |d| d.h_full()).overflow_y_scroll().track_scroll(&self.scroll).p(px(8.)).flex().flex_col().children(rows.into_iter().map(|row| div().flex_shrink_0().child(row)))).vertical_scrollbar(&self.scroll);
+        let list = div().relative().flex_1().min_w_0().when(galleries, |d| d.h_full()).child(div().id("part-diagram-list").w_full().max_h(px(tall)).when(galleries, |d| d.h_full()).overflow_y_scroll().track_scroll(&self.scroll).p(px(8.)).flex().flex_col().children(rows.into_iter().map(|row| div().flex_shrink_0().child(row)))).flashing_scrollbar(&self.scroll);
         let body = div().w(px(wide)).when(galleries, |d| d.h(px(tall))).flex().children(groups).child(list);
         let focus = self.focus.clone();
         card::render(self, &focus, body, window, cx)

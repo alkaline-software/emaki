@@ -170,7 +170,7 @@ pub fn read(path: &Path, password: Option<&str>) -> Result<Read, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if is_book(&ext) {
         as_the_region_has_it();
-        crate::office_faces::bring(crate::office_faces::named_in(&bytes), crate::office_faces::For::Sheet);
+        crate::office_faces::bring(crate::office_faces::named_in(&bytes, crate::office_faces::For::Sheet), crate::office_faces::For::Sheet);
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let (wb, warnings) = gridcraft_engine::io::open_bytes_with_password(&name, &bytes, password).map_err(|e| e.to_string())?;
         return Ok(Read::Book(Box::new(DocState::new(wb, Some(path.to_string_lossy().to_string()), name)), warnings));

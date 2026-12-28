@@ -8,6 +8,7 @@ Each is marked `(Studio addition.)` where it is made.
 
 1. **Raised and lowered letters** (`C_ISS` in `fmt.rs`): upstream knew them only by how far they are moved, and a file that says superscript or subscript, as Word's own Font card does, had them flat.
 2. `Cargo.toml` writes out what upstream's takes from its workspace.
+3. **The font table is kept** (`font_table` in `stsh.rs`) as a .docx has it: each face's other name, PANOSE number, character set, family and pitch, by which one that is not here is set in another.
 
 ## Taking a newer one
 

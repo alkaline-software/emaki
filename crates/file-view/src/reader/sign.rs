@@ -354,6 +354,7 @@ impl Signer {
                 }))
         });
         let list = div().id("sign-rows").w_full().max_h(px(ROW * 4.5)).overflow_y_scroll().track_scroll(&self.rows).child(v_flex().w_full().children(rows));
+        let list = div().relative().child(list).child(crate::widgets::bar_beside(&self.rows, 5.));
         let new = h_flex()
             .id("sign-new")
             .h(px(30.))

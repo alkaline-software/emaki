@@ -177,6 +177,19 @@ struct ScrollbarStateInner {
     horizontal_width: WidthAnimation,
     // When the bar was first drawn. (Studio addition.)
     born: Instant,
+    // Whether there was more than fits as it was last drawn. (Studio addition.)
+    over: bool,
+}
+
+impl ScrollbarStateInner {
+    /// There is more than fits, or not. Where a bar flashes, the first of it
+    /// shows the bar as a scroll does, for as long. (Studio addition.)
+    fn holds(&mut self, over: bool, flashes: bool, now: Instant) {
+        if flashes && over && !self.over {
+            self.last_scroll_time = Some(now);
+        }
+        self.over = over;
+    }
 }
 
 impl Default for ScrollbarState {
@@ -197,6 +210,7 @@ impl Default for ScrollbarState {
             vertical_width: WidthAnimation::new(now),
             horizontal_width: WidthAnimation::new(now),
             born: now,
+            over: false,
         })))
     }
 }
@@ -955,6 +969,9 @@ pub struct Scrollbar {
     /// Set to whether the bar is drawn, at each paint (`shown`). (Studio
     /// addition.)
     shown: Option<Rc<Cell<bool>>>,
+    /// It shows by itself as what it is of comes in sight with more than fits
+    /// (`flash`). (Studio addition.)
+    flashes: bool,
 }
 
 impl Scrollbar {
@@ -979,6 +996,7 @@ impl Scrollbar {
             styles: ScrollbarStyles::default(),
             click_when_hidden: false,
             shown: None,
+            flashes: false,
         }
     }
 
@@ -1092,12 +1110,28 @@ impl Scrollbar {
         self
     }
 
+    /// A thinner bar nearer its edge, for what has only a line's air there: a
+    /// wide formula, a wide table on a page of text. (Studio addition.)
+    pub fn slim(self) -> Self {
+        let thumb = |t: ScrollbarThumbStyle| t.width(px(3.)).inset(px(1.));
+        self.styles(|s| s.track(|t| t.width(px(6.))).thumb(thumb).thumb_hover(thumb).thumb_active(thumb))
+    }
+
     /// Take a click in the bar's strip when the bar has faded too, as an
     /// editor's does: the strip is the bar's own there, with nothing
     /// under it to click. Elsewhere a hidden bar lies over rows, and
     /// the click is theirs. (Studio addition.)
     pub fn click_when_hidden(mut self, on: bool) -> Self {
         self.click_when_hidden = on;
+        self
+    }
+
+    /// Show by itself, for as long as after a scroll, as what it is of first
+    /// comes in sight with more in it than fits, and again as its content grows
+    /// past its room: a list that drops looks whole otherwise. Not for a page or
+    /// an editor, which would flash at every tab. (Studio addition.)
+    pub fn flash(mut self) -> Self {
+        self.flashes = true;
         self
     }
 
@@ -1523,6 +1557,14 @@ impl Element for Scrollbar {
             let time = if settling { inner.last_scroll_time } else { Some(now) };
             inner = inner.with_last_scroll(current_offset, time);
         }
+        // (Studio addition.)
+        let (all, seen) = (
+            self.scroll_size.unwrap_or(self.scroll_handle.content_size()),
+            self.scroll_viewport_size.unwrap_or(hitbox.size),
+        );
+        let over = self.axis.has_vertical() && all.height > seen.height
+            || self.axis.has_horizontal() && all.width > seen.width;
+        inner.holds(over, self.flashes, now);
 
         let is_hovered = inner.hovered_axis.is_some() || inner.hovered_on_thumb.is_some();
         let is_dragging = inner.dragged_axis.is_some();
@@ -1882,7 +1924,7 @@ impl Element for Scrollbar {
                     } else {
                         Bounds::new(point(state.bounds.left(), state.thumb_fill_bounds.top()), size(state.bounds.size.width, state.thumb_fill_bounds.size.height))
                     };
-                    window.note_bar(column, hitbox_bounds);
+                    window.note_bar(column, hitbox_bounds, self.scroll_handle.viewport_bounds());
 
                     let paint = |cx: &mut Window| {
                         cx.paint_quad(fill(painted_bounds, painted_track_bg));
@@ -2855,6 +2897,49 @@ mod tests {
                 assert_eq!(scrollbar.style_for_hovered_thumb(cx).3, px(8.));
             }
         });
+    }
+
+    #[gpui::test]
+    fn a_bar_that_flashes_shows_as_its_list_comes_and_then_goes(cx: &mut TestAppContext) {
+        struct Harness {
+            tall: Rc<Cell<f32>>,
+            flash: bool,
+            shown: Rc<Cell<bool>>,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                let handle = TestHandle::new(size(px(100.), px(self.tall.get())));
+                let bar = Scrollbar::vertical(&handle)
+                    .id("bar")
+                    .mode(ScrollbarMode::Scrolling)
+                    .shown(self.shown.clone());
+                div().relative().size(px(100.)).child(if self.flash { bar.flash() } else { bar })
+            }
+        }
+        const IDLE: Duration = Duration::from_millis(60);
+        cx.update(|cx| {
+            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new()
+                .with_motion(ScrollbarMotion::default().with_idle(IDLE));
+        });
+        for flash in [true, false] {
+            let (tall, shown) = (Rc::new(Cell::new(80.)), Rc::new(Cell::new(false)));
+            let (_, cx) = cx.add_window_view({
+                let (tall, shown) = (tall.clone(), shown.clone());
+                move |_, _| Harness { tall, flash, shown }
+            });
+            let drawn = |cx: &mut VisualTestContext, to: f32| {
+                tall.set(to);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                shown.get()
+            };
+            assert!(!drawn(cx, 80.), "all of it fits");
+            assert_eq!(drawn(cx, 500.), flash, "more than fits");
+            std::thread::sleep(IDLE * 2);
+            assert!(!drawn(cx, 500.), "gone after its time");
+            assert!(!drawn(cx, 900.), "and drawn again it stays gone");
+            assert!(!drawn(cx, 80.));
+            assert_eq!(drawn(cx, 500.), flash, "past its room again");
+        }
     }
 
     #[gpui::test]

@@ -204,22 +204,12 @@ impl SheetPane {
         crate::viewer::SizeNow { fit: self.shown, percent: self.zoom, fits: Some(phrase("Fit Page")), wide: false, whole: None }
     }
 
-    /// The faces offered: the one here, those the workbook uses, and the
-    /// usual ones this machine has.
-    pub(super) fn fonts(&self, now: &str, cx: &App) -> Vec<String> {
-        const USUAL: [&str; 22] = ["Aptos", "Arial", "Avenir Next", "Calibri", "Cambria", "Consolas", "Courier New", "Garamond", "Georgia", "Helvetica Neue", "Menlo", "Optima", "Palatino", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana", "PingFang SC", "Songti SC", "Hiragino Sans", "Microsoft YaHei"];
-        let have: std::collections::HashSet<String> = cx.text_system().all_font_names().into_iter().chain(crate::office_faces::families()).collect();
-        let mut out = vec![now.to_string()];
-        if let Some(b) = self.data.book() {
-            for (_, s) in b.wb().styles.iter() {
-                out.push(s.font.name.clone());
-            }
-        }
-        out.extend(USUAL.iter().filter(|f| have.contains(**f)).map(|f| f.to_string()));
-        let mut seen = std::collections::HashSet::new();
-        out.retain(|f| seen.insert(f.clone()));
+    /// The faces the workbook's cells are in.
+    pub(super) fn fonts(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.data.book().into_iter().flat_map(|b| b.wb().styles.iter().map(|(_, s)| s.font.name.clone()).collect::<Vec<_>>()).collect();
+        out.sort_by_key(|f| f.to_lowercase());
+        out.dedup();
         out.truncate(40);
-        out[1..].sort_by_key(|f| f.to_lowercase());
         out
     }
 
@@ -443,7 +433,7 @@ impl SheetPane {
             let gone = |all: &[SheetTab]| (!all.is_empty()).then(|| div().flex_shrink_0().w(px(all.iter().map(|s| s.wide).sum::<f32>() - 2.)));
             let (before, after) = (gone(&sheets[..from]), gone(&sheets[to..]));
             let near = sheets.into_iter().skip(from).take(to - from);
-            let tabs = h_flex().id("sheet-tabs").flex_shrink(1.).min_w_0().rounded_bl(px(round)).overflow_x_scroll().track_scroll(&self.tabs_at).when_some(whole, |d, w| d.max_w(px(w - 2.))).gap(px(2.)).children(before).children(near.enumerate().map(|(n, SheetTab { ix, name, wide, color })| {
+            let tabs = h_flex().id("sheet-tabs").flex_shrink(1.).min_w_0().rounded_bl(px(round)).overflow_x_scroll().scrolls_bare().track_scroll(&self.tabs_at).when_some(whole, |d, w| d.max_w(px(w - 2.))).gap(px(2.)).children(before).children(near.enumerate().map(|(n, SheetTab { ix, name, wide, color })| {
                 let here = ix == now;
                 h_flex()
                     .id(("sheet-tab", ix))

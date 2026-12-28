@@ -150,6 +150,7 @@ impl<'a> Setting<'a> {
     fn of(look: &'a Look, book: bool, theme: &gpui_component::Theme, window: &Window) -> Self {
         let lacking = theme.font_family.clone();
         let mut face = font(look.family.as_ref().and_then(|f| crate::office_faces::family(f, window)).unwrap_or_else(|| lacking.clone()));
+        face.fallbacks = if book { crate::office_faces::behind(window) } else { None };
         face.weight = if look.bold { if book { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let ink = if look.link { readable(theme.link, look.fill.unwrap_or(sheet_ground(theme))) } else { look.ink.unwrap_or(theme.foreground) };
@@ -176,6 +177,7 @@ impl<'a> Setting<'a> {
         let of = |(at, font): (std::ops::Range<usize>, Option<&(gridcraft_model::Font, Option<Hsla>)>)| {
             let Some((f, own)) = font else { return self.run(at.len()) };
             let mut face = gpui::font(crate::office_faces::family(&f.name.clone().into(), window).unwrap_or_else(|| self.lacking.clone()));
+            face.fallbacks = crate::office_faces::behind(window);
             face.weight = if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
             face.style = if f.italic { FontStyle::Italic } else { FontStyle::Normal };
             let ink = own.unwrap_or(self.ink);
@@ -385,6 +387,7 @@ impl SheetPane {
         let look = self.look(r, c, theme);
         let (book, k) = (self.data.book().is_some(), geo.k as f32);
         let mut face = font(look.family.as_ref().and_then(|f| crate::office_faces::family(f, window)).unwrap_or_else(|| theme.font_family.clone()));
+        face.fallbacks = if self.data.book().is_some() { crate::office_faces::behind(window) } else { None };
         face.weight = if look.bold { if book { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let words = px(look.size * k);
@@ -1269,6 +1272,7 @@ impl SheetPane {
             return (c, c);
         }
         let mut face = font(look.family.as_ref().and_then(|f| crate::office_faces::family(f, window)).unwrap_or_else(|| own.clone()));
+        face.fallbacks = if self.data.book().is_some() { crate::office_faces::behind(window) } else { None };
         face.weight = if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let text: SharedString = look.text.chars().take(4000).collect::<String>().into();

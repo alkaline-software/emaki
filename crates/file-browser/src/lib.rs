@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 mod cloud;
 mod disk;
+pub mod names;
 mod panel;
 mod system;
 mod widgets;

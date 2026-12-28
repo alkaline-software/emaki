@@ -445,7 +445,7 @@ impl Render for TranslateCard {
                             .into_any_element(),
                     );
                 }
-                div().relative().h(px(ROOM)).child(v_flex().id("translate-list").size_full().overflow_y_scroll().track_scroll(&self.list).children(rows)).vertical_scrollbar(&self.list)
+                div().relative().h(px(ROOM)).child(v_flex().id("translate-list").size_full().overflow_y_scroll().track_scroll(&self.list).children(rows)).flashing_scrollbar(&self.list)
             }
             None => {
                 let words = match &self.stands {
@@ -470,7 +470,7 @@ impl Render for TranslateCard {
                         .into_any_element(),
                     _ => div().id("translate-words").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(3.)).text_size(px(13.)).line_height(px(ROOM / 10.)).child(self.said.clone()).into_any_element(),
                 };
-                div().relative().h(px(ROOM)).child(words).vertical_scrollbar(&self.scroll)
+                div().relative().h(px(ROOM)).child(words).flashing_scrollbar(&self.scroll)
             }
         };
         let done = self.stands == Stands::Done && self.picking.is_none();

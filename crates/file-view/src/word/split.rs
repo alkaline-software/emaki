@@ -140,7 +140,7 @@ impl WordPane {
                     this.right_press(e, window, cx);
                 }))
                 .child(div().relative().w(px(wide)).min_w_full().h(px(whole)).children(pages)),
-        ).scrollbar(&scroll, gpui_component::scroll::ScrollbarAxis::Vertical).into_any_element())
+        ).scrollbar(&scroll, gpui_component::scroll::ScrollbarAxis::Both).into_any_element())
     }
 
     /// The two of them and the bar between, taken up and down by the hand; let go at an end, or pressed twice, there is one again.

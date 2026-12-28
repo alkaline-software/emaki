@@ -23,6 +23,8 @@ const GRID_Y: f32 = 8.;
 /// of the preview after the last.
 const COLUMN_W: f32 = 232.;
 const COLUMN_Y: f32 = 4.;
+/// The room under columns wider together than the pane, for their bar.
+const COLS_FOOT: f32 = 12.;
 const PREVIEW_MIN: f32 = 260.;
 const PREVIEW_ART: f32 = 200.;
 /// How long the columns slide across when one comes or goes.
@@ -900,9 +902,13 @@ impl Browser {
             .relative()
             .flex_1()
             .min_h_0()
+            // More columns than the pane is wide leave the bar its room under
+            // them, clear of their rows.
+            .when(p.cols_scroll.max_offset().x > px(1.), |d| d.pb(px(COLS_FOOT)))
             .child(h_flex().id("browser-cols").size_full().items_stretch().overflow_x_scroll().track_scroll(&p.cols_scroll).children(children))
             .child(side_fade(&p.cols_scroll, ground, true))
             .child(side_fade(&p.cols_scroll, ground, false))
+            .horizontal_scrollbar(&p.cols_scroll)
             .into_any_element()
     }
 

@@ -1027,7 +1027,7 @@ impl Workbench {
             None => from.into(),
         };
         let path = v.path.clone();
-        div()
+        let whole = div()
             .id("file-picture")
             .size_full()
             .overflow_y_scroll()
@@ -1041,8 +1041,8 @@ impl Workbench {
                     .gap(px(8.))
                     .child(img(crate::pictures::through(&self.file_pictures, source, 0)).w(px(pw)).h(px(ph)).object_fit(ObjectFit::Contain).rounded(px(6.)).with_fallback(fallback))
                     .children(size.map(|(w, h)| quiet(format!("{w} × {h}")))),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(whole).vertical_scrollbar(&self.file_picture_scroll).into_any_element()
     }
 
     /// An SVG's bytes as one picture for as long as its file is the same, and

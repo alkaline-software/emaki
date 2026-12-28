@@ -2151,6 +2151,8 @@ impl Paragraph {
                                 // What is cut says so, as a table's side does.
                                 .when(-room.offset().x > px(1.), |d| d.child(side_fade(ground, true)))
                                 .when(room.max_offset().x + room.offset().x > px(1.), |d| d.child(side_fade(ground, false)))
+                                // In the air under it. (Studio addition.)
+                                .child(div().absolute().top_0().left_0().right_0().bottom(px(-3.)).child(gpui_base::Scrollbar::horizontal(&room).id("math-bar").viewport_from_layout().slim()))
                                 .child(
                                     gpui::canvas(
                                         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),

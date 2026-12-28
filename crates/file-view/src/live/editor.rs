@@ -385,6 +385,27 @@ const CONTROLS_IN: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// A table's corners, as a code plate's.
 const TABLE_R: f32 = 8.;
+/// The room at a wide table's foot its bar stands in.
+const TABLE_BAR: f32 = 6.;
+
+/// How far a wide table is scrolled, as the toolkit's bar asks for it.
+#[derive(Clone)]
+struct Slid(Rc<super::layout::Grid>);
+
+impl gpui_component::scroll::ScrollbarHandle for Slid {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        Bounds::default()
+    }
+    fn offset(&self) -> Point<Pixels> {
+        point(px(-self.0.slide.get()), px(0.))
+    }
+    fn set_offset(&self, to: Point<Pixels>) {
+        self.0.slide_to(-f32::from(to.x));
+    }
+    fn content_size(&self) -> Size<Pixels> {
+        size(px(self.0.width), px(0.))
+    }
+}
 /// How far in from a cut side a table's rows fade.
 const TABLE_FADE: f32 = 36.;
 /// The caret's width.
@@ -4483,7 +4504,23 @@ impl Element for EditorElement {
         // press on a piece's fold or link is the piece's. Every piece is
         // measured at a width once, in sight or not, so nothing moves
         // when one comes into sight.
-        let (pieces, held) = self.editor.update(cx, |e, cx| e.lay_out_pieces(bounds, window, cx));
+        let (mut pieces, held) = self.editor.update(cx, |e, cx| e.lay_out_pieces(bounds, window, cx));
+        // The bar of each table in sight that is wider than its room, in the
+        // air under its last row's words.
+        let wide_tables: Vec<_> = {
+            let e = self.editor.read(cx);
+            let c = e.cache.borrow();
+            e.analysis.tables.iter().map(|t| (t.first, t.last)).filter_map(|(first, last)| {
+                let (top, foot, Row::Table(t)) = (c.tops.get(first)?, c.tops.get(last)? + c.entries.get(last)?.height, &*c.entries.get(first)?.row) else { return None };
+                let at = Bounds::new(point(bounds.origin.x + px(t.inset), bounds.origin.y + px(foot - TABLE_BAR - 1.)), size(px(t.grid.shown()), px(TABLE_BAR)));
+                (t.grid.slack() > 0. && *top < foot && at.intersects(&view)).then(|| (first, at, Slid(t.grid.clone())))
+            }).collect()
+        };
+        for (first, at, slid) in wide_tables {
+            let mut bar = div().relative().size_full().child(gpui_component::scroll::Scrollbar::horizontal(&slid).id(("live-table-bar", first)).viewport_from_layout().slim()).into_any_element();
+            bar.prepaint_as_root(at.origin, at.size.map(AvailableSpace::Definite), window, cx);
+            pieces.push(bar);
+        }
         Prepainted { hitbox, wide, near, pieces, held }
     }
 

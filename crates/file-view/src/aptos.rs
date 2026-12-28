@@ -170,7 +170,7 @@ impl Aptos {
             .child(
                 div().relative().flex_1().min_h_0().child(
                     div().id("aptos-words").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(18.)).child(v_flex().gap(px(4.)).pb(px(12.)).text_size(px(12.)).line_height(px(17.)).text_color(theme.foreground.opacity(0.85)).children(paragraphs)),
-                ).vertical_scrollbar(&self.scroll),
+                ).flashing_scrollbar(&self.scroll),
             )
             .child(
                 h_flex()

@@ -17,12 +17,14 @@ pub(super) struct Working {
     circular: bool,
     /// How tall each formula has stood: as it gets shorter the card's buttons stay where they are.
     pub tall: RefCell<Vec<f32>>,
+    /// Where each is scrolled to, past its most lines.
+    pub scrolls: RefCell<Vec<gpui::ScrollHandle>>,
 }
 
 impl Working {
     pub fn new(b: &BookData, at: CellRef, formula: &str) -> Option<Working> {
         let steps = Steps::new(b.wb(), b.ix(), at, formula)?;
-        Some(Working { steps, at, formula: formula.into(), circular: b.doc().calc.circular.contains(&(b.ix(), at)), tall: RefCell::default() })
+        Some(Working { steps, at, formula: formula.into(), circular: b.doc().calc.circular.contains(&(b.ix(), at)), tall: RefCell::default(), scrolls: RefCell::default() })
     }
 
     /// A press of the card's first button: the next step, or out of a cell that is done, or from the beginning again.

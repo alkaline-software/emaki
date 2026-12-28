@@ -26,6 +26,7 @@ pub mod empty;
 pub mod export;
 mod fetch;
 mod figure;
+pub mod font_list;
 pub mod fonts;
 pub mod fresh;
 pub mod grammars;

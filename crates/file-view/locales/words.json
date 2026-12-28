@@ -28582,5 +28582,59 @@
   "fr": "Substituts",
   "de": "Ersatz",
   "es": "Sustitutas"
+ },
+ "In This File": {
+  "zh-Hans": "此文件中",
+  "zh-Hant": "此檔案中",
+  "ja": "このファイル内",
+  "ko": "이 파일에서",
+  "fr": "Dans ce fichier",
+  "de": "In dieser Datei",
+  "es": "En este archivo"
+ },
+ "Recently Used Fonts": {
+  "zh-Hans": "最近使用的字体",
+  "zh-Hant": "最近使用的字型",
+  "ja": "最近使ったフォント",
+  "ko": "최근에 사용한 글꼴",
+  "fr": "Polices récentes",
+  "de": "Zuletzt verwendete Schriftarten",
+  "es": "Fuentes usadas recientemente"
+ },
+ "All Fonts": {
+  "zh-Hans": "所有字体",
+  "zh-Hant": "所有字型",
+  "ja": "すべてのフォント",
+  "ko": "모든 글꼴",
+  "fr": "Toutes les polices",
+  "de": "Alle Schriftarten",
+  "es": "Todas las fuentes"
+ },
+ "Font Collections": {
+  "zh-Hans": "字体集",
+  "zh-Hant": "字型集",
+  "ja": "フォントコレクション",
+  "ko": "글꼴 모음",
+  "fr": "Collections de polices",
+  "de": "Schriftsammlungen",
+  "es": "Colecciones de fuentes"
+ },
+ "Use {name}": {
+  "zh-Hans": "使用 {name}",
+  "zh-Hant": "使用 {name}",
+  "ja": "{name} を使用",
+  "ko": "{name} 사용",
+  "fr": "Utiliser {name}",
+  "de": "{name} verwenden",
+  "es": "Usar {name}"
+ },
+ "No Results": {
+  "zh-Hans": "无结果",
+  "zh-Hant": "沒有結果",
+  "ja": "結果なし",
+  "ko": "결과 없음",
+  "fr": "Aucun résultat",
+  "de": "Keine Ergebnisse",
+  "es": "Sin resultados"
  }
 }

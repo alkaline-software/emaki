@@ -1970,6 +1970,12 @@ fn default_bounds(
     window_bounds_ctor(Bounds::new(final_origin, base_size))
 }
 
+/// How much larger than its tile an SVG asked for this wide stands: a tile
+/// goes no further than `raster_size` lets it. (Studio addition.)
+fn svg_stretch(asked: DevicePixels, tile: DevicePixels) -> f32 {
+    if tile.0 > 0 && asked.0 > tile.0 + 1 { asked.0 as f32 / tile.0 as f32 } else { 1. }
+}
+
 impl Window {
     pub(crate) fn new(
         handle: AnyWindowHandle,
@@ -5295,11 +5301,22 @@ impl Window {
         own
     }
 
-    /// A scroll bar is drawn: a debug build looks at what it lies over.
+    /// Something that scrolls is drawn, and holds so much `more` than it shows:
+    /// a debug build looks for its bar. (Studio addition.)
+    #[cfg(debug_assertions)]
+    pub(crate) fn note_scroller(&mut self, bounds: Bounds<Pixels>, more: Point<Pixels>, at: Option<&'static std::panic::Location<'static>>) {
+        let seen = bounds.intersect(&self.content_mask().bounds);
+        if self.element_opacity > 0. {
+            self.clash.scroller(&self.element_id_stack, bounds, seen, more, at);
+        }
+    }
+
+    /// A scroll bar is drawn, of what is at `_of`: a debug build looks at what it lies over.
     /// (Studio addition.)
-    pub fn note_bar(&mut self, _column: Bounds<Pixels>, _room: Bounds<Pixels>) {
+    pub fn note_bar(&mut self, _column: Bounds<Pixels>, _room: Bounds<Pixels>, _of: Bounds<Pixels>) {
         #[cfg(debug_assertions)]
         {
+            self.clash.barred(_column.size.height > _column.size.width, _of);
             let by = 1. / self.scale_factor();
             let back = |b: Bounds<ScaledPixels>| b.map(|v| px(v.0 * by));
             let scene = &self.next_frame.scene;
@@ -6251,16 +6268,19 @@ impl Window {
             return Ok(());
         };
         let content_mask = self.snapped_content_mask();
+        // One wider than a tile may be is drawn smaller than asked, and is as
+        // wide as asked all the same. (Studio addition.)
+        let by = svg_stretch(params.size.width, tile.bounds.size.width) / SMOOTH_SVG_SCALE_FACTOR;
         let svg_bounds = Bounds {
             origin: bounds.center()
                 - Point::new(
-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+                    ScaledPixels(tile.bounds.size.width.0 as f32 * by / 2.),
+                    ScaledPixels(tile.bounds.size.height.0 as f32 * by / 2.),
                 ),
             size: tile
                 .bounds
                 .size
-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+                .map(|value| ScaledPixels(value.0 as f32 * by)),
         };
         let final_bounds = svg_bounds
             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
@@ -9321,6 +9341,15 @@ mod tests {
         WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
         prelude::FluentBuilder as _, px, size,
     };
+
+    // (Studio addition.)
+    #[test]
+    fn an_svg_wider_than_a_tile_is_as_wide_as_asked() {
+        use crate::{DevicePixels, window::svg_stretch};
+        assert_eq!(svg_stretch(DevicePixels(16384), DevicePixels(8192)), 2.);
+        assert_eq!(svg_stretch(DevicePixels(41), DevicePixels(40)), 1.);
+        assert_eq!(svg_stretch(DevicePixels(40), DevicePixels(0)), 1.);
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {

@@ -519,10 +519,11 @@ impl DeckPane {
             draw::want_stage(self, &deck, vec![of], cx);
         }
         let picture = self.state().and_then(|d| d.current_slide()).and_then(|s| self.shots.on_stage(s.id)).map(|s| s.image.clone());
-        div()
+        let page = div()
             .id("deck-page")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
             .child(
                 div().w_full().min_h_full().py(px(size::SIDE)).flex().justify_center().child(
                     v_flex()
@@ -548,8 +549,8 @@ impl DeckPane {
                                 .child(gpui_component::input::Textarea::new(&self.notes).appearance(false).bordered(false).h(relative(1.))),
                         ),
                 ),
-            )
-            .into_any_element()
+            );
+        div().relative().size_full().child(page).vertical_scrollbar(&self.page_scroll).into_any_element()
     }
 
     /// Every slide's title with its words under it: a press puts the caret there.

@@ -635,7 +635,7 @@ fn face<V: Ribbon>(v: &V, tool: &Tool<V>, hue: Hue, share: f32, stands: Option<(
         Face::Color(color) => strip_tool(id, tool.icon, said, hint, Some(*color), ink, tool.lit, live, theme).child(anchor(a, id)),
         // A face that is not here says what stands in for it.
         Face::Words(said, wide) => {
-            let shown = id.ends_with("-font").then(|| crate::office_faces::set_in(said)).flatten();
+            let shown = id.ends_with("-font").then(|| crate::office_faces::set_in_for(said, crate::office_faces::For::of(id))).flatten();
             let (wide, there) = stands.unwrap_or((*wide, 1.));
             drop_box(id, tool.icon, said.clone(), shown.map_or_else(|| SharedString::from(words), SharedString::from), (wide, there), live, v.written(id, cx), a, theme)
         }

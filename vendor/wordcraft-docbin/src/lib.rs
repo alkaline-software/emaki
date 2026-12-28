@@ -117,6 +117,11 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocbinError> {
     let mut doc = Document::new();
     doc.body.clear();
     doc.styles = fmt::stylesheet(&raw_styles, &fonts);
+    // What the file says of its faces is kept where a .docx's font table is, and saved as one. (Studio addition.)
+    if let Some((f, l)) = fib.pair(fib::pair::STTBF_FFN).filter(|_| !fonts.is_empty()) {
+        doc.passthrough.insert("wordcraft:kept.fontTable".into(), std::sync::Arc::new(stsh::font_table(&table, f, l).into_bytes()));
+        doc.passthrough.insert("wordcraft:kept.fonts".into(), Default::default());
+    }
     doc.numbering = list::parse(&table, &fib, &fonts);
     let sheet: StyleSheet = doc.styles.clone();
     let sects = sections::parse(&word, &table, &fib);

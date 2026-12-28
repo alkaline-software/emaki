@@ -7,6 +7,8 @@
 //! What reaches a round box's corner is drawn past its curve, unless the box
 //! clips to it (`scene_mask.rs`, on an Apple system); and a scroll bar lies over whatever a list lets run under
 //! it. Neither is seen while the list is short or the bar is out of sight.
+//! Nor is a list that has no bar at all, which is told once it holds more than
+//! it shows; one that has none on purpose says so (`scrolls_bare`).
 //! Said on the standard error, once each, as they first happen.
 
 use crate::{Bounds, Corners, ElementId, Hsla, Pixels, Point, px};
@@ -44,8 +46,32 @@ struct Light {
     plate: Option<bool>,
 }
 
+/// How much more than it shows a box holds before it is asked for a bar, and
+/// how large the box is: a hairline's worth is a rounding, and what is shorter
+/// than a thumb is folded away.
+const MORE: f32 = 2.;
+const SEEN: f32 = 24.;
+
+/// How long it goes without: what opens is short of its room as it does.
+const WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Something this frame drew that holds more than it shows.
+struct Scroller {
+    place: String,
+    /// Where in the sources.
+    at: String,
+    bounds: Bounds<Pixels>,
+    more: Point<Pixels>,
+}
+
 #[derive(Default)]
 pub(crate) struct Clash {
+    /// What scrolls in this frame, and each bar in it: whether it stands up,
+    /// and the box it is of.
+    scrollers: Vec<Scroller>,
+    bars: Vec<(bool, Bounds<Pixels>)>,
+    /// Since when each has had no bar.
+    bare: HashMap<String, std::time::Instant>,
     within: Vec<Round>,
     said: HashSet<String>,
     /// What this frame drew with a ground or an edge.
@@ -132,9 +158,50 @@ impl Clash {
         self.lights.push(Light { place: place(ids), bounds, amount, plate });
     }
 
+    /// Something that scrolls is drawn, with so much more in it than it shows.
+    pub fn scroller(&mut self, ids: &[ElementId], bounds: Bounds<Pixels>, seen: Bounds<Pixels>, more: Point<Pixels>, at: Option<&'static std::panic::Location<'static>>) {
+        let more = Point::new(if seen.size.width > px(SEEN) { more.x } else { px(0.) }, if seen.size.height > px(SEEN) { more.y } else { px(0.) });
+        if !seen.is_empty() && (more.x > px(MORE) || more.y > px(MORE)) {
+            let at = at.map(|at| format!(" ({}:{})", at.file(), at.line())).unwrap_or_default();
+            self.scrollers.push(Scroller { place: place(ids), at, bounds, more });
+        }
+    }
+
+    /// A bar is drawn, seen or faded, of what is in this box.
+    pub fn barred(&mut self, tall: bool, of: Bounds<Pixels>) {
+        self.bars.push((tall, of));
+    }
+
+    /// What scrolls and has had no bar since it opened is told.
+    fn unbarred(&mut self, now: std::time::Instant) {
+        let (scrollers, bars) = (std::mem::take(&mut self.scrollers), std::mem::take(&mut self.bars));
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(3.);
+        let mut left = HashMap::new();
+        for s in &scrollers {
+            let b = &s.bounds;
+            for (tall, more) in [(true, s.more.y), (false, s.more.x)] {
+                let has = |(up, of): &(bool, Bounds<Pixels>)| *up == tall && near(of.left(), b.left()) && near(of.right(), b.right()) && near(of.top(), b.top()) && near(of.bottom(), b.bottom());
+                if more <= px(MORE) || bars.iter().any(has) {
+                    continue;
+                }
+                let key = format!("bare{tall}{}{}", kind(&s.place), s.at);
+                let since = *self.bare.get(&key).unwrap_or(&now);
+                if now.saturating_duration_since(since) >= WAIT && self.said.insert(key.clone()) {
+                    eprintln!(
+                        "gpui: clash: this scrolls {} and shows no bar, in {}{}: {:?},{:?} {:?}x{:?}, {more:?} more",
+                        if tall { "down" } else { "sideways" }, s.place, s.at, b.left(), b.top(), b.size.width, b.size.height
+                    );
+                }
+                left.insert(key, since);
+            }
+        }
+        self.bare = left;
+    }
+
     /// The frame is drawn: a plate that came with the pointer, inside something
     /// else that did, is told.
     pub fn settle(&mut self) {
+        self.unbarred(std::time::Instant::now());
         let grounds = std::mem::take(&mut self.grounds);
         let lights = std::mem::take(&mut self.lights);
         self.first.retain(|place, _| lights.iter().any(|l| l.place == *place));
@@ -314,6 +381,29 @@ mod tests {
         clash.enter(b(0., 0., 100., 100.), Corners::all(px(6.)), true);
         clash.drawn(b(0., 0., 100., 300.), square, b(0., 0., 100., 100.), false);
         assert!(clash.within[1].past.is_none() && clash.within[0].past.is_some());
+    }
+
+    #[test]
+    fn what_scrolls_with_no_bar_is_told() {
+        let (list, now) = (b(0., 0., 200., 300.), std::time::Instant::now());
+        let told = |more: Point<Pixels>, seen: Bounds<Pixels>, bar: Option<(bool, Bounds<Pixels>)>, after: std::time::Duration| {
+            let mut clash = Clash::default();
+            for at in [now, now + after] {
+                clash.scroller(&["list".into()], list, seen, more, None);
+                clash.bars.extend(bar);
+                clash.unbarred(at);
+            }
+            clash.said.len()
+        };
+        let down = point(px(0.), px(80.));
+        assert_eq!(told(down, list, None, WAIT), 1);
+        assert_eq!(told(down, list, None, WAIT / 2), 0, "it may be opening");
+        assert_eq!(told(down, list, Some((true, list)), WAIT), 0);
+        assert_eq!(told(down, list, Some((false, list)), WAIT), 1, "a bar the other way");
+        assert_eq!(told(down, list, Some((true, b(300., 0., 200., 300.))), WAIT), 1, "another list's bar");
+        assert_eq!(told(point(px(80.), px(80.)), list, Some((true, list)), WAIT), 1);
+        assert_eq!(told(point(px(0.), px(0.5)), list, None, WAIT), 0, "a rounding");
+        assert_eq!(told(down, b(0., 0., 200., 4.), None, WAIT), 0, "folded away");
     }
 
     #[test]

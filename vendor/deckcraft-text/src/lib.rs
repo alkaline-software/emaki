@@ -312,7 +312,9 @@ fn face_chain(ctx: &Ctx, st: &Style, slot: FontSlot, script: Option<ScriptTag>) 
     };
     match slot {
         FontSlot::EastAsian => {
-            st.ea.as_deref().into_iter().for_each(&mut push);
+            // One that is not here is set in what PowerPoint takes for it, whatever the theme names for the script. (Studio change.)
+            let put = st.ea.as_deref().filter(|f| !db.has_family(f)).and_then(|f| deckcraft_fonts::IN_PLACE.get()?(f, true));
+            put.as_deref().or(st.ea.as_deref()).into_iter().for_each(&mut push);
             // Where nothing names a face for Chinese, Japanese or Korean and the run's own is one of theirs, PowerPoint sets them in it. (Studio addition.)
             if st.ea.is_none() && of_east_asia(&st.face) {
                 chain.push(st.face.clone());

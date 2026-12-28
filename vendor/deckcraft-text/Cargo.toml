@@ -19,3 +19,7 @@ unicode-bidi = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
+[patch."https://github.com/storytold/deckcraft"]
+deckcraft-fonts = { path = "../deckcraft-fonts" }

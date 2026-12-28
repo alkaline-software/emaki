@@ -27,6 +27,22 @@ pub trait ScrollableElement: InteractiveElement + Styled + ParentElement + Eleme
             id: caller_id(),
             axis,
             scroll_handle,
+            flashes: false,
+        })
+    }
+
+    /// A vertical scrollbar that shows by itself as the list comes in sight
+    /// with more in it than fits (`Scrollbar::flash`): for a menu, a card or a
+    /// list that drops. (Studio addition.)
+    #[track_caller]
+    fn flashing_scrollbar<H: ScrollbarHandle + Clone>(self, scroll_handle: &H) -> Self {
+        let axis = ScrollbarAxis::Vertical;
+        let scroll_handle = Rc::new(scroll_handle.clone());
+        Scrollbar::bind_scroll_parent(self, scroll_handle.clone(), axis).child(ScrollbarLayer {
+            id: caller_id(),
+            axis,
+            scroll_handle,
+            flashes: true,
         })
     }
 
@@ -229,6 +245,7 @@ where
                 scrollbar_id,
                 &scroll_handle,
                 self.axis,
+                false,
                 window,
                 cx,
             ))
@@ -248,6 +265,7 @@ struct ScrollbarLayer<H: ScrollbarHandle + Clone> {
     id: ElementId,
     axis: ScrollbarAxis,
     scroll_handle: Rc<H>,
+    flashes: bool,
 }
 
 impl<H> RenderOnce for ScrollbarLayer<H>
@@ -255,7 +273,7 @@ where
     H: ScrollbarHandle + Clone + 'static,
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        render_scrollbar(self.id, self.scroll_handle.as_ref(), self.axis, window, cx)
+        render_scrollbar(self.id, self.scroll_handle.as_ref(), self.axis, self.flashes, window, cx)
     }
 }
 
@@ -316,6 +334,7 @@ fn render_scrollbar<H: ScrollbarHandle + Clone>(
     id: impl Into<ElementId>,
     scroll_handle: &H,
     axis: ScrollbarAxis,
+    flashes: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -334,7 +353,8 @@ fn render_scrollbar<H: ScrollbarHandle + Clone>(
             Scrollbar::new(scroll_handle)
                 .id(id)
                 .axis(axis)
-                .viewport_from_layout(),
+                .viewport_from_layout()
+                .map(|bar| if flashes { bar.flash() } else { bar }),
         )
 }
 

@@ -4854,7 +4854,7 @@ impl Workbench {
                     .border_color(theme.border)
                     .pb(px(2.))
                     .child(v_flex().id("repo-scroll").max_h(BRANCH_ROW_H * 10. + px(10.)).overflow_y_scroll().track_scroll(&self.repo_scroll).p(px(5.)).child(list))
-                    .vertical_scrollbar(&self.repo_scroll),
+                    .flashing_scrollbar(&self.repo_scroll),
             );
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_repo_menu(cx);
         div().id("repo-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
@@ -5247,7 +5247,7 @@ impl Workbench {
                         .when(!ask.files.is_empty(), |d| {
                             let (scroll, _) = self.kept_scroll("pull-files".into(), crate::workbench::Inner::Over);
                             d.child(
-                                v_flex()
+                                div().relative().child(v_flex()
                                     .id("pull-files")
                                     .max_h(px(160.))
                                     .overflow_y_scroll()
@@ -5258,7 +5258,9 @@ impl Workbench {
                                     .child(file_view::scroll::rows_in_sight(&scroll, 0., 19., 0., ask.files.len(), |ix| {
                                         let (folder, name) = change_path(&ask.files[ix], None);
                                         h_flex().w_full().h(px(19.)).flex_shrink_0().child(path_words(folder, name, theme.muted_foreground, theme.foreground)).into_any_element()
-                                    })),
+                                    })))
+                                    // In the card's own padding, clear of the names.
+                                    .child(div().absolute().top_0().bottom_0().left_0().right(px(-16.)).flashing_scrollbar(&scroll)),
                             )
                             .child(div().text_size(px(12.5)).line_height(px(19.)).text_color(theme.foreground).child(t("Stash them now to pull, and put them back afterwards.")))
                         })
@@ -5630,7 +5632,7 @@ impl Workbench {
                         .border_color(theme.border)
                         .when(list_last, |d| d.pb(px(2.)))
                         .child(v_flex().id("branch-scroll").max_h(BRANCH_ROW_H * BRANCH_ROWS as f32 + px(10.)).overflow_y_scroll().track_scroll(&self.branch_scroll).p(px(5.)).child(list))
-                        .vertical_scrollbar(&self.branch_scroll),
+                        .flashing_scrollbar(&self.branch_scroll),
                 )
             })
             .children(make)

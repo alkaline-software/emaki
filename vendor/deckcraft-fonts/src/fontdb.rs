@@ -30,6 +30,9 @@ pub fn bundled() -> Vec<&'static [u8]> {
 /// Names the open face drawn to the widths of one that is not here, set by the product before its first deck. It comes before the substitutes below. (Studio addition.)
 pub static STAND_IN: std::sync::OnceLock<fn(&str) -> Option<&'static str>> = std::sync::OnceLock::new();
 
+/// Names what PowerPoint sets a face in that is not here, by what the deck says of it, set by the product before its first deck: a family that is here. Asked for Latin letters, or with `true` for East Asian ones. None for a face of Office's own, which the substitutes below are for. (Studio addition.)
+pub static IN_PLACE: std::sync::OnceLock<fn(&str, bool) -> Option<String>> = std::sync::OnceLock::new();
+
 /// Open substitutes for families documents often ask for but we can't ship (metric-compatible
 /// where one exists), tried in order after the family itself.
 pub fn substitutes(family: &str) -> &'static [&'static str] {
@@ -759,7 +762,13 @@ impl FontDb {
         if let Some(f) = self.try_family(family, style) {
             return f;
         }
-        for sub in STAND_IN.get().and_then(|near| near(family)).iter().chain(substitutes(family)) {
+        if let Some(f) = STAND_IN.get().and_then(|near| near(family)).and_then(|sub| self.try_family(sub, style)) {
+            return f;
+        }
+        if let Some(f) = IN_PLACE.get().and_then(|put| put(family, false)).and_then(|sub| self.try_family(&sub, style)) {
+            return f;
+        }
+        for sub in substitutes(family) {
             if let Some(f) = self.try_family(sub, style) {
                 return f;
             }

@@ -4,6 +4,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{Backspace, Enter, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 
@@ -209,7 +210,8 @@ impl Render for TextPane {
                 .h(px(ROW))
                 .flex_shrink_0()
                 .pl(px(8. + 14. * f32::from(item.level)))
-                .pr(px(4.))
+                // The bar's room, so it stands clear of the button at the end.
+                .pr(px(14.))
                 .gap(px(6.))
                 .child(div().flex_shrink_0().size(px(if item.level == 0 { 5. } else { 4. })).rounded_full().bg(if here { theme.primary } else { theme.muted_foreground }))
                 .child(div().flex_1().min_w_0().child(Input::new(&line.field).appearance(false).bordered(false).small()))
@@ -224,6 +226,7 @@ impl Render for TextPane {
             .id("part-diagram-pane")
             .track_focus(&self.focus)
             .occlude()
+            .min_h_0()
             .w(px(WIDE))
             .rounded(px(10.))
             .border_1()
@@ -235,7 +238,7 @@ impl Render for TextPane {
             .opacity(there)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                h_flex().h(px(34.)).pl(px(12.)).pr(px(4.)).justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child(t("Text Pane"))).child(strip_button("part-diagram-pane-close", "icons/close.svg", t("Close"), Lit::Off, true, &theme).on_click(cx.listener(|this, _, window, cx| {
+                h_flex().h(px(34.)).flex_shrink_0().pl(px(12.)).pr(px(4.)).justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child(t("Text Pane"))).child(strip_button("part-diagram-pane-close", "icons/close.svg", t("Close"), Lit::Off, true, &theme).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.out = false;
                     cx.emit(TextPaneEvent::Gone);
@@ -243,8 +246,9 @@ impl Render for TextPane {
                 }))),
             )
             .child(
-                v_flex()
+                v_flex().relative().min_h_0().child(v_flex()
                     .id("part-diagram-lines")
+                    .min_h_0()
                     .max_h(px(tall))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -285,7 +289,8 @@ impl Render for TextPane {
                         this.lay(window, cx);
                         this.to(at.saturating_sub(1), window, cx);
                     }))
-                    .children(rows),
+                    .children(rows))
+                    .vertical_scrollbar(&self.scroll),
             )
             .when(there < 1., |d| d.child(next_frame()))
             .into_any_element()
@@ -314,6 +319,7 @@ impl TextPane {
     /// The pane where it stands beside the diagram, for the view the diagram is drawn in: `of` and `room` are in its own points.
     pub fn placed(this: &Entity<TextPane>, of: Bounds<Pixels>, room: Size<Pixels>) -> Div {
         let at = beside(of, room);
-        div().absolute().left(at.x).top(at.y).child(this.clone())
+        // No lower than the view: its lines give way, and are scrolled to.
+        v_flex().absolute().left(at.x).top(at.y).max_h((room.height - at.y - px(8.)).max(px(100.))).child(this.clone())
     }
 }

@@ -300,7 +300,7 @@ impl WordPane {
         vec![
             set(Hue::Text, vec![
                     call("word-style", "icons/heading.svg", phrase("Style"), Self::drop_styles).face(Face::Words(words("styleName"), 98.)),
-                    call("word-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(words("font"), 104.)),
+                    call("word-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(crate::font_list::shown(&words("font")).to_string(), 104.)),
                     call("word-size", "icons/a-large-small.svg", phrase("Font Size"), Self::drop_sizes).face(Face::Words(size, 56.)),
                 ]),
             set(Hue::Text, vec![

@@ -16,6 +16,7 @@ use file_core::export::{self as core, Links, Options};
 use file_core::pdf_marks::Protect;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use serde::{Deserialize, Serialize};
@@ -1477,11 +1478,11 @@ impl Viewer {
             .border_color(theme.border)
             .child(v_flex().flex_shrink_0().px(px(20.)).pt(px(if narrow { 10. } else { 18. })).pb(px(10.)).gap(px(2.)).child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t("Export"))).child(div().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(title)))
             .child(self.export_forms(cx))
-            .child(div().relative().flex_1().min_h_0().child(options).child(crate::look::edge_fade(&scroll, ground, true)).child(crate::look::edge_fade(&scroll, ground, false)))
+            .child(div().relative().flex_1().min_h_0().child(options).child(crate::look::edge_fade(&scroll, ground, true)).child(crate::look::edge_fade(&scroll, ground, false)).vertical_scrollbar(&scroll))
             .child(foot);
         let page = self.export_page(cx);
         let holder = if long {
-            div().id("export-long").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&page_scroll).pt(px(PAD)).px(px(PAD)).child(div().flex().justify_center().child(page)).into_any_element()
+            div().relative().flex_1().min_h_0().w_full().child(div().id("export-long").size_full().overflow_y_scroll().track_scroll(&page_scroll).pt(px(PAD)).px(px(PAD)).child(div().flex().justify_center().child(page))).vertical_scrollbar(&page_scroll).into_any_element()
         } else {
             div().flex_1().min_h_0().w_full().pt(px(PAD)).px(px(PAD)).flex().items_center().justify_center().child(page).into_any_element()
         };

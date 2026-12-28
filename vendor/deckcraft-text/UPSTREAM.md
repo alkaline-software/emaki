@@ -11,6 +11,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 3. **Chinese, Japanese and Korean** (`face_chain`): where nothing names a face for them and the run's own is one of theirs, they are set in it; a plain space or figure beside them is in the Latin face; a bold is drawn on by the face the letters are in.
 4. **No letters of a Latin word are joined.**
 5. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+6. **An East Asian face that is not here** (`face_chain`) is set in what PowerPoint takes for it, before the theme's face for the script.
 
 ## Taking a newer one
 

@@ -26,19 +26,26 @@ pub(super) struct Side {
 }
 
 const WIDE: f32 = 248.;
+/// The most of a cell's note that shows at once.
+const NOTE_MOST: f32 = 320.;
 
 impl SheetPane {
     /// A cell's note while the pointer is on it: who wrote it, its words
     /// and what was answered.
-    pub(super) fn render_note(&self, geo: &Geo, theme: &gpui_component::Theme) -> Option<AnyElement> {
+    pub(super) fn render_note(&self, geo: &Geo, theme: &gpui_component::Theme, pane: gpui::EntityId) -> Option<AnyElement> {
         let b = self.data.book()?;
         let at = |(r, c): (u32, u32)| gridcraft_core::CellRef::new(r, c);
+        if self.grab.is_some() || self.edit.is_some() {
+            self.note_held.set(false);
+        }
         let on = match self.hit {
             Hit::Cell(r, c) | Hit::Edge(r, c) if self.grab.is_none() && self.edit.is_none() => Some((r, c)).filter(|p| b.sheet().comments.contains_key(&at(*p))),
             _ => None,
-        };
-        if on.is_some() {
-            self.noted.set(on);
+        }
+        // A long one is gone to and scrolled, and stays while the pointer is on it.
+        .or_else(|| self.noted.get().filter(|_| self.note_held.get()));
+        if on.is_some() && self.noted.replace(on) != on {
+            self.note_scroll.set_offset(point(px(0.), px(0.)));
         }
         let shown = crate::widgets::chosen("sheet-note-card", on.is_some());
         let cell = self.noted.get()?;
@@ -48,15 +55,17 @@ impl SheetPane {
         let said = |who: &str, words: &str| {
             v_flex().gap(px(2.)).when(!who.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(who.to_string()))).child(div().text_size(px(12.5)).child(words.to_string()))
         };
+        // More than its room is scrolled to.
+        let long = self.note_scroll.max_offset().y > px(0.);
+        let (held, most) = (self.note_held.clone(), (room.height - px(16.)).clamp(px(80.), px(NOTE_MOST)));
         Some(
-            v_flex()
+            div()
+                .id("sheet-note-card")
                 .absolute()
                 // At the other side of its cell where there is no room at this one.
                 .map(|d| if place.right() + px(6. + 280.) > room.width && place.left() > room.width - place.right() { d.right(room.width - place.left() + px(6.)) } else { d.left(place.right() + px(6.)) })
                 .map(|d| if place.top() > room.height * 0.6 { d.bottom(room.height - place.bottom()) } else { d.top(place.top()) })
                 .max_w(px(280.))
-                .p(px(10.))
-                .gap(px(8.))
                 .rounded(px(10.))
                 .bg(theme.popover)
                 .border_1()
@@ -65,10 +74,33 @@ impl SheetPane {
                 .text_color(theme.foreground)
                 .opacity(shown)
                 .when(moving, |d| d.child(crate::widgets::next_frame()))
-                .child(said(&note.author, &note.text))
-                .children(note.replies.iter().map(|(who, words)| said(who, words)))
+                .when(long, |d| {
+                    d.occlude().on_hover(move |on, _, cx| {
+                        held.set(*on);
+                        cx.notify(pane);
+                    })
+                })
+                .child(
+                    v_flex()
+                        .id("sheet-note-lines")
+                        .max_h(most)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.note_scroll)
+                        .py(px(10.))
+                        .pl(px(10.))
+                        .pr(px(14.))
+                        .gap(px(8.))
+                        .child(said(&note.author, &note.text).flex_shrink_0())
+                        .children(note.replies.iter().map(|(who, words)| said(who, words).flex_shrink_0())),
+                )
+                .flashing_scrollbar(&self.note_scroll)
                 .into_any_element(),
         )
+    }
+
+    /// The words of the note that shows, where they are more than its room.
+    pub(super) fn note_scroller(&self) -> Option<ScrollHandle> {
+        self.note_held.get().then(|| self.note_scroll.clone())
     }
 
     pub(super) fn side_turn(&mut self, which: Which, cx: &mut Context<Self>) {

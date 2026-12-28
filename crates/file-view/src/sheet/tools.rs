@@ -400,7 +400,7 @@ impl SheetPane {
         let align = |key: &str, at: HAlign, icon: &'static str, words: &'static str| row_on("home.formatCells", json!({"style": {"align": {"h": key}}}), icon, t(words), st.align.h == at);
         vec![
             set(Hue::Text, vec![
-                    call("sheet-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(st.font.name.clone(), 108.)),
+                    call("sheet-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(crate::font_list::shown(&st.font.name).to_string(), 108.)),
                     call("sheet-size", "icons/a-large-small.svg", phrase("Font Size"), Self::drop_sizes).face(Face::Words(neat(st.font.size as f64), 58.)),
                 ]),
             set(Hue::Text, vec![
@@ -950,9 +950,12 @@ impl SheetPane {
     }
 
     fn drop_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.style_here().font.name;
-        let rows = self.fonts(&now, cx).into_iter().map(|f| Row::new(f.clone(), f)).collect();
-        self.drop("sheet-font", Card::List(List { rows, chosen: Some(now.into()), width: 220., entry: Typed::Filter }), window, cx);
+        use crate::font_list::Given;
+        let now = self.style_here().font;
+        let theme = self.data.book().map(|b| &b.wb().theme).map(|t| vec![Given::theme(t.major_font.clone(), "Headings"), Given::theme(t.minor_font.clone(), "Body")]).unwrap_or_default();
+        let list = crate::font_list::list(Some(&now.name), (now.bold, now.italic), theme, self.fonts());
+        let Some(under) = self.anchors.borrow().get("sheet-font").copied() else { return };
+        self.picker.update(cx, |p, cx| p.open_faces("sheet-font", under, list, window, cx));
     }
 
     fn drop_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1122,9 +1125,17 @@ impl SheetPane {
         }
         match what {
             "sheet-font" => {
-                crate::office_faces::bring([key], crate::office_faces::For::Sheet);
+                let (name, look) = crate::font_list::asked(key);
+                crate::office_faces::bring([name], crate::office_faces::For::Sheet);
                 crate::office_faces::read_in(cx);
-                self.run("home.fontName", json!({ "name": key }), cx);
+                crate::font_list::chose(key);
+                self.run("home.fontName", json!({ "name": name }), cx);
+                let now = self.style_here().font;
+                for (id, was, on) in look.iter().flat_map(|(bold, italic)| [("home.bold", now.bold, *bold), ("home.italic", now.italic, *italic)]) {
+                    if was != on {
+                        self.run(id, json!({}), cx);
+                    }
+                }
             }
             "sheet-size" => {
                 if let Some(size) = number(key.trim().trim_end_matches("pt")).filter(|s| (1. ..=409.).contains(s)) {

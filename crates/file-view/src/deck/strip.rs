@@ -421,16 +421,18 @@ impl DeckPane {
     }
 
     pub(super) fn drop_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Look::of(self).font;
-        let mut rows = Vec::new();
+        use crate::font_list::Given;
+        let look = Look::of(self);
+        let mut theme = Vec::new();
         if let Some(ctx) = self.state().and_then(|st| Ctx::for_slide(&st.doc, st.current_slide()?)) {
-            for (key, words) in [("+mj-lt", t("Headings")), ("+mn-lt", t("Body"))] {
-                let family = resolve::font_family(&ctx, &RunProps { font: Some(key.into()), ..Default::default() });
-                rows.push(Row::new(key, format!("{family} ({words})")));
+            for (key, words) in [("+mj-lt", "Headings"), ("+mn-lt", "Body")] {
+                let name = resolve::font_family(&ctx, &RunProps { font: Some(key.into()), ..Default::default() });
+                theme.push(Given { key: key.into(), name, what: Some(words) });
             }
         }
-        rows.extend(self.fonts.iter().filter(|f| !f.starts_with('.')).map(|f| Row::new(f.clone(), f.clone())));
-        self.drop("deck-font", Card::List(Rows { rows, chosen: now.map(Into::into), width: 260., entry: Entry::Filter }), window, cx);
+        let list = crate::font_list::list(look.font.as_deref(), (look.bold == Lit::On, look.italic == Lit::On), theme, Vec::new());
+        let Some(under) = self.anchors.borrow().get("deck-font").copied() else { return };
+        self.picker.update(cx, |p, cx| p.open_faces("deck-font", under, list, window, cx));
     }
 
     pub(super) fn drop_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -568,8 +570,16 @@ impl DeckPane {
                 None => self.edge_letters(Some(color(key)), None, cx),
             },
             "deck-font" => {
-                crate::office_faces::bring([key], crate::office_faces::For::Deck);
-                self.format("format.font", json!({"family": key}), cx)
+                let (name, face) = crate::font_list::asked(key);
+                crate::office_faces::bring([name], crate::office_faces::For::Deck);
+                crate::font_list::chose(key);
+                self.format("format.font", json!({ "family": name }), cx);
+                let now = Look::of(self);
+                for (id, was, on) in face.iter().flat_map(|(bold, italic)| [("format.bold", now.bold, *bold), ("format.italic", now.italic, *italic)]) {
+                    if (was == Lit::On) != on {
+                        self.toggle(id, cx);
+                    }
+                }
             }
             "deck-size" => {
                 if let Some(size) = key.trim().trim_end_matches("pt").trim().replace(',', ".").parse::<f64>().ok().filter(|s| (1. ..=4000.).contains(s)) {

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{font, App, SharedString, Window};
+use wordcraft_fonts::missing::{self, By, Here, Kind, Said};
 
 const FACES: [&[u8]; 8] = [
     include_bytes!("../assets/fonts/Carlito-Regular.ttf"),
@@ -47,12 +48,31 @@ pub fn regional() -> &'static [&'static str] {
 }
 
 /// Whose text a face is read in for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum For {
     Word,
     Deck,
     /// A workbook's text is the window's own.
     Sheet,
+}
+
+impl For {
+    fn rule(self) -> By {
+        match self {
+            For::Word => By::Word,
+            For::Deck => By::Deck,
+            For::Sheet => By::Sheet,
+        }
+    }
+
+    /// Whose tool or list this is, by its name.
+    pub fn of(id: &str) -> Self {
+        match id.split('-').next() {
+            Some("deck") => For::Deck,
+            Some("sheet") => For::Sheet,
+            _ => For::Word,
+        }
+    }
 }
 
 /// The faces Office keeps for itself and those fetched from Microsoft, listed at the first asking and again once one was fetched. None where there is neither.
@@ -100,6 +120,7 @@ fn anew(cx: &mut App) {
     }
     read_in(cx);
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    PUT.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
     ARRIVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     cx.refresh_windows();
 }
@@ -147,15 +168,105 @@ fn watch(cx: &App) {
     .detach();
 }
 
-/// What a face named in a document is set in here, in words: none where it is here itself, or came with the document.
+/// What a face named in a document is set in here, in words: none where it is here itself, or came with the document. By the rule of the program whose files have asked for it, where no pane says which.
 pub fn set_in(name: &str) -> Option<String> {
+    let to = BROUGHT.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|b| b.name.eq_ignore_ascii_case(name.trim())).map_or(For::Word, |b| b.to);
+    set_in_for(name, to)
+}
+
+/// The same for a pane of this kind: each of the three programs has a rule of its own for a face that is not here.
+pub fn set_in_for(name: &str, to: For) -> Option<String> {
     let name = name.trim();
     if !name.contains(char::is_alphanumeric) || lent(name) || wordcraft_fonts::FontDb::global().has_family(name) || offices().is_some_and(|db| db.has_family(name)) {
         return None;
     }
     let open = wordcraft_fonts::word::stand_in(name).filter(|open| look_alikes().is_some_and(|db| db.has_family(open)));
-    let face = open.map(String::from).unwrap_or_else(|| wordcraft_fonts::word::resolve(name, false, false).face.legacy_family.clone());
+    let face = open.map(String::from).unwrap_or_else(|| match to {
+        For::Word => wordcraft_fonts::word::resolve(name, false, false).face.legacy_family.clone(),
+        For::Deck => deckcraft_fonts::FontDb::global().face(name, "Regular").family.clone(),
+        For::Sheet => in_cells(name),
+    });
     Some(crate::i18n::tf("{name} is shown in {face}.", &[("name", &name), ("face", &face)]))
+}
+
+/// Whether any of the faces there are to draw with has a family: this machine's, Office's own, or the open ones fetched.
+fn anywhere(name: &str) -> bool {
+    [Some(wordcraft_fonts::FontDb::global()), offices(), look_alikes()].into_iter().flatten().any(|db| db.has_family(name))
+}
+
+/// The face Office takes for one that is not here, by its rule for this kind of file and by what the file said of it. None for one of Office's own, which has faces that stand in for it.
+fn in_place(name: &str, to: For, east: bool) -> Option<String> {
+    if wordcraft_fonts::word::near(name).next().is_some() {
+        return None;
+    }
+    let has = |f: &str| anywhere(f) || wordcraft_fonts::word::near(f).next().is_some();
+    let eastern = |f: &str| wordcraft_fonts::word::is_east_asian_name(f) || face(f, false, false).is_some_and(|f| f.is_east_asian());
+    let put = missing::in_place(to.rule(), name, missing::said(to.rule(), name).as_ref(), east, &Here { has: &has, eastern: &eastern });
+    Some(regular_of(put))
+}
+
+/// A family whose weights are numbers has no Regular: its W4 is one, on a scale where W1 is 100. The name that face goes by.
+fn regular_of(family: String) -> String {
+    let own = wordcraft_fonts::FontDb::global();
+    if !own.has_family(&family) {
+        return family;
+    }
+    let styles = own.styles(&family);
+    if styles.iter().any(|s| s.eq_ignore_ascii_case("Regular")) {
+        return family;
+    }
+    ["W04", "W4"].into_iter().find(|w| styles.iter().any(|s| s == w)).map(|w| format!("{family} {w}")).filter(|f| own.has_family(f)).unwrap_or(family)
+}
+
+/// What has been worked out of names that are not here, let go when faces come or a file says more of its own.
+type PutFor = HashMap<(For, String, bool), Option<String>>;
+static PUT: std::sync::LazyLock<Mutex<(u64, PutFor)>> = std::sync::LazyLock::new(Default::default);
+
+fn put_for(key: (For, String, bool), find: impl FnOnce() -> Option<String>) -> Option<String> {
+    let told = missing::told();
+    {
+        let mut kept = PUT.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.0 != told {
+            *kept = (told, HashMap::new());
+        }
+        if let Some(put) = kept.1.get(&key) {
+            return put.clone();
+        }
+    }
+    let put = find();
+    let mut kept = PUT.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.0 == told {
+        kept.1.insert(key, put.clone());
+    }
+    put
+}
+
+/// The family of a slide's letters whose own is not here (`deckcraft_fonts::IN_PLACE`): one the engine has.
+fn on_a_slide(name: &str, east: bool) -> Option<String> {
+    let name = name.trim();
+    put_for((For::Deck, name.to_lowercase(), east), || {
+        let deck = deckcraft_fonts::FontDb::global();
+        let put = in_place(name, For::Deck, east);
+        // One of Office's own has substitutes in the engine, which are for Latin letters.
+        if put.is_none() && !east && !deckcraft_fonts::substitutes(name).is_empty() {
+            return None;
+        }
+        let put = put.unwrap_or_else(|| name.to_string());
+        if deck.has_family(&put) {
+            return Some(put);
+        }
+        wordcraft_fonts::word::near(&put).find(|f| deck.has_family(f)).map(String::from)
+    })
+}
+
+/// The family a cell's words are set in, for one named in a workbook: its own where it is here, else what stands in for it, else what Excel takes for it. What is measured, painted and printed goes by this one answer.
+pub fn in_cells(name: &str) -> String {
+    let name = name.trim();
+    put_for((For::Sheet, name.to_lowercase(), false), || {
+        let first = |name: &str| if anywhere(name) { Some(name.to_string()) } else { wordcraft_fonts::word::stand_in(name).into_iter().chain(near_in_cells(name).iter().copied()).chain(wordcraft_fonts::word::near(name)).find(|f| anywhere(f)).map(String::from) };
+        first(name).or_else(|| first(&in_place(name, For::Sheet, false)?))
+    })
+    .unwrap_or_else(|| name.to_string())
 }
 
 /// Whether something fetched in the settings would set a face as it is: Aptos from Microsoft, or the open face drawn to its widths.
@@ -175,12 +286,24 @@ pub fn families() -> Vec<String> {
     all
 }
 
+/// The faces a list of them is made from: this machine's, those Office keeps for itself, and Office's names an open face stands in for here.
+pub(crate) fn listed() -> Vec<wordcraft_fonts::InstalledFace> {
+    let mut all = wordcraft_fonts::FontDb::global().installed();
+    all.extend(offices().map(|db| db.installed()).unwrap_or_default());
+    all.retain(|f| !f.family.starts_with('.') && !stands_in(&f.family));
+    if let Some(db) = look_alikes() {
+        let theirs: Vec<_> = wordcraft_fonts::word::STAND_INS.iter().filter(|(name, open)| db.has_family(open) && !all.iter().any(|f| f.family.eq_ignore_ascii_case(name) || f.legacy.eq_ignore_ascii_case(name))).collect();
+        all.extend(theirs.into_iter().map(|(name, _)| wordcraft_fonts::InstalledFace { family: name.to_string(), style: "Regular".into(), legacy: name.to_string(), local: Vec::new(), weight: 400., italic: false }));
+    }
+    all
+}
+
 /// Whether a family is only here to stand in for one of Office's, and is offered in no list: written in a file, its name would be a face the next computer does not have.
 pub fn stands_in(name: &str) -> bool {
     ["Carlito", "Caladea"].contains(&name) || wordcraft_fonts::word::STAND_INS.iter().any(|(_, open)| *open == name)
 }
 
-/// The face of a family for measuring with: this machine's, or Office's own. None where neither has it.
+/// The face of a family for measuring with: this machine's, Office's own, or one of the open faces fetched, by its own name. None where none has it.
 pub fn face(name: &str, bold: bool, italic: bool) -> Option<std::sync::Arc<wordcraft_fonts::FontFace>> {
     let style = match (bold, italic) {
         (false, false) => "Regular",
@@ -192,7 +315,7 @@ pub fn face(name: &str, bold: bool, italic: bool) -> Option<std::sync::Arc<wordc
     if own.has_family(name) {
         return Some(own.face(name, style));
     }
-    offices().filter(|db| db.has_family(name)).map(|db| db.face(name, style))
+    [offices(), look_alikes()].into_iter().flatten().find(|db| db.has_family(name)).map(|db| db.face(name, style))
 }
 
 /// Whether text in a family is code: its name says so, or its letters are all one width. A Chinese or Japanese face has letters of one width as well (SimSun, MS Gothic) and is set in words, so one with Chinese in it goes by its name alone.
@@ -211,8 +334,8 @@ pub fn monospaced(name: &str) -> bool {
     })
 }
 
-/// Faces to give to the window at the next `read_in`, which is on the main thread: the family's name and its files.
-static WAITING: Mutex<Vec<(String, wordcraft_fonts::FontData)>> = Mutex::new(Vec::new());
+/// Faces to give to the window at the next `read_in`, which is on the main thread.
+static WAITING: Mutex<Vec<wordcraft_fonts::FontData>> = Mutex::new(Vec::new());
 
 /// A family asked for, for whom, and whether it was had as itself: one that was not is looked for again when faces come.
 struct Brought {
@@ -223,12 +346,32 @@ struct Brought {
 
 static BROUGHT: Mutex<Vec<Brought>> = Mutex::new(Vec::new());
 
-/// Reads in the families of these names that Office has and this machine lacks, and for those neither has the open face drawn to their widths. Off the main thread at a document's opening.
+/// Reads in the families of these names that Office has and this machine lacks, and for those neither has the open face drawn to their widths, or what Office takes for them. Off the main thread at a document's opening.
 pub fn bring<S: AsRef<str>>(names: impl IntoIterator<Item = S>, to: For) {
+    let lacking = bring_in(names, to);
+    if lacking.is_empty() {
+        return;
+    }
+    // The other name a file gives a face is Office's first choice, so it is here before the choice is made.
+    bring_in(lacking.iter().filter_map(|name| missing::said(to.rule(), name)?.alt), to);
+    let puts: Vec<String> = lacking.iter().filter(|name| !lent(name)).flat_map(|name| [false, true].into_iter().filter(|east| !east || to == For::Deck).filter_map(move |east| in_place(name, to, east))).collect();
+    bring_in(puts, to);
+    PUT.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+}
+
+/// Those of the names that are not here as themselves, the rest read in.
+fn bring_in<S: AsRef<str>>(names: impl IntoIterator<Item = S>, to: For) -> Vec<String> {
+    let mut lacking = Vec::new();
     for name in names {
         let name = name.as_ref().trim();
         let mut brought = BROUGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if name.is_empty() || brought.iter().any(|b| b.to == to && b.name.eq_ignore_ascii_case(name)) {
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(was) = brought.iter().find(|b| b.to == to && b.name.eq_ignore_ascii_case(name)) {
+            if !was.met {
+                lacking.push(name.to_string());
+            }
             continue;
         }
         let own = wordcraft_fonts::FontDb::global();
@@ -247,8 +390,11 @@ pub fn bring<S: AsRef<str>>(names: impl IntoIterator<Item = S>, to: For) {
                 For::Deck => for_a_deck(open, open, Some(faces)),
                 _ => for_text(open, faces, to),
             }
+        } else {
+            lacking.push(name.to_string());
         }
     }
+    lacking
 }
 
 /// A family for Word's pages or a workbook's cells, the styles of it this machine lacks.
@@ -264,18 +410,42 @@ fn for_text(name: &str, from: &wordcraft_fonts::FontDb, to: For) {
     if to == For::Sheet && !has.is_empty() {
         return;
     }
-    let mut files: Vec<wordcraft_fonts::FontData> = Vec::new();
+    let mut files: Vec<(wordcraft_fonts::FontData, u32)> = Vec::new();
     for style in from.styles(name).into_iter().filter(|s| !has.iter().any(|h| h.eq_ignore_ascii_case(s))) {
         let face = from.face(name, &style);
         // One file may hold several of the styles.
-        if !files.iter().any(|f| std::ptr::eq((**f).as_ref(), face.data())) {
-            files.push(face.shared());
+        if !files.iter().any(|(f, at)| std::ptr::eq((**f).as_ref(), face.data()) && (*at == face.index() || to != For::Sheet)) {
+            files.push((face.shared(), face.index()));
         }
     }
     match to {
-        For::Sheet => WAITING.lock().unwrap_or_else(|e| e.into_inner()).extend(files.into_iter().map(|file| (name.to_string(), file))),
-        _ => drop(own.add_shared(files)),
+        // The window takes the first face of a file alone, and PMingLiU is the second of MingLiU's.
+        For::Sheet => WAITING.lock().unwrap_or_else(|e| e.into_inner()).extend(files.into_iter().map(|(file, at)| match at {
+            0 => file,
+            _ => alone((*file).as_ref(), at).map_or(file, |one| std::sync::Arc::new(one)),
+        })),
+        _ => drop(own.add_shared(files.into_iter().map(|(file, _)| file).collect())),
     }
+}
+
+/// One face of a file that holds several, as a file of its own.
+fn alone(file: &[u8], at: u32) -> Option<Vec<u8>> {
+    let long = |from: usize| Some(u32::from_be_bytes(file.get(from..from.checked_add(4)?)?.try_into().ok()?) as usize);
+    if !file.starts_with(b"ttcf") || at as usize >= long(8)? {
+        return None;
+    }
+    let head = long(12 + 4 * at as usize)?;
+    let tables = usize::from(u16::from_be_bytes(file.get(head.checked_add(4)?..head + 6)?.try_into().ok()?));
+    let mut one = file.get(head..head.checked_add(12 + 16 * tables)?)?.to_vec();
+    for n in 0..tables {
+        let entry = 12 + 16 * n;
+        let (from, len) = (long(head + entry + 8)?, long(head + entry + 12)?);
+        let lies = u32::try_from(one.len()).ok()?;
+        one[entry + 8..entry + 12].copy_from_slice(&lies.to_be_bytes());
+        one.extend_from_slice(file.get(from..from.checked_add(len)?)?);
+        one.resize(one.len().next_multiple_of(4), 0);
+    }
+    Some(one)
 }
 
 /// The faces a document carries, for those of its names that neither this machine nor Office has. They are never listed or installed, and are gone with the app.
@@ -334,38 +504,86 @@ fn for_a_deck(name: &str, under: &str, office: Option<&wordcraft_fonts::FontDb>)
     }
 }
 
-/// The families for a Word document's pages: those it names, and the two Word borrows from. A Japanese face lacks characters of Simplified Chinese and a Chinese one all of Korean, and Word sets those in Microsoft YaHei and in Batang.
+/// The families for a Word document's pages: those it names, and the ones Word borrows from. A Japanese face lacks characters of Simplified Chinese and a Chinese one all of Korean, and Word sets those in Microsoft YaHei and in Batang; beside a Latin face it sets Chinese in SimSun. What the file says of its faces is kept for those that are not here.
 pub fn for_pages(bytes: &[u8]) -> Vec<String> {
-    let (mut names, hangul) = names_in(bytes);
+    if bytes.starts_with(b"{\\rtf") {
+        keep(said_in_rtf(bytes), For::Word);
+        return Vec::new();
+    }
+    let Named { mut names, said, east, han, hangul } = names_in(bytes);
+    keep(said, For::Word);
     let lacks = |c: char| names.iter().filter_map(|n| face(n, false, false)).any(|f| f.is_east_asian() && f.glyph_for(c) == 0);
-    let lent: Vec<&str> = [(lacks('这'), "Microsoft YaHei"), (hangul && lacks('한'), "Batang")].into_iter().filter(|(lent, _)| *lent).map(|(_, name)| name).collect();
+    let latin = east.is_empty() || east.iter().any(|n| !wordcraft_fonts::word::is_east_asian_name(n) && !face(n, false, false).is_some_and(|f| f.is_east_asian()));
+    let mut lent: Vec<&str> = Vec::new();
+    if lacks('这') {
+        lent.push("Microsoft YaHei");
+    }
+    if hangul && (latin || lacks('한')) {
+        lent.push("Batang");
+    }
+    lent.extend(missing::lent(false).filter(|_| han && latin));
     names.extend(lent.into_iter().map(String::from));
     names
 }
 
-/// The families an Office file names, in its text, its styles and its theme. A theme names one for every script there is; those of East Asia are taken where the file has such letters.
-pub fn named_in(bytes: &[u8]) -> Vec<String> {
-    names_in(bytes).0
+/// The families an Office file names, in its text, its styles and its theme. A theme names one for every script there is; those of East Asia are taken where the file has such letters. What it says of them beside their names is kept for those that are not here.
+pub fn named_in(bytes: &[u8], to: For) -> Vec<String> {
+    let Named { mut names, said, han, hangul, .. } = names_in(bytes);
+    keep(said, to);
+    // What Excel lends the Chinese and the Korean of a cell in a Latin face (`behind`).
+    if to == For::Sheet {
+        let theirs = [(han, false), (hangul, true)].into_iter().filter(|(there, _)| *there).filter_map(|(_, hangul)| wordcraft_fonts::missing::lent(hangul)).map(String::from);
+        let theirs: Vec<String> = theirs.collect();
+        // To the engine too, which says what is lent: Office's own is read in for the window alone.
+        bring(&theirs, For::Word);
+        names.extend(theirs.into_iter().filter(|f| !names.contains(f)).collect::<Vec<_>>());
+    }
+    names
 }
 
-/// Those, and whether there is Korean in the file.
-fn names_in(bytes: &[u8]) -> (Vec<String>, bool) {
+/// Keeps what a file says of its faces, for those that are not here.
+fn keep(said: Vec<(String, Said)>, to: For) {
+    for (name, said) in said {
+        missing::say(to.rule(), &name, said);
+    }
+}
+
+/// What a file says of faces.
+#[derive(Default)]
+struct Named {
+    names: Vec<String>,
+    /// Of a face beside its name, in the order it is met.
+    said: Vec<(String, Said)>,
+    /// Those named for the letters of East Asia.
+    east: Vec<String>,
+    /// Whether there are such letters, and Korean ones among them.
+    han: bool,
+    hangul: bool,
+}
+
+fn names_in(bytes: &[u8]) -> Named {
     use std::io::Read as _;
-    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return (Vec::new(), false) };
+    let mut it = Named::default();
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return it };
     let mut names = std::collections::BTreeSet::new();
     let mut scripts = Vec::new();
-    let (mut han, mut hangul) = (false, false);
     for i in 0..zip.len() {
         let mut text = Vec::new();
         let Ok(part) = zip.by_index(i) else { continue };
-        if !part.name().ends_with(".xml") || part.take(64 << 20).read_to_end(&mut text).is_err() {
+        let path = part.name().to_string();
+        if !path.ends_with(".xml") || part.take(64 << 20).read_to_end(&mut text).is_err() {
             continue;
         }
         let text = String::from_utf8_lossy(&text);
+        if path == "word/fontTable.xml" {
+            it.said.extend(missing::table(&text));
+        }
+        // A workbook's font, a tag for each thing said of it.
+        let mut cell: Option<(String, Said)> = None;
         for tag in text.split('<') {
             let (tag, said) = tag.split_once('>').unwrap_or((tag, ""));
-            han = han || said.contains(|c| matches!(c, '\u{3041}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'));
-            hangul = hangul || said.contains(|c| matches!(c, '\u{ac00}'..='\u{d7a3}'));
+            it.han = it.han || said.contains(|c| matches!(c, '\u{3041}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'));
+            it.hangul = it.hangul || said.contains(|c| matches!(c, '\u{ac00}'..='\u{d7a3}'));
             let word = |key: &str| tag.split_once(key).and_then(|(_, rest)| rest.split('"').next()).map(|n| n.replace("&amp;", "&"));
             if tag.starts_with("a:font ") {
                 if ["Hans", "Hant", "Jpan", "Hang"].iter().any(|s| tag.contains(&format!("script=\"{s}\""))) {
@@ -373,19 +591,89 @@ fn names_in(bytes: &[u8]) -> (Vec<String>, bool) {
                 }
             } else if tag.starts_with("w:rFonts ") {
                 names.extend(["w:ascii=\"", "w:hAnsi=\"", "w:eastAsia=\"", "w:cs=\""].iter().filter_map(|k| word(k)));
+                it.east.extend(word("w:eastAsia=\"").filter(|n| !it.east.contains(n)));
             } else if tag.starts_with("name val=") || tag.starts_with("rFont val=") {
                 names.extend(word("val=\""));
+                cell.get_or_insert_default().0 = word("val=\"").unwrap_or_default();
+            } else if tag.starts_with("family val=") {
+                let kind = if word("val=\"").as_deref() == Some("1") { Kind::Roman } else { Kind::Other };
+                cell.get_or_insert_default().1.kind = kind;
+            } else if tag.starts_with("charset val=") {
+                cell.get_or_insert_default().1.charset = word("val=\"").and_then(|n| n.parse().ok());
+            } else if tag == "/font" || tag == "/rPr" {
+                if let Some(said) = cell.take().filter(|(name, _)| !name.is_empty() && !it.said.iter().any(|(n, _)| n == name)) {
+                    it.said.push(said);
+                }
             } else if tag.starts_with("m:mathFont ") || tag.starts_with("m:oMath") {
                 names.insert("Cambria Math".into());
-            } else {
-                names.extend(word("typeface=\""));
+            } else if tag.starts_with("style:font-face ") {
+                // An OpenDocument text's own table.
+                if let Some(name) = missing::value(tag, "svg:font-family") {
+                    let kind = match missing::value(tag, "style:font-family-generic").as_deref() {
+                        Some("roman") => Kind::Roman,
+                        Some(_) => Kind::Other,
+                        None => Kind::Unsaid,
+                    };
+                    it.said.push((name.trim_matches('\'').to_string(), Said { kind, ..Default::default() }));
+                }
+            } else if let Some(name) = word("typeface=\"") {
+                // PowerPoint goes by a family's bits only where the pitch's are left empty, and writes the character set as a signed byte.
+                let kind = if word("pitchFamily=\"").as_deref() == Some("16") { Kind::Roman } else { Kind::Unsaid };
+                let charset = word("charset=\"").and_then(|n| n.parse::<i32>().ok()).filter(|n| (-128..256).contains(n)).map(|n| n as u8);
+                if (charset.is_some() || kind != Kind::Unsaid) && !it.said.iter().any(|(n, _)| *n == name) {
+                    it.said.push((name.clone(), Said { alt: None, kind, charset }));
+                }
+                names.insert(name);
             }
         }
     }
-    if han {
+    if it.han {
+        it.east.extend(scripts.iter().filter(|n| !n.is_empty()).cloned());
         names.extend(scripts);
     }
-    (names.into_iter().filter(|n| !n.is_empty() && !n.starts_with('+')).collect(), hangul)
+    it.names = names.into_iter().filter(|n| !n.is_empty() && !n.starts_with('+')).collect();
+    it
+}
+
+/// What an RTF's table of fonts says of each: its family and its character set, of those with plain names.
+fn said_in_rtf(bytes: &[u8]) -> Vec<(String, Said)> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1 << 20)]);
+    let Some((_, table)) = head.split_once("{\\fonttbl") else { return Vec::new() };
+    let mut all = Vec::new();
+    for font in table.split("{\\f").skip(1) {
+        // The table's own end, or the next group of the head.
+        let Some((words, rest)) = font.split_once(';') else { break };
+        let mut said = Said::default();
+        // What is in a group of its own (the other name, the PANOSE number) comes before the name.
+        let mut plain = String::new();
+        let mut deep = 0;
+        for c in words.chars() {
+            match c {
+                '{' => deep += 1,
+                '}' => {
+                    deep -= 1;
+                    plain.push(' ');
+                }
+                _ if deep == 0 => plain.push(c),
+                _ => {}
+            }
+        }
+        for word in plain.split('\\').skip(1) {
+            let word = word.split(' ').next().unwrap_or(word);
+            match word {
+                "froman" => said.kind = Kind::Roman,
+                "fswiss" | "fmodern" | "fscript" | "fdecor" => said.kind = Kind::Other,
+                _ => said.charset = word.strip_prefix("fcharset").and_then(|n| n.parse().ok()).or(said.charset),
+            }
+        }
+        if let Some(name) = plain.rsplit('\\').next().and_then(|last| last.split_once(' ')).map(|(_, name)| name.trim()).filter(|n| !n.is_empty() && !plain.contains("\\'")) {
+            all.push((name.to_string(), said));
+        }
+        if rest.trim_start().starts_with("}}") {
+            break;
+        }
+    }
+    all
 }
 
 /// The faces read in, for the window's text, Word's pages and PowerPoint's slides.
@@ -399,6 +687,7 @@ pub fn read_in(cx: &App) {
     engines_ready();
     lent_to_the_window(cx);
     watch(cx);
+    crate::font_list::warm(cx);
 }
 
 /// The faces the app carries, given to the engines: what a document is laid out in, on whichever thread does it.
@@ -406,6 +695,13 @@ pub fn engines_ready() {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
         let _ = deckcraft_fonts::STAND_IN.set(wordcraft_fonts::word::stand_in);
+        let _ = deckcraft_fonts::IN_PLACE.set(on_a_slide);
+        missing::set_home(match crate::i18n::lang() {
+            "ja" => missing::JAPANESE,
+            "ko" => missing::KOREAN,
+            "zh-Hant" => missing::TRADITIONAL,
+            _ => 0,
+        });
         let db = wordcraft_fonts::FontDb::global();
         for face in FACES {
             db.add_shared(vec![std::sync::Arc::new(face)]);
@@ -423,54 +719,85 @@ fn lent_to_the_window(cx: &App) {
     if waiting.is_empty() {
         return;
     }
-    let (names, files): (Vec<String>, Vec<wordcraft_fonts::FontData>) = waiting.into_iter().unzip();
     // Lent as they lie on the disk: a face read in stays for the life of the app in any case, and each family comes here once.
-    let files = files.into_iter().map(|file| Cow::Borrowed((**Box::leak(Box::new(file))).as_ref())).collect();
+    let files = waiting.into_iter().map(|file| Cow::Borrowed((**Box::leak(Box::new(file))).as_ref())).collect();
     if let Err(e) = cx.text_system().add_fonts(files) {
         eprintln!("files: Office's own faces did not load: {e}");
     }
-    // What stood in for them is forgotten.
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !names.iter().any(|n| n.eq_ignore_ascii_case(k) || wordcraft_fonts::word::stand_in(k).is_some_and(|s| s.eq_ignore_ascii_case(n))));
+    // What stood in for them, and for others by them, is forgotten.
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The faces of the systems that a cell in one of Office's own is set in, the nearest first.
+fn near_in_cells(name: &str) -> &'static [&'static str] {
+    match name.to_lowercase().as_str() {
+        "calibri" | "calibri light" | "aptos" | "aptos narrow" | "aptos display" | "candara" | "corbel" | "segoe ui" => &["Carlito"],
+        "cambria" | "cambria math" | "constantia" => &["Caladea"],
+        "arial" | "liberation sans" | "helvetica" => &["Helvetica", "Arial", "Liberation Sans"],
+        "times new roman" | "times" | "liberation serif" => &["Times New Roman", "Times", "Liberation Serif"],
+        "consolas" | "courier new" | "lucida console" => &["Menlo", "Consolas", "JetBrains Mono"],
+        "宋体" | "simsun" | "nsimsun" | "新宋体" => &["Songti SC", "SimSun", "Noto Serif CJK SC"],
+        "黑体" | "simhei" => &["Heiti SC", "SimHei", "Noto Sans CJK SC"],
+        "楷体" | "kaiti" | "楷体_gb2312" => &["Kaiti SC", "KaiTi"],
+        "仿宋" | "fangsong" | "仿宋_gb2312" => &["STFangsong", "FangSong"],
+        "微软雅黑" | "microsoft yahei" | "等线" | "dengxian" => &["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"],
+        "ms gothic" | "ms pgothic" | "meiryo" | "メイリオ" | "yu gothic" | "游ゴシック" | "yu gothic light" | "游ゴシック light" => &["Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP"],
+        "ms mincho" | "ms pmincho" | "yu mincho" | "游明朝" | "yu mincho light" | "游明朝 light" => &["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP"],
+        _ => &[],
+    }
 }
 
 /// What a face named in a document is set in, once it has been asked.
 static KNOWN: std::sync::LazyLock<Mutex<HashMap<SharedString, Option<SharedString>>>> = std::sync::LazyLock::new(Default::default);
 
 /// The face to set a document's in: its own where the machine has it, else
-/// the one drawn to its widths or nearest to it. None for one nothing here
-/// stands in for, which is set in the window's own.
+/// the one drawn to its widths or nearest to it, else what Excel takes for
+/// it. None where the window has none of them, and its own is used.
 pub fn family(name: &SharedString, window: &Window) -> Option<SharedString> {
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     known
         .entry(name.clone())
         .or_insert_with(|| {
             let has = |f: &str| window.text_system().font_id(&font(f.to_string())).is_ok();
+            // One weight of a family, named as Word names it, is that face and not the family's plain one.
+            let one = face(name, false, false).filter(|f| !f.is_variable() && !f.family.eq_ignore_ascii_case(name) && f.legacy_family.eq_ignore_ascii_case(name)).and_then(|f| f.postscript_name());
+            if let Some(one) = one.filter(|f| has(f)) {
+                return Some(one.into());
+            }
             if has(name) {
                 return Some(name.clone());
             }
             if let Some(open) = wordcraft_fonts::word::stand_in(name).filter(|f| has(f)) {
                 return Some(open.into());
             }
-            let near: &[&str] = match name.to_lowercase().as_str() {
-                "calibri" | "calibri light" | "aptos" | "aptos narrow" | "aptos display" | "candara" | "corbel" | "segoe ui" => &["Carlito"],
-                "cambria" | "cambria math" | "constantia" => &["Caladea"],
-                "arial" | "liberation sans" | "helvetica" => &["Helvetica", "Arial", "Liberation Sans"],
-                "times new roman" | "times" | "liberation serif" => &["Times New Roman", "Times", "Liberation Serif"],
-                "consolas" | "courier new" | "lucida console" => &["Menlo", "Consolas", "JetBrains Mono"],
-                "宋体" | "simsun" | "nsimsun" | "新宋体" => &["Songti SC", "SimSun", "Noto Serif CJK SC"],
-                "黑体" | "simhei" => &["Heiti SC", "SimHei", "Noto Sans CJK SC"],
-                "楷体" | "kaiti" | "楷体_gb2312" => &["Kaiti SC", "KaiTi"],
-                "仿宋" | "fangsong" | "仿宋_gb2312" => &["STFangsong", "FangSong"],
-                "微软雅黑" | "microsoft yahei" | "等线" | "dengxian" => &["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"],
-                "ms gothic" | "ms pgothic" | "meiryo" | "メイリオ" | "yu gothic" | "游ゴシック" | "yu gothic light" | "游ゴシック light" => &["Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP"],
-                "ms mincho" | "ms pmincho" | "yu mincho" | "游明朝" | "yu mincho light" | "游明朝 light" => &["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP"],
-                _ => &[],
-            };
             // The window knows a face by its English name, and a workbook may say 等线.
             let own = face(name, false, false).map(|f| f.family.clone()).filter(|f| has(f));
-            own.or_else(|| near.iter().find(|f| has(f)).map(|f| f.to_string())).map(SharedString::from)
+            // What Excel takes for one that is not here, by the name its file has it by or by the window's.
+            let put = || Some(in_cells(name)).and_then(|f| if has(&f) { Some(f) } else { face(&f, false, false).map(|f| f.family.clone()).filter(|f| has(f)) });
+            own.or_else(|| near_in_cells(name).iter().find(|f| has(f)).map(|f| f.to_string())).or_else(put).map(SharedString::from)
         })
         .clone()
+}
+
+/// Whether a letter is one of East Asia, whose face in a cell of a Latin one is lent.
+pub(crate) fn east(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
+}
+
+/// The faces a cell's Chinese and Korean are set in where its own is a Latin one, for the window: those the paper takes too (`word::lent`).
+pub fn behind(window: &Window) -> Option<gpui::FontFallbacks> {
+    thread_local!(static KEPT: std::cell::RefCell<Option<(usize, Option<gpui::FontFallbacks>)>> = const { std::cell::RefCell::new(None) });
+    KEPT.with_borrow_mut(|kept| {
+        let now = arrivals();
+        if let Some((_, behind)) = kept.as_ref().filter(|(at, _)| *at == now) {
+            return behind.clone();
+        }
+        let has = |f: &String| window.text_system().font_id(&font(f.clone())).is_ok();
+        let names: Vec<String> = [false, true].into_iter().filter_map(|hangul| wordcraft_fonts::word::lent(hangul, false, false)).map(|r| r.face.family.clone()).filter(has).collect();
+        let behind = (!names.is_empty()).then(|| gpui::FontFallbacks::from_fonts(names));
+        *kept = Some((now, behind.clone()));
+        behind
+    })
 }
 
 /// Where a test is asked to leave the files it makes, to be opened in Office itself: `FILE_VIEW_MADE=<folder>`. A file is named for the tool it was made with.
@@ -537,6 +864,144 @@ mod tests {
         check("Excel", &gridcraft_engine::io::save_bytes(b.wb(), "x.xlsx").unwrap(), 1);
     }
 
+    /// Files made of their parts.
+    fn made(parts: &[(&str, String)]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in parts {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// A document with words in faces that are nowhere, its font table saying what they are.
+    fn made_document(faces: &[(&str, &str, &str)]) -> Vec<u8> {
+        const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        const TYPES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+        const LINKS: &str = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"";
+        const KIND: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+        let words: String = faces.iter().map(|(name, _, words)| format!("<w:p><w:r><w:rPr><w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:eastAsia=\"{name}\" w:cs=\"{name}\"/></w:rPr><w:t>{words}</w:t></w:r></w:p>")).collect();
+        let table: String = faces.iter().map(|(name, said, _)| format!("<w:font w:name=\"{name}\">{said}</w:font>")).collect();
+        made(&[
+            ("[Content_Types].xml", format!("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"{TYPES}document.main+xml\"/><Override PartName=\"/word/fontTable.xml\" ContentType=\"{TYPES}fontTable+xml\"/></Types>")),
+            ("_rels/.rels", format!("<Relationships {LINKS}><Relationship Id=\"r1\" Type=\"{KIND}officeDocument\" Target=\"word/document.xml\"/></Relationships>")),
+            ("word/_rels/document.xml.rels", format!("<Relationships {LINKS}><Relationship Id=\"r1\" Type=\"{KIND}fontTable\" Target=\"fontTable.xml\"/></Relationships>")),
+            ("word/document.xml", format!("<w:document {W}><w:body>{words}</w:body></w:document>")),
+            ("word/fontTable.xml", format!("<w:fonts {W}>{table}</w:fonts>")),
+        ])
+    }
+
+    /// The faces a document does not find here are set as Word sets them, by its font table; and opened, written in and saved it says the same names, and the same of them.
+    #[test]
+    fn a_missing_face_is_set_by_the_font_table_and_the_table_is_kept() {
+        engines_ready();
+        let full = "<w:altName w:val=\"Nowhere Either\"/><w:panose1 w:val=\"02020603050405020304\"/><w:charset w:val=\"00\"/><w:family w:val=\"roman\"/><w:pitch w:val=\"variable\"/><w:sig w:usb0=\"E0002AFF\" w:usb1=\"C0007843\" w:usb2=\"00000009\" w:usb3=\"00000000\" w:csb0=\"000001FF\" w:csb1=\"00000000\"/>";
+        let faces = [
+            ("Folio Made Roman", full, "Hamburg"),
+            ("Folio Made Swiss", "<w:charset w:val=\"00\"/><w:family w:val=\"swiss\"/>", "Hamburg"),
+            ("Folio Made Other", "<w:altName w:val=\"Cambria\"/><w:family w:val=\"swiss\"/>", "Hamburg"),
+            ("Folio Made Song", "<w:charset w:val=\"86\"/><w:family w:val=\"roman\"/>", "永和"),
+            ("Folio Made Hei", "<w:charset w:val=\"86\"/><w:family w:val=\"auto\"/>", "永和"),
+            ("Folio Made Batang", "<w:charset w:val=\"81\"/><w:family w:val=\"roman\"/>", "한국"),
+        ];
+        let bytes = made_document(&faces);
+        bring(for_pages(&bytes), For::Word);
+        let set = |name: &str, bold: bool| wordcraft_fonts::word::resolve(name, bold, false).face.id();
+        for (name, office) in [("Folio Made Roman", "Cambria"), ("Folio Made Swiss", "Calibri"), ("Folio Made Other", "Cambria"), ("Folio Made Song", "SimSun"), ("Folio Made Hei", "Microsoft YaHei"), ("Folio Made Batang", "Batang")] {
+            for bold in [false, true] {
+                assert_eq!(set(name, bold), set(office, bold), "{name}");
+            }
+            assert_eq!(wordcraft_fonts::word::east_asian_line(name), wordcraft_fonts::word::east_asian_line(office).filter(|_| !wordcraft_fonts::FontDb::global().has_family(office)), "{name}");
+            let shown = wordcraft_fonts::word::resolve(office, false, false).face.legacy_family.clone();
+            assert!(set_in_for(name, For::Word).unwrap().contains(&shown), "{name}");
+        }
+        let mut s = wordcraft_engine::Session::new(wordcraft_docx::read(&bytes).unwrap());
+        s.run("caret.docEnd", &serde_json::json!({})).unwrap();
+        s.run("text.insert", &serde_json::json!({"text": " more"})).unwrap();
+        let after = wordcraft_docx::write(&s.doc).unwrap();
+        let part = |bytes: &[u8]| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap().by_name("word/fontTable.xml").unwrap(), &mut text).unwrap();
+            text
+        };
+        assert_eq!(part(&bytes), part(&after));
+        let now = named(&after);
+        assert!(faces.iter().all(|(name, ..)| now.contains_key(*name)) && !now.contains_key("SimSun"), "{now:?}");
+    }
+
+    /// A deck and a workbook say what a face is beside its name, each in its own way, and each is set by its own program's rule.
+    #[test]
+    fn a_missing_face_of_a_deck_and_a_workbook() {
+        engines_ready();
+        let slide = r#"<a:latin typeface="Folio Deck Roman" pitchFamily="18" charset="0"/><a:ea typeface="Folio Deck Gothic" panose="020B0604020202020204" pitchFamily="34" charset="-128"/><a:latin typeface="Folio Deck Hei" charset="-122"/>"#;
+        bring(named_in(&made(&[("ppt/slides/slide1.xml", slide.into())]), For::Deck), For::Deck);
+        assert_eq!(missing::said(By::Deck, "folio deck gothic").and_then(|s| s.charset), Some(missing::JAPANESE));
+        let deck = deckcraft_fonts::FontDb::global();
+        assert_eq!(deck.face("Folio Deck Roman", "Bold").family, deck.face("Calibri", "Bold").family);
+        let near = |office: &str| if deck.has_family(office) { Some(office.to_string()) } else { wordcraft_fonts::word::near(office).find(|f| deck.has_family(f)).map(String::from) };
+        assert_eq!(on_a_slide("Folio Deck Gothic", true), near("Yu Gothic"));
+        assert_eq!(on_a_slide("Folio Deck Hei", false), near("Microsoft YaHei"));
+        assert_eq!(on_a_slide("Folio Deck Nothing Said", true), near("Microsoft YaHei"));
+
+        let styles = r#"<fonts><font><sz val="11"/><name val="Folio Cell Latin"/><family val="2"/><charset val="0"/></font><font><name val="Folio Cell Song"/><family val="3"/><charset val="134"/><scheme val="minor"/></font><font><name val="Verdana Folio"/></font></fonts>"#;
+        bring(named_in(&made(&[("xl/styles.xml", styles.into())]), For::Sheet), For::Sheet);
+        assert_eq!(in_cells("Folio Cell Latin"), in_cells("Times New Roman"));
+        assert_eq!(in_cells("Folio Cell Song"), in_cells("SimSun"));
+        if anywhere("Verdana") {
+            assert_eq!(in_cells("Verdana Folio"), "Verdana");
+        }
+        assert_eq!(in_cells("Folio Cell Latin"), in_cells("folio cell latin "));
+        assert!(set_in_for("Folio Cell Song", For::Sheet).unwrap().contains(&in_cells("SimSun")));
+    }
+
+    /// The second face of a file of two is taken out whole.
+    #[test]
+    fn a_face_is_taken_out_of_its_file() {
+        let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/probe-one.ttf")).unwrap();
+        // The same font twice over, its tables where they lie behind the file's own head.
+        let mut two = [b"ttcf".as_slice(), &[0, 1, 0, 0], &2u32.to_be_bytes(), &20u32.to_be_bytes(), &20u32.to_be_bytes()].concat();
+        let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        let mut moved = font.clone();
+        for n in 0..tables {
+            let at = 12 + 16 * n + 8;
+            let lies = u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) + 20;
+            moved[at..at + 4].copy_from_slice(&lies.to_be_bytes());
+        }
+        two.extend(moved);
+        let db = wordcraft_fonts::FontDb::with_font_dirs(Vec::new());
+        assert!(db.add_shared(vec![std::sync::Arc::new(alone(&two, 1).unwrap())]) > 0 && db.has_family("Folio Probe One"));
+        assert!(alone(&two, 2).is_none() && alone(&font, 0).is_none() && alone(&two[..200], 1).is_none());
+    }
+
+    #[test]
+    fn an_rtf_says_what_its_faces_are() {
+        let rtf = br"{\rtf1\ansi{\fonttbl{\f0\froman\fcharset0\fprq2{\*\panose 02020603050405020304}{\*\falt Nowhere}Folio One;}{\f1\fswiss\fcharset134 Folio Two;}{\f2\fnil Folio Three;}}{\colortbl;\red1\green2\blue3;}{\f0 text; not a face}}";
+        let said = |kind, charset| Said { alt: None, kind, charset };
+        assert_eq!(said_in_rtf(rtf), [("Folio One".to_string(), said(Kind::Roman, Some(0))), ("Folio Two".to_string(), said(Kind::Other, Some(134))), ("Folio Three".to_string(), said(Kind::Unsaid, None))]);
+        assert!(said_in_rtf(b"{\\rtf1 none}").is_empty());
+    }
+
+    /// A folder's documents, decks and workbooks as PDFs, read as the panes read them, so the faces in them can be told beside those in Office's own: `FILE_VIEW_DRAW=<folder> FILE_VIEW_MADE=<folder> cargo test -p file-view a_folder_in_its_faces -- --ignored`.
+    #[test]
+    #[ignore = "wants a folder"]
+    fn a_folder_in_its_faces() {
+        engines_ready();
+        for path in std::fs::read_dir(std::env::var("FILE_VIEW_DRAW").expect("a folder")).unwrap().flatten().map(|e| e.path()) {
+            let pdf = match path.extension().and_then(|e| e.to_str()) {
+                Some("docx" | "doc" | "rtf" | "odt") => wordcraft_pdf::export(&crate::word::read(&path).unwrap(), &Default::default()).unwrap(),
+                Some("pptx") => deckcraft_pdf::export(crate::deck::read(&path).unwrap().shown(), &Default::default()).unwrap(),
+                Some("xlsx") => {
+                    let crate::sheet::data::Read::Book(book, _) = crate::sheet::data::read(&path, None).unwrap() else { continue };
+                    let how = crate::sheet::on_paper::How::of(&book.wb.sheet(0).unwrap().print, "a4");
+                    crate::sheet::on_paper::pdf(&book.wb, &how, None, "", &path, &|_, _| true).unwrap()
+                }
+                _ => continue,
+            };
+            leave(&path.file_stem().unwrap().to_string_lossy(), "pdf", &pdf);
+        }
+    }
+
     /// What a save makes of the faces in a file of one's own: `FILE_VIEW_FACES=<a .docx or an .xlsx>`.
     #[test]
     #[ignore = "wants a file"]
@@ -582,10 +1047,10 @@ mod tests {
         };
         let theme = r#"<a:latin typeface="Aptos"/><a:ea typeface=""/><a:font script="Hans" typeface="等线"/><a:font script="Thai" typeface="Angsana New"/>"#;
         let words = |t: &str| format!(r#"<w:rFonts w:ascii="Cambria" w:hAnsi="Cambria" w:eastAsia="SimSun"/><w:t>{t}</w:t>"#);
-        assert_eq!(named_in(&write(&[("word/theme.xml", theme), ("word/document.xml", &words("a"))])), ["Aptos", "Cambria", "SimSun"]);
-        assert_eq!(named_in(&write(&[("word/theme.xml", theme), ("word/document.xml", &words("窑"))])), ["Aptos", "Cambria", "SimSun", "等线"]);
-        assert_eq!(named_in(&write(&[("xl/styles.xml", r#"<font><sz val="11"/><name val="Calibri"/></font>"#)])), ["Calibri"]);
-        assert!(named_in(b"no zip").is_empty());
+        assert_eq!(named_in(&write(&[("word/theme.xml", theme), ("word/document.xml", &words("a"))]), For::Word), ["Aptos", "Cambria", "SimSun"]);
+        assert_eq!(named_in(&write(&[("word/theme.xml", theme), ("word/document.xml", &words("窑"))]), For::Word), ["Aptos", "Cambria", "SimSun", "等线"]);
+        assert_eq!(named_in(&write(&[("xl/styles.xml", r#"<font><sz val="11"/><name val="Calibri"/></font>"#)]), For::Sheet), ["Calibri"]);
+        assert!(named_in(b"no zip", For::Word).is_empty());
     }
 
     /// Where Office is here, a family of its own is read from it.

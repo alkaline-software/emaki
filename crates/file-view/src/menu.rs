@@ -466,7 +466,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
             row(what, id, mark, label, (chosen, lit), going.is_none(), &pick, &theme, cx).into_any_element()
         }
     });
-    let tall = shows(&m.entries, m.room.unwrap_or(476.).min(touch::no_taller(476.)));
+    let tall = shows(&m.entries, crate::widgets::no_taller(m.room.unwrap_or(476.).min(476.)));
     let body = v_flex()
         .relative()
         .min_w(m.least.unwrap_or(px(160.)).max(px(160.)))
@@ -479,8 +479,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .occlude()
         .children(crate::host().and_then(|h| h.covers("file-menu", 1. - going.map_or(0., |g| (g.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.)))))
         .child(v_flex().id("menu-rows").max_h(px(tall)).overflow_y_scroll().track_scroll(scroll).children(rows))
-        // A finger's menu is often cut, and says that it goes on.
-        .when(touch::ON && tall < m.entries.iter().map(line_tall).sum(), |d| d.child(div().absolute().inset_0().vertical_scrollbar(scroll)));
+        .when(tall < m.entries.iter().map(line_tall).sum(), |d| d.child(div().absolute().inset_0().flashing_scrollbar(scroll)));
     let up = m.under.filter(|under| crate::widgets::goes_up(*under, tall + 12.));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as

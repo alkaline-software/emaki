@@ -331,13 +331,22 @@ impl SheetPane {
                         words(over, 9., false, theme.muted_foreground, Bounds::new(point(x, row.bottom()), size(step * 2.4, px(16. * k))), TextAlign::Left, window, cx);
                     }
                     words(w, 9., false, theme.muted_foreground, Bounds::new(point(x, names - px(2. * k)), size(step, px(20. * k))), TextAlign::Left, window, cx);
-                    let bar = Bounds::new(point(x, bars), size(step - px(1.), px(16. * k)));
+                    let bar = Bounds::new(point(x, bars), size(step - px(1.), px(14. * k)));
                     let on = now.is_some_and(|(a, z)| (a..=z).contains(&n));
                     let ground = if on { accent.opacity(0.85) } else if bar.contains(&pointer) { ink.opacity(0.2) } else { ink.opacity(0.11) };
                     window.paint_quad(fill(bar, ground).corner_radii(px(2.)));
                     spot(Bounds::new(point(x, names), size(step, bar.bottom() - names + px(6. * k))), Touch::Time(n));
                 }
             });
+            let (all, room) = ((last - first + 1) as f32, f32::from(body.size.width));
+            // Under the days, where the box is tall enough to have the room.
+            let foot = p.bottom() - px(4.5);
+            if all > fits as f32 && foot > bars + px(14.5 * k) {
+                let part = (fits as f32 / all).min(1.);
+                let long = (room * part).max(12.);
+                let at = Bounds::new(point(body.left() + px((room - long) * along / (all - fits as f32)), foot), size(px(long), px(3.)));
+                window.paint_quad(fill(at, theme.muted_foreground.opacity(0.45)).corner_radii(px(1.5)));
+            }
             return;
         }
         let tiles = self.tiles_of(s);

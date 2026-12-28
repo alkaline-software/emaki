@@ -258,6 +258,8 @@ pub struct Kept {
     /// A long line of a file as it is written goes on past the window's edge
     /// and is scrolled to.
     pub unwrapped: Option<bool>,
+    /// The faces last chosen for words, the newest first, in every Office file.
+    pub recent_faces: Vec<String>,
     /// How the export sheet was last left.
     pub export: Option<crate::export::Kept>,
 }

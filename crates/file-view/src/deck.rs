@@ -175,7 +175,7 @@ pub fn read(path: &Path) -> Result<Opened, String> {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let (name, bytes) = if crate::ole::is(&bytes) { ("a.pptx".into(), old::to_pptx(&bytes)?) } else { (path.to_string_lossy(), bytes) };
         crate::office_faces::lend_from(&bytes, crate::office_faces::For::Deck);
-        crate::office_faces::bring(crate::office_faces::named_in(&bytes), crate::office_faces::For::Deck);
+        crate::office_faces::bring(crate::office_faces::named_in(&bytes, crate::office_faces::For::Deck), crate::office_faces::For::Deck);
         let mut deck = deckcraft_engine::cmd::file::open_presentation(&name, &bytes).map_err(|e| e.to_string())?;
         clips::known(&mut deck);
         let mut base = keep::Base::of(Arc::new(bytes), &deck);
@@ -448,6 +448,7 @@ pub struct DeckPane {
     /// The way the slides are looked at (`view.rs`), where the sorter is scrolled to, and the line in it that says where slides carried would go; whether the list has the slides' words.
     way: view::Way,
     sorter_scroll: ScrollHandle,
+    page_scroll: ScrollHandle,
     sorter_line: Option<(f32, f32)>,
     outlined: bool,
     /// The guide under the pointer: whether it goes across.
@@ -637,6 +638,7 @@ impl DeckPane {
             move_at: None,
             way: Default::default(),
             sorter_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
             sorter_line: None,
             outlined: false,
             guide_over: None,

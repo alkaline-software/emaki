@@ -148,10 +148,41 @@ A document is to break its lines and its pages where Office breaks them on a com
 - **No face of Microsoft's is carried, served or measured by us**, a subset of one and its outlines in any other form among them. One that Microsoft offers is fetched from Microsoft, by the person's press, under its terms: Aptos, whose license lets a person install it and lets nobody pass it on (`file_core::aptos`). Office's cloud fonts are for subscribers in Office's own apps and are left alone.
 - **A face that is there wins, and the file is never changed by it.** A document keeps the names of its faces when it is saved.
 - **The open faces are Open Metric Fonts'**, one pack on the standards' release `office-fonts-v1` (`file_core::look_alikes`). Laid out beside the original where Office had it, in 54 of 56 families every line broke at the same letter and stood as tall; the other two, Rockwell and Symbol, are the Mac's own and are not taken. Aptos Display, Light, SemiBold, Serif and Mono, Calibri Light, and Segoe UI Light and Semibold have no original here and were not compared.
+- **A list of faces has every one of this machine** (`font_list.rs`, `Picker::open_faces`), in Word, Excel and PowerPoint: the theme's, those of a workbook's cells, the last chosen, all of them, and the machine's own collections (`sys::font_sets`), which leave the list to their faces. A family is there once, by its name in the letters the person reads (the window's language, then those the system is set to), with its faces in a card beside it. It is found by each of its names in any language, in either hand of Chinese, by how a Chinese one sounds or by its first letters (`cangerjinkai`, `cejk`; `file_browser::names`, which the products' own lists of fonts use too), and with a weight after it (`仓耳 W04`).
+- **What is written is the English family name Word knows a face by** (name ID 1): TsangerJinKai02 W04 for one weight, and for a family chosen as a whole its own name or, where no face has that for its own, its plainest face's (`Family::plain`). Word for the Mac finds neither the bare TsangerJinKai02 nor 仓耳今楷02 W04. Bold and italic are the letters' own.
 - **What a face is set in is said in its field's tooltip and at the foot of its list** (`Picker::lacks`), and where something can be fetched for it a press there goes to the product's page of faces (`Host::faces`). A product that names no such page has the tooltip alone.
 - **A face installed while the app runs is taken up** (`office_faces::watch`): the system tells of it (`kCTFontManagerRegisteredFontsChangedNotification`, as the app comes to the front), the font folders are read again off the main thread once it has told of nothing for a moment, and the open documents are laid out anew where a face one of them asked for has come. Nothing listens before the first document that asks for a face.
 - **A deck's faces are Embedded OpenType files**, as they are, mixed with a byte, or packed with MicroType Express. The last is unpacked by the W3C's note of March 5, 2008 (`mtx.rs`), written from the note and compared with three published faces point by point and instruction by instruction. The tables of widths at one size of dot are left out. What one file may take is 64 faces and 64 MB, unpacked. A face that the machine has, or that came with a document before, is not read out of the file.
 - **The Latin letters in Microsoft YaHei and DengXian** are of other widths in what stands in for them, and a line with many of them may break elsewhere.
+
+### A face that is not here
+
+A face named in a file is looked for in this order: on this machine, in Office, in the file itself, among the open faces of its widths. What is left goes by Office's own rule, `wordcraft_fonts::missing`, one for each of the three programs. The rule names a face of Office's (SimSun, Cambria), and where that one is not here either, `word::near` has what stands in for it.
+
+Measured on December 29, 2026, in Word, Excel and PowerPoint for the Mac, on a system in Simplified Chinese: some 760 cases, one thing varied at a time, each file saved as a PDF by the program and the PDF's faces read. Word writes what it took into `w:altName` when it saves, and the two agreed. Windows was not measured.
+
+**Word** goes by the font table (`word/fontTable.xml`), the first of these that answers:
+
+1. `w:altName`, where a face of that name is here. The whole value is one name, a comma included ([MS-OI29500] 2.1.262). A Latin one is passed over where the character set is an East Asian one.
+2. `w:charset`, with `w:family`: 86 is SimSun for `roman` and Microsoft YaHei for the rest; 80 is Yu Gothic; 81 is Batang or Malgun Gothic; 88 is PMingLiU or Microsoft JhengHei.
+3. How the name begins (`by_beginning`): Arial, Helvetica and Liberation Sans are Arial; Times is Times New Roman; Courier is Courier New; Segoe UI, Myriad Pro and Open Sans are Segoe UI; and some others.
+4. `w:family`: `roman` is Cambria, any other is Calibri. For Hebrew and Arabic Times New Roman and Arial, for Vietnamese Arial, for Thai Angsana New and Browallia New.
+5. A face the table does not have is Cambria, or SimSun where its name is in East Asian letters.
+
+`w:panose1`, `w:pitch` and `w:sig` change nothing: a face of code is set in Calibri. Bold and italic are the substitute's own. The body, a heading by the theme and a cell of a table are alike. East Asian letters whose face is a Latin one, or is missing and has a Latin one in its place, are in SimSun, and Korean in Batang, whatever the language of the run (`word::lent`). A weight that is not here of a family that is ("TsangerJinKai02 W09") is a missing face like any other: Cambria, and SimSun for its Chinese.
+
+**PowerPoint** goes by `charset` alone: Microsoft YaHei, Yu Gothic, Malgun Gothic, Microsoft JhengHei, whatever the family. Then the beginnings of names, then Calibri. `a:ea` with no character set is Microsoft YaHei, before what the theme names for the script. `panose` is not implemented in Office ([MS-OI29500] 2.1.1397), and the family in `pitchFamily` counts only where its pitch bits are 0 (16, a roman, is Cambria; 18 is Calibri). A weight of an East Asian family is set in the family.
+
+**Excel** takes the family a name begins with, less its last words, where that is here ("Verdana Foo" is Verdana, "Avenir Next Black" is Avenir Next). Then `charset`, where the font says its `family` too: SimSun, MS Mincho, Malgun Gothic, PMingLiU. Then Times New Roman, or SimSun for a name in East Asian letters. In its PDF a missing face that is bold or italic came out in Helvetica, where a cell here is in Times New Roman's own bold.
+
+- **The first file to name a face is believed** for as long as the product runs (`missing::say`), as in Word ([MS-OI29500] 2.1.261): an open document stays as it is when another comes.
+- **What a program takes for a face is read in with the file** (`office_faces::bring`), so the pages, the window and the PDF have it.
+- **Nothing of it is written.** The names in the file and its font table stay as they were. `a_folder_in_its_faces` (`office_faces.rs`) makes PDFs of a folder's files, to hold beside Office's. Word itself puts what it took into `w:altName` and a number of its own into `w:panose1`.
+- **An older .doc says the same of its faces**, and keeps it when it is saved as a .docx (`font_table` in `wordcraft-docbin`). An .rtf and an .odt say the family, and the .rtf the character set.
+- **Where the product goes further than Word**: a family by its own name (TsangerJinKai02, whose faces Word for the Mac knows as TsangerJinKai02 W01 and so on), 楷体_GB2312 and 仿宋_GB2312 in a KaiTi and a FangSong where Word has SimSun, and the names this table knew before (`substitutes`, the Persian faces among them).
+- **Where it is not Word's**: Word fetches a face of Office's cloud as the file opens, and here it is a missing one; and with an East Asian character set, a Latin other name and no `roman`, Word took a face of its own finding (Baoli SC, BM DoHyeon), and this takes the one by the character set.
+- **Chinese in a cell whose face is a Latin one** is in SimSun and Korean in Batang, as in Excel, in the window (`office_faces::behind`) and in the PDF, or in what stands for those two where they are not here.
+- **In Japanese, Korean and Traditional Chinese** the product lends its own first face of the region for Chinese letters without one. Word was not asked in those languages.
 
 How tall Word makes a line of an East Asian face, in ems (`word::EAST_ASIAN`):
 
@@ -162,6 +193,7 @@ How tall Word makes a line of an East Asian face, in ems (`word::EAST_ASIAN`):
 | MS Mincho | 1.3 | its box is an em, and Word's line three tenths more ([office-open-xml-viewer](https://github.com/yukiyokotani/office-open-xml-viewer/pull/1832), 72 pages of Word's) |
 | Meiryo | 1.95 | the same, and [Reglet 1.7.16](https://github.com/m-rehder/Reglet/releases/tag/v1.7.16) from Word for Windows |
 | Yu Gothic, Yu Mincho | 1.43 | the first of the two: 42.96 points at 30 in Word for the Mac |
+| Batang, PMingLiU | 1.3 | three tenths more than the em their boxes are, as with SimSun |
 
 Word for Windows gives the two Yu faces 1.67, since it goes by another of a face's heights than Word for the Mac, and those two are the ones whose heights differ. The Mac's is taken, as for a face that is installed.
 

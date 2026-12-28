@@ -171,6 +171,10 @@ impl FontFace {
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
         skrifa::FontRef::from_index(self.data(), self.index).ok()
     }
+    /// The name the system knows this one face by, for a file of one face. (Studio addition.)
+    pub fn postscript_name(&self) -> Option<String> {
+        name(&self.skrifa()?, &[StringId::POSTSCRIPT_NAME])
+    }
     pub fn hb(&self) -> Option<harfrust::FontRef<'_>> {
         harfrust::FontRef::from_index(self.data(), self.index).ok()
     }
@@ -311,6 +315,19 @@ struct CatalogEntry {
     /// A Chinese, Japanese or Korean font ([`FontFace::is_east_asian`]).
     east_asian: bool,
     path: std::path::PathBuf,
+}
+
+/// An installed face, by its names: what a list of fonts is made from. (Studio addition.)
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledFace {
+    pub family: String,
+    pub style: String,
+    /// The family name Word writes for it ([`FontFace::legacy_family`]): "Inter Medium" of Inter's Medium.
+    pub legacy: String,
+    /// The names of either in other languages.
+    pub local: Vec<LocalName>,
+    pub weight: f32,
+    pub italic: bool,
 }
 
 /// Process-wide font database.
@@ -964,6 +981,22 @@ impl FontDb {
         v.sort_by_key(|a| a.to_lowercase());
         v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         v
+    }
+
+    /// How many times the font folders were read: [`FontDb::installed`] is as it was while this is. (Studio addition.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scans(&self) -> u32 {
+        self.ensure_catalog();
+        self.catalog_gen.load(Ordering::Acquire)
+    }
+
+    /// Every face in the font folders, each once: none of those the engine carries or a document brought. (Studio addition.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn installed(&self) -> Vec<InstalledFace> {
+        let mut seen = std::collections::HashSet::new();
+        let all = self.read_catalog();
+        let once = all.iter().filter(|c| seen.insert((c.family.to_lowercase(), norm(&c.style))));
+        once.map(|c| InstalledFace { family: c.family.clone(), style: c.style.clone(), legacy: c.legacy.clone(), local: c.local.clone(), weight: style_weight(&c.style), italic: style_italic(&c.style) }).collect()
     }
 
     /// The installed Chinese, Japanese and Korean families (English names), for the Font dialog's

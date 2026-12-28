@@ -784,8 +784,13 @@ impl<'a> Builder<'a> {
         // A Japanese, Korean or Traditional Chinese face has not every character of Simplified Chinese, and a Chinese one has no hangul: Word sets those it lacks in Microsoft YaHei and in Batang, whose lines are of other heights, and so are the lines they are in. (Studio addition: they were in whichever face the fallback came to first.)
         let named_ea = primary_ea.unwrap_or(primary);
         let lent = |of: &str, hangul: bool| {
+            // One that is Latin, or is not here and has a Latin one in its place, lends Word's own.
+            if !named_ea.is_east_asian() {
+                let any = text.chars().any(|c| east_asian(c) && is_hangul(c) == hangul && !named_ea.covers(c));
+                return any.then(|| wordcraft_fonts::word::lent(hangul, rc.bold, rc.italic)).flatten().map(|r| r.face);
+            }
             Some(of)
-                .filter(|_| named_ea.is_east_asian() && text.chars().any(|c| east_asian(c) && is_hangul(c) == hangul && !named_ea.covers(c)))
+                .filter(|_| text.chars().any(|c| east_asian(c) && is_hangul(c) == hangul && !named_ea.covers(c)))
                 .map(|of| wordcraft_fonts::word::resolve(of, rc.bold, rc.italic))
                 .filter(|r| !r.substituted)
                 .map(|r| r.face)
@@ -819,7 +824,9 @@ impl<'a> Builder<'a> {
                 _ if !complex && ea_face.is_some() && crate::kinsoku::is_east_asian(c) => ea_face,
                 _ => {
                     let (bold, italic) = if complex { (rc.bold_cs, rc.italic_cs) } else { (rc.bold, rc.italic) };
-                    wordcraft_fonts::FontDb::global().fallback_styled(dc, prim.id(), bold, italic).map(|f| FaceRef::of(&f))
+                    // Word lends Hebrew and Arabic letters whose face is not here Times New Roman. (Studio addition.)
+                    let times = rc_cs.as_ref().filter(|r| complex && wordcraft_fonts::word::resolve(&r.font, bold, italic).substituted).map(|_| wordcraft_fonts::word::resolve("Times New Roman", bold, italic).face).filter(|f| f.covers(dc));
+                    times.or_else(|| wordcraft_fonts::FontDb::global().fallback_styled(dc, prim.id(), bold, italic).map(|f| FaceRef::of(&f)))
                 }
             };
             let small = rc.small_caps && !rc.caps && c.is_lowercase();
@@ -2359,7 +2366,9 @@ fn line_as_named(face: &wordcraft_fonts::FontFace, rc: &ResolvedChar) -> (f64, f
     if !face.is_east_asian() {
         return (a, d);
     }
-    let named = [rc.font_ea.as_ref(), Some(&rc.font)].into_iter().flatten().find_map(|name| {
+    // What Word lends beside a Latin face is as tall as its own, too.
+    let names = [rc.font_ea.as_deref(), Some(rc.font.as_str()), Some("SimSun"), Some("Batang")];
+    let named = names.into_iter().flatten().find_map(|name| {
         let tall = wordcraft_fonts::word::east_asian_line(name)?;
         let set = wordcraft_fonts::word::resolve(name, rc.bold, rc.italic);
         (set.substituted && set.face.id() == face.id()).then_some(tall)

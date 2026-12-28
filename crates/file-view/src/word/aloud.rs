@@ -267,6 +267,9 @@ mod voice {
                 let speaks: Option<Retained<AnyObject>> = msg_send![class!(NSSpeechSynthesizer), new];
                 let speaks = speaks?;
                 let _: () = msg_send![&*speaks, setDelegate: &*ear];
+                if crate::sys::silent() {
+                    let _: () = msg_send![&*speaks, setVolume: 0f32];
+                }
                 Some(Voice { speaks, _ear: ear })
             }
         }
@@ -305,6 +308,10 @@ mod voice {
                     let _: Bool = msg_send![&*self.speaks, setVoice: &*voice];
                 }
                 let _: () = msg_send![&*self.speaks, setRate: 180.0f32 * pace];
+                if crate::sys::silent() {
+                    // Another voice brings its own loudness.
+                    let _: () = msg_send![&*self.speaks, setVolume: 0f32];
+                }
                 let _: Bool = msg_send![&*self.speaks, startSpeakingString: &*NSString::from_str(words)];
             }
         }
