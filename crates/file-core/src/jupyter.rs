@@ -437,6 +437,7 @@ mod tests {
     use std::sync::mpsc;
 
     /// A kernel of this machine's own, where `FILE_CORE_KERNEL` names a folder with `kernels` in it: `FILE_CORE_KERNEL=<venv>/share/jupyter cargo test -p file-core a_kernel_runs -- --ignored`.
+    #[cfg(unix)]
     #[test]
     #[ignore = "wants a Jupyter kernel"]
     fn a_kernel_runs_says_and_ends() {

@@ -646,7 +646,9 @@ pub fn page<V: Cuts>(keeps: bool, marks: bool) -> Vec<Set<V>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{draw, sys, Cutout, Mark, RgbaImage};
+    use super::{draw, Cutout, Mark, RgbaImage};
+    #[cfg(target_os = "macos")]
+    use super::sys;
 
     /// A red disc on blue, and a green box beside it.
     fn picture() -> RgbaImage {

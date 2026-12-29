@@ -409,7 +409,9 @@ mod tests {
         assert_eq!([("big", "Large"), ("big", "LARGE"), ("big", "large"), ("大", "巨")].map(|(w, was)| super::written_as(w, was)), ["Big", "BIG", "big", "大"]);
     }
 
-    use super::{look_up, senses, Sense};
+    use super::{senses, Sense};
+    #[cfg(target_os = "macos")]
+    use super::look_up;
 
     #[test]
     fn a_page_is_read_by_what_its_spans_are() {

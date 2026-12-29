@@ -113,7 +113,7 @@ fn lines(strokes: &[Stroke]) -> usize {
 }
 
 /// The code Vision has for a language of the window's.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn code(language: &str) -> &'static str {
     match language {
         "zh-Hans" => "zh-Hans",
