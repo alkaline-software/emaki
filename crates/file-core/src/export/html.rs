@@ -498,7 +498,8 @@ pub fn picture_line(line: &str) -> Option<PictureLine> {
         return None;
     }
     let raw = &words[tag.clone()];
-    let embed = name_of(&raw[1..]).0 == "embed";
+    // Words with a `>` at their end are no tag: "你好>".
+    let embed = name_of(raw.strip_prefix('<')?).0 == "embed";
     let Tag::Image { src, width, alt } = read_tag(raw) else { return None };
     let at = lead + tag.start;
     Some(PictureLine { src: entities(&src), alt: at + alt.start..at + alt.end, width, across, embed })
@@ -999,6 +1000,10 @@ mod tests {
         assert!(picture_line("<p align=\"center\"><img src=\"a.png\"> and words</p>").is_none());
         assert!(picture_line("<img src=\"a.png\"> words").is_none());
         assert!(picture_line("<span><img src=\"a.png\"></span>").is_none());
+        // Words that end in a `>` are words.
+        for no in ["你好>", "é>", "  箭头 ->", "<p>你好></p>", "<div>é></div>", ">", "->"] {
+            assert!(picture_line(no).is_none(), "{no}");
+        }
     }
 
     #[test]

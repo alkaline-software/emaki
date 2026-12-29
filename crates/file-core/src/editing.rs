@@ -1049,6 +1049,10 @@ mod tests {
                 continue;
             }
             let path = dir.path().join(name);
+            // rustup's own `rustfmt` is there with no formatter behind it.
+            if matches!(format(key, &path, given), Formatted::Failed(why) if why.contains("is not installed for the toolchain")) {
+                continue;
+            }
             assert_eq!(format(key, &path, given), Formatted::Changed(want.into()), "{key}");
             assert_eq!(format(key, &path, want), Formatted::Same, "{key}");
         }

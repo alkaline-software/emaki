@@ -947,12 +947,16 @@ mod tests {
         let styles = r#"<fonts><font><sz val="11"/><name val="Folio Cell Latin"/><family val="2"/><charset val="0"/></font><font><name val="Folio Cell Song"/><family val="3"/><charset val="134"/><scheme val="minor"/></font><font><name val="Verdana Folio"/></font></fonts>"#;
         bring(named_in(&made(&[("xl/styles.xml", styles.into())]), For::Sheet), For::Sheet);
         assert_eq!(in_cells("Folio Cell Latin"), in_cells("Times New Roman"));
-        assert_eq!(in_cells("Folio Cell Song"), in_cells("SimSun"));
+        // Where nothing stands in for SimSun, a system with no Chinese face, each keeps its own name.
+        let song = anywhere(&in_cells("SimSun"));
+        if song {
+            assert_eq!(in_cells("Folio Cell Song"), in_cells("SimSun"));
+        }
         if anywhere("Verdana") {
             assert_eq!(in_cells("Verdana Folio"), "Verdana");
         }
         assert_eq!(in_cells("Folio Cell Latin"), in_cells("folio cell latin "));
-        assert!(set_in_for("Folio Cell Song", For::Sheet).unwrap().contains(&in_cells("SimSun")));
+        assert!(!song || set_in_for("Folio Cell Song", For::Sheet).unwrap().contains(&in_cells("SimSun")));
     }
 
     /// The second face of a file of two is taken out whole.

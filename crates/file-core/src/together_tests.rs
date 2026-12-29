@@ -289,10 +289,12 @@ fn many_texts_are_thinned_and_what_they_began_from_stays() {
     assert!(held.iter().map(|w| w.text.as_ref().unwrap().len()).sum::<usize>() <= MOST + long.len() && held.len() >= FEW);
     // What is kept of a file goes with it, and with the folder it is in.
     let kept = tempfile::tempdir().unwrap();
-    past.file = "/v/a/n.md".into();
+    // Joined, as each system writes a path: a kept text is named by it.
+    let (was, now) = (Path::new("/v/a").join("n.md"), Path::new("/v/b").join("n.md"));
+    past.file = was;
     crate::paths::write_atomic(&kept_at(kept.path(), &past.file), &serde_json::to_vec(&past).unwrap()).unwrap();
     moved_kept(kept.path(), &[("/v/a".into(), "/v/b".into())]);
-    assert!(read_kept(&kept_at(kept.path(), Path::new("/v/b/n.md"))).is_some_and(|p| p.file == Path::new("/v/b/n.md")));
+    assert!(read_kept(&kept_at(kept.path(), &now)).is_some_and(|p| p.file == now));
     assert_eq!(std::fs::read_dir(kept.path()).unwrap().count(), 1);
 }
 

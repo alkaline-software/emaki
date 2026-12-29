@@ -321,7 +321,9 @@ mod tests {
         }
         // What is not touched is saved as it was, and one cell's bevel changes that cell alone.
         let base = keep::Base::of(Arc::new(bytes.clone()), &back).unwrap();
-        assert!(base.write(&back, &Default::default(), "pptx").unwrap().0 == bytes);
+        // By what is in the package: around it, Windows writes another system's mark.
+        let read = crate::parts::sample::read;
+        assert!(read(&base.write(&back, &Default::default(), "pptx").unwrap().0) == read(&bytes));
         let mut now = back.clone();
         if let ShapeKind::Table(t) = &mut Arc::make_mut(&mut now.slides[0]).shapes[0].kind {
             t.rows[0].cells[0].bevel = None;

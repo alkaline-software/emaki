@@ -1464,12 +1464,14 @@ mod tests {
     #[test]
     pub(crate) fn pieces_are_those_of_the_text_read_whole() {
         use crate::live::trials::{changed_text, texts, Dice};
-        for (t, text) in texts().into_iter().enumerate() {
+        // As they are, and with Windows's ends of lines.
+        let all: Vec<String> = texts().into_iter().map(|t| t.to_string()).flat_map(|t| [t.replace("\r\n", "\n"), t.replace("\r\n", "\n").replace('\n', "\r\n")]).collect();
+        for (t, text) in all.iter().enumerate() {
             let mut dice = Dice(77 + t as u64);
-            let mut now = text;
+            let mut now = text.clone();
             for n in 0..400 {
                 if n % 40 == 0 {
-                    now = texts().swap_remove(t);
+                    now = text.clone();
                 }
                 now = changed_text(&now, &mut dice);
                 for quarto in [false, true] {

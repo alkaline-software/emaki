@@ -556,6 +556,10 @@ mod tests {
     #[test]
     fn a_drop_cap_is_as_word_makes_it() {
         for (face, size, lines, spacing, word) in [("Arial", 10., 3, None, (59.5, -5., 34.45)), ("Times New Roman", 12., 3, None, (80.5, -4.5, 41.35)), ("Times New Roman", 10., 3, Some(20.), (104., -6.5, 60.)), ("Arial", 12., 4, None, (98., -8.5, 55.15))] {
+            // Word's numbers are those of its own faces.
+            if !wordcraft_fonts::FontDb::global().has_family(face) {
+                continue;
+            }
             let mut s = own::session(Document::from_text(&"w and then the words of a paragraph that is long enough for it. ".repeat(6)));
             s.run("select.all", &json!({})).unwrap();
             s.run("format.font", &json!({ "name": face })).unwrap();
