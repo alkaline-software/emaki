@@ -126,6 +126,7 @@ features = [
     "UICommand",
     "UICornerConfiguration",
     "UIKey",
+    "UIKeyCommand",
     "UIKeyConstants",
     "UIPress",
     "UIPressesEvent",

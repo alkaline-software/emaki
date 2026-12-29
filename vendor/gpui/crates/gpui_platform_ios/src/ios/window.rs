@@ -26,7 +26,7 @@ use gpui_platform_apple::{
     metal_renderer::{Context as MetalContext, MetalRenderer},
 };
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     sel,
@@ -258,6 +258,23 @@ define_class!(
         #[unsafe(method(repeatKey))]
         fn repeat_key(&self) {
             self.ivars().with_window(IosWindowState::repeat_key);
+        }
+
+        // (Studio addition.) The system's Paste of an edit menu shown on this
+        // view, which looks for who does it from here up: it is the text
+        // input's, a child of this one.
+        #[unsafe(method(paste:))]
+        fn paste(&self, _: Option<&AnyObject>) {
+            self.ivars().with_window(|window| window.press("cmd-v"));
+        }
+
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+            if action == sel!(paste:) {
+                self.ivars().with_window(|window| window.text_input_view.pastes()).unwrap_or(false)
+            } else {
+                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+            }
         }
 
         #[unsafe(method(handleScroll:))]
@@ -633,6 +650,13 @@ impl IosWindowState {
                     }
                     let Some(keystroke) = keystroke(&key) else { return false };
                     self.modifiers.set(keystroke.modifiers);
+                    // The system's own Paste, which reads what another app copied
+                    // without asking the person: it comes back by `paste:`, or is a
+                    // field's of the system's that stands in the window. With the
+                    // keyboard in neither the key is the window's own.
+                    if is_paste(&keystroke) && (self.text_input_view.pastes() || !self.view.isFirstResponder() && !self.text_input_view.isFirstResponder()) {
+                        return false;
+                    }
                     let taken = self.dispatch_key(keystroke.clone(), false);
                     if taken {
                         self.repeating.replace(Some((id, keystroke)));
@@ -706,6 +730,13 @@ impl IosWindowState {
                 }))
             })
             .is_some_and(|result| !result.propagate)
+    }
+
+    /// (Studio addition.) A key as if it were pressed.
+    pub(super) fn press(&self, key: &str) {
+        if let Ok(keystroke) = Keystroke::parse(key) {
+            self.dispatch_key(keystroke, false);
+        }
     }
 
     fn repeat_key(&self) {
@@ -1427,6 +1458,12 @@ impl PlatformWindow for IosWindow {
     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
         self.text_input_view.set_configuration(&configuration);
     }
+}
+
+/// (Studio addition.) Whether a joined keyboard's key is Paste, or Paste as Plain Text.
+fn is_paste(keystroke: &Keystroke) -> bool {
+    let held = keystroke.modifiers;
+    keystroke.key == "v" && held.platform && !held.control && !held.alt
 }
 
 #[cfg(test)]

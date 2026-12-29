@@ -4214,7 +4214,9 @@ impl Workbench {
                                 if click.dir {
                                     this.tree.picked = Some(click.path.clone());
                                     this.tree_toggle(&click.path, cx)
-                                } else {
+                                } else if ev.click_count() == 1 {
+                                    // Two presses at once open it as one does:
+                                    // the second is no asking for it to close.
                                     this.file_clicked(&click.path, window, cx);
                                     this.tree.picked = Some(click.path.clone());
                                 }

@@ -402,12 +402,14 @@ mod tests {
         }
     }
 
-    /// Every family the system lists is in ours, on whatever machine this runs.
+    /// Every family the system lists from the font folders is in ours, on whatever machine this runs. A Mac that has not fetched PingFang lists the copy its own windows are drawn with, outside those folders and in outlines (`hvgl`) only the system draws: no page can be set in it.
     #[cfg(target_os = "macos")]
     #[test]
     fn no_family_of_the_system_is_missed() {
         let faces = faces();
-        let mut system: Vec<String> = core_text::font_collection::create_for_all_families().get_descriptors().unwrap().iter().filter_map(|d| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.family_name())).ok()).filter(|f| !f.starts_with('.')).collect();
+        let folders = wordcraft_fonts::system_font_dirs();
+        let ours = |d: &core_text::font_descriptor::CTFontDescriptor| d.font_path().is_none_or(|p| folders.iter().any(|f| p.starts_with(f)));
+        let mut system: Vec<String> = core_text::font_collection::create_for_all_families().get_descriptors().unwrap().iter().filter(|d| ours(d)).filter_map(|d| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.family_name())).ok()).filter(|f| !f.starts_with('.')).collect();
         system.sort();
         system.dedup();
         let missed: Vec<&String> = system.iter().filter(|f| faces.find(f).is_none() && !crate::office_faces::stands_in(f)).collect();

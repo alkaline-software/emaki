@@ -4,7 +4,7 @@ use gpui::{
     TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -189,6 +189,44 @@ define_class!(
             let rest = self.ivars().window.with_window(|window| window.presses_ended(presses));
             if let Some(rest) = pass_on(presses, rest) {
                 unsafe { let _: () = msg_send![super(self), pressesCancelled: &*rest, withEvent: event]; }
+            }
+        }
+
+        // (Studio addition.) The system's own Paste, from an edit menu's
+        // command, a joined keyboard or three fingers: iOS lets what is read
+        // from the pasteboard inside it be read without asking the person. It
+        // is the key it stands for, so whatever has the focus pastes as it does
+        // for that key.
+        #[unsafe(method(paste:))]
+        fn paste(&self, _: Option<&AnyObject>) {
+            self.ivars().window.with_window(|window| window.press("cmd-v"));
+        }
+
+        #[unsafe(method(pasteAndMatchStyle:))]
+        fn paste_and_match_style(&self, _: Option<&AnyObject>) {
+            self.ivars().window.with_window(|window| window.press("cmd-shift-v"));
+        }
+
+        // Cmd-shift-v, which the system has no command for: cmd-v is its own.
+        #[unsafe(method_id(keyCommands))]
+        fn key_commands(&self) -> Option<Retained<NSArray<UIKeyCommand>>> {
+            let plain = unsafe {
+                UIKeyCommand::keyCommandWithInput_modifierFlags_action(
+                    &NSString::from_str("v"),
+                    UIKeyModifierFlags::Command | UIKeyModifierFlags::Shift,
+                    sel!(pasteAndMatchStyle:),
+                    self.mtm(),
+                )
+            };
+            Some(NSArray::from_retained_slice(&[plain]))
+        }
+
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+            if action == sel!(paste:) || action == sel!(pasteAndMatchStyle:) {
+                self.pastes()
+            } else {
+                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
             }
         }
 
@@ -632,6 +670,12 @@ impl TextInputView {
             Some((range, text))
         })
         .flatten()
+    }
+
+    /// (Studio addition.) Whether there is something to paste and a text that
+    /// takes it.
+    pub(super) fn pastes(&self) -> bool {
+        self.ivars().keyboard_eligible.get() && super::platform::has_something_to_paste()
     }
 
     pub(super) fn set_keyboard_visible(&self, visible: bool) {

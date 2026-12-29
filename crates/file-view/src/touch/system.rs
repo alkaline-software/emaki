@@ -9,10 +9,10 @@ use std::ptr::NonNull;
 use gpui::{Bounds, Pixels, Point};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSString};
-use objc2_ui_kit::{UIAction, UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionAnimating, UIEditMenuInteractionDelegate, UIMenu, UIMenuElement, UITextLoupeSession, UIView};
+use objc2_ui_kit::{UIAction, UICommand, UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionAnimating, UIEditMenuInteractionDelegate, UIMenu, UIMenuElement, UITextLoupeSession, UIView};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use futures::channel::oneshot;
@@ -44,6 +44,15 @@ define_class!(
             let mtm = self.mtm();
             let items: Vec<Retained<UIMenuElement>> = CHOICES.with(|c| c.borrow().clone()).into_iter().map(|choice| {
                 let title = NSString::from_str(&choice.words());
+                if choice == Choice::Paste {
+                    // The system's own command, which the window's view answers
+                    // (`paste:` in gpui's iOS platform) and which has the system's
+                    // word for it. Of an action of an app's own, iOS asks the person
+                    // whether it may paste what another app copied.
+                    // SAFETY: a command with no property list, on the main thread.
+                    let command = unsafe { UICommand::commandWithTitle_image_action_propertyList(&title, None, sel!(paste:), None, mtm) };
+                    return Retained::into_super(command);
+                }
                 let handler = block2::RcBlock::new(move |_: NonNull<UIAction>| {
                     if let Some(tell) = SAYS.take() {
                         let _ = tell.send(choice.clone());

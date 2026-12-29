@@ -90,6 +90,12 @@ fn photo_on(pasteboard: &UIPasteboard) -> Option<&'static str> {
     })
 }
 
+/// Whether there are words or a picture to paste, with nothing read.
+pub(super) fn has_something_to_paste() -> bool {
+    let pasteboard = UIPasteboard::generalPasteboard();
+    unsafe { pasteboard.hasStrings() || has_picture(&pasteboard) }
+}
+
 fn has_picture(pasteboard: &UIPasteboard) -> bool {
     photo_on(pasteboard).is_some() || unsafe { pasteboard.hasImages() }
 }
