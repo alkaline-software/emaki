@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use emaki_core::model::AgentId;
 use gpui::{AnyElement, App, Bounds, ContentMask, Context, Entity, Hsla, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Window, canvas, div};
+use crate::found::Finds;
 use gpui_component::{Icon, IconName, Sizable as _, text::KeptViews};
 
 thread_local! {
@@ -220,23 +221,26 @@ impl Marks {
 }
 
 thread_local! {
-    static WITHIN: RefCell<Option<(Option<KeptViews>, Marks)>> = const { RefCell::new(None) };
+    static WITHIN: RefCell<Option<Here>> = const { RefCell::new(None) };
 }
 
-/// While a kept view's content is made: where its text views are kept
-/// and its marks at work go.
-pub struct Within(Option<(Option<KeptViews>, Marks)>);
+/// Where a kept view's text views are kept and its marks at work go, and
+/// the words being found in it.
+type Here = (Option<KeptViews>, Marks, Option<Finds>);
+
+/// While a kept view's content is made.
+pub struct Within(Option<Here>);
 
 impl Within {
-    pub fn enter(kept: Option<KeptViews>, marks: Marks) -> Self {
-        Self(WITHIN.with(|w| w.borrow_mut().replace((kept, marks))))
+    pub fn enter(kept: Option<KeptViews>, marks: Marks, finds: Option<Finds>) -> Self {
+        Self(WITHIN.with(|w| w.borrow_mut().replace((kept, marks, finds))))
     }
 
     /// The kept view whose content is made now, entered again for a part of
     /// it that is made later in the frame (`stretch`).
     pub fn later() -> impl Fn() -> Self {
-        let here = WITHIN.with(|w| w.borrow().as_ref().map(|(k, m)| (k.clone(), m.clone())));
-        move || Self(WITHIN.with(|w| std::mem::replace(&mut *w.borrow_mut(), here.as_ref().map(|(k, m)| (k.clone(), m.clone())))))
+        let here = WITHIN.with(|w| w.borrow().clone());
+        move || Self(WITHIN.with(|w| std::mem::replace(&mut *w.borrow_mut(), here.clone())))
     }
 }
 
@@ -248,13 +252,18 @@ impl Drop for Within {
 
 /// Where a text view made now is kept, in a kept view.
 pub fn kept_here() -> Option<KeptViews> {
-    WITHIN.with(|w| w.borrow().as_ref().and_then(|(k, _)| k.clone()))
+    WITHIN.with(|w| w.borrow().as_ref().and_then(|(k, ..)| k.clone()))
+}
+
+/// What the find bar lights in the text of this id, in a kept view it finds in.
+pub fn find_here(id: &str) -> Option<gpui_component::text::TextFind> {
+    WITHIN.with(|w| w.borrow().as_ref().and_then(|(.., f)| f.clone()))?.of(id)
 }
 
 /// In a kept view, a place for a mark at work of `size`, which the view's
 /// marks paint; elsewhere None.
 pub fn mark_place(agent: AgentId, size: Pixels, color: Hsla) -> Option<AnyElement> {
-    let marks = WITHIN.with(|w| w.borrow().as_ref().map(|(_, m)| m.clone()))?;
+    let marks = WITHIN.with(|w| w.borrow().as_ref().map(|(_, m, _)| m.clone()))?;
     Some(
         div()
             .size(size)

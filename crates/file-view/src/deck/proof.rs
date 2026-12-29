@@ -71,6 +71,7 @@ fn blocks(ctx: &Ctx, shape: &Shape, body: &TextBody, n: usize, own: &'static str
     let Some(p) = body.paragraphs.get(n) else { return Vec::new() };
     let text = p.text();
     let mut read: Vec<(std::ops::Range<usize>, &'static str)> = Vec::new();
+    let mut runs = proof::Runs::new(&text, own);
     let mut at = 0;
     for run in &p.runs {
         let r = at..at + run.text.len();
@@ -79,7 +80,7 @@ fn blocks(ctx: &Ctx, shape: &Shape, body: &TextBody, n: usize, own: &'static str
         if !matches!(run.kind, RunKind::Text) || how.no_proof == Some(true) || how.link.is_some() || crate::office_faces::monospaced(&resolve::font_family(ctx, &how)) {
             continue;
         }
-        if let Some(language) = proof::spoken(how.lang.as_deref(), own) {
+        if let Some(language) = runs.of(how.lang.as_deref()) {
             read.push((r, language));
         }
     }
@@ -285,7 +286,7 @@ impl DeckPane {
         };
         let block = |at: usize, line: &str| {
             let n = text[..at].matches('\n').count();
-            Some(Block::of(line, own?)).filter(|_| mono.get(n) != Some(&true))
+            Some(Block::of(line, proof::settled(own?, line)?)).filter(|_| mono.get(n) != Some(&true))
         };
         let mut notes = std::mem::take(&mut self.proofed.notes);
         notes.sync(&field, how, block, |this: &mut Self| &mut this.proofed.notes.marks, cx);

@@ -285,8 +285,7 @@ impl Viewer {
         if let Some(size) = p.page_shown() {
             return Some(own(size));
         }
-        let v = p.view.as_ref()?;
-        matches!(v.body, FileBody::Markdown(_) | FileBody::Code(..) | FileBody::Notebook(_)).then(|| own(p.words_shown()))
+        p.sizes_words().then(|| own(p.larger()))
     }
 
     fn resize(&self, to: Fit, cx: &mut Context<Self>) {
@@ -378,7 +377,7 @@ impl Viewer {
     fn language(&self, cx: &App) -> Option<(SharedString, bool)> {
         let p = self.pane.as_ref()?.read(cx);
         let asked = crate::proof::language(cx);
-        let named = |key: &str| SharedString::from(file_core::check::LANGUAGES.iter().find(|(k, _)| *k == key).map_or("", |(_, name)| t(name)));
+        let named = crate::proof::name_of;
         let off = || (SharedString::from(t("Not Checked")), false);
         if let Some(own) = p.word_here().map(|w| w.read(cx).tagged()).or_else(|| p.deck().map(|d| d.read(cx).tagged())) {
             let Some(asked) = asked.filter(|_| own.as_deref() != Some("off")) else { return Some(off()) };
@@ -386,8 +385,17 @@ impl Viewer {
             let name = crate::proof::TAGS.iter().find(|(key, _)| *key == tag).map_or_else(|| crate::proof::spoken(Some(&tag), asked).map_or_else(|| tag.clone().into(), named), |(_, name)| t(name).into());
             return Some((name, crate::proof::spoken(Some(&tag), asked).is_some()));
         }
-        let asked = if p.grid().is_some() { crate::proof::language_of_tables(cx) } else { asked };
-        (p.grid().is_some() || p.has_words()).then(|| asked.map_or_else(off, |key| (named(key), true)))
+        let (asked, told) = match p.grid().map(|g| g.read(cx)) {
+            Some(grid) => (grid.checked_in(), grid.told_in()),
+            None => (p.speaks(cx), p.told()),
+        };
+        // Told from its words, it says what they were found to be in: one there is
+        // no check of by its name all the same.
+        let said = |key: &str| match told.filter(|_| crate::proof::is_auto(key)) {
+            Some(told) => (named(&told.tag), told.check.is_some()),
+            None => (named(key), true),
+        };
+        (p.grid().is_some() || p.has_words()).then(|| asked.map_or_else(off, said))
     }
 
     /// The parts of the file that are out or away, and its show.
@@ -423,12 +431,13 @@ impl Viewer {
         self.foot.ends = (corner(corners.bottom_left), corner(corners.bottom_right));
         let ends = self.foot.ends;
         let written = self.written_said(cx);
+        let disk = self.disk_wide(APART, cx);
         let is = |on: bool| if on { 1. } else { 0. };
         // How wide the right end is, each thing with the gap before it.
         let right_w = |f: &Form, cx: &App| {
             let named: f32 = parts.iter().map(|p| language_w(t(p.words), is(f.names), cx) + APART).sum();
             let coded = written.as_ref().map_or(0., |(_, wide)| if f.names { *wide } else { BUTTON } + APART);
-            named + coded + shown.map_or(0., |s| APART + how_w(&s, is(f.size), cx) + 2. * BUTTON * is(f.steps))
+            named + coded + if f.names { disk.0 } else { disk.1 } + shown.map_or(0., |s| APART + how_w(&s, is(f.size), cx) + 2. * BUTTON * is(f.steps))
         };
         let (left, counted, form) = if let Some(grid) = grid {
             let told = language.is_some();
@@ -474,7 +483,7 @@ impl Viewer {
         let said = language.filter(|_| books).map(|(words, on)| self.language_piece(words, on, 0., cx).el);
         let parts: Vec<_> = parts.into_iter().map(|p| self.part_piece(p, names, cx)).collect();
         let zoom = shown.map(|s| self.zoom_piece(&s, steps, size, cx));
-        let right = h_flex().flex_shrink_0().gap(px(APART)).children(said).children(parts).children(coded).children(zoom);
+        let right = h_flex().flex_shrink_0().gap(px(APART)).children(self.disk_piece(names, cx)).children(said).children(parts).children(coded).children(zoom);
         Some(
             h_flex()
                 .id("foot")
@@ -747,7 +756,11 @@ impl Viewer {
         let Some(under) = self.foot.at.borrow().get(LANGUAGE).copied() else { return };
         let Some(pane) = self.pane.clone() else { return };
         let p = pane.read(cx);
-        let on = if p.grid().is_some() { crate::proof::language_of_tables(cx) } else { crate::proof::language(cx) };
+        let (on, told) = match p.grid().map(|g| g.read(cx)) {
+            Some(grid) => (grid.checked_in(), grid.told_in().cloned()),
+            None if p.has_words() => (p.speaks(cx), p.told().cloned()),
+            None => (crate::proof::language(cx), None),
+        };
         let own = p.word_here().map(|w| w.read(cx).tagged()).or_else(|| p.deck().map(|d| d.read(cx).tagged()));
         let row = |id: String, icon: &'static str, label: SharedString, chosen: bool| Entry::Choice { id: id.into(), icon, label, picture: false, chosen };
         let mut rows = vec![row("check".into(), "icons/text-spellcheck.svg", t("Check Spelling and Grammar").into(), on.is_some()), Entry::Rule];
@@ -756,7 +769,12 @@ impl Viewer {
                 let now = tag.or_else(|| on.map(str::to_string));
                 rows.extend(crate::proof::TAGS.iter().map(|(key, name)| row(format!("tag:{key}"), "icons/language.svg", t(name).into(), now.as_deref() == Some(*key))));
             }
-            None => rows.extend(file_core::check::LANGUAGES.iter().map(|(key, name)| row(format!("in:{key}"), "icons/language.svg", t(name).into(), on == Some(*key)))),
+            None => rows.extend(file_core::check::choices().map(|(key, name)| {
+                // Automatic says what it found, where that is what is on.
+                let found = told.as_ref().filter(|_| crate::proof::is_auto(key) && on == Some(key));
+                let label = found.map_or_else(|| t(name).to_string(), |told| format!("{} · {}", t(name), crate::proof::name_of(&told.tag)));
+                row(format!("in:{key}"), "icons/language.svg", label.into(), on == Some(key))
+            })),
         }
         rows.extend([Entry::Rule, Entry::Keyed { id: "spell".into(), icon: "icons/list-details.svg", label: t("Check Document…").into(), keys: "F7".into() }]);
         self.menus.show_under(LANGUAGE, under, rows);
@@ -768,16 +786,24 @@ impl Viewer {
         let Some(pane) = self.pane.clone() else { return };
         // A table's marks are asked for apart from a text's.
         if pane.read(cx).grid().is_some() {
-            let own = crate::proof::language_of_tables(cx).is_some();
-            let mark = |of: Option<String>, cx: &mut Context<Self>| {
-                crate::on(|k| k.tables_checked = of);
+            let own = crate::proof::language_of_tables().is_some();
+            // Whether tables are marked is one value for all of them.
+            let mark = |on: bool, cx: &mut Context<Self>| {
+                crate::on(|k| k.tables_checked = on.then(|| file_core::check::AUTO.0.into()));
                 for pane in crate::pane::all(cx) {
                     pane.update(cx, |_, cx| cx.notify());
                 }
             };
             match id.split_once(':') {
-                Some(("in", key)) => mark(Some(key.into()), cx),
-                None if id == "check" => mark((!own).then(|| crate::proof::language_asked(cx).into()), cx),
+                Some(("in", key)) => {
+                    if let Some(grid) = pane.read(cx).grid().cloned() {
+                        grid.update(cx, |g, cx| g.speak(file_core::check::choice(key), cx));
+                    }
+                    if !own {
+                        mark(true, cx);
+                    }
+                }
+                None if id == "check" => mark(!own, cx),
                 _ => pane.update(cx, |p, cx| {
                     p.focus_due = true;
                     p.check_spelling(window, cx)
@@ -787,7 +813,13 @@ impl Viewer {
             return;
         }
         match id.split_once(':') {
-            Some(("in", key)) => cx.emit(ViewerEvent::Writing { check: true, language: Some(key.into()) }),
+            // This file's alone, kept with its place.
+            Some(("in", key)) => {
+                pane.update(cx, |p, cx| p.speak(file_core::check::choice(key), cx));
+                if !on {
+                    cx.emit(ViewerEvent::Writing { check: true });
+                }
+            }
             Some((_, tag)) => {
                 let p = pane.read(cx);
                 if let Some(word) = p.word_here() {
@@ -796,10 +828,10 @@ impl Viewer {
                     deck.update(cx, |d, cx| d.tag(tag, cx));
                 }
                 if !on {
-                    cx.emit(ViewerEvent::Writing { check: true, language: None });
+                    cx.emit(ViewerEvent::Writing { check: true });
                 }
             }
-            None if id == "check" => cx.emit(ViewerEvent::Writing { check: !on, language: None }),
+            None if id == "check" => cx.emit(ViewerEvent::Writing { check: !on }),
             None => pane.update(cx, |p, cx| {
                 p.focus_due = true;
                 p.check_spelling(window, cx)

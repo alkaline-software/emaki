@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::math::Dialect;
 
 pub(crate) mod attach;
+pub mod clip;
 mod divs;
 pub mod docx;
 pub(crate) mod html;

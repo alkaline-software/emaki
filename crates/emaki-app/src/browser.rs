@@ -31,7 +31,7 @@ pub fn kept() -> Kept {
     KEPT.with_borrow_mut(|k| {
         k.get_or_insert_with(|| {
             let ui = UiState::load();
-            Kept { view: ui.panel_view, columns: ui.panel_cols, places: ui.panel_places }
+            Kept { view: ui.panel_view, columns: ui.panel_cols, places: ui.panel_places, order: ui.panel_order, given: ui.panel_given }
         })
         .clone()
     })
@@ -117,6 +117,10 @@ impl Host for Emaki {
 
     fn root(&self, panel: Stateful<Div>) -> Stateful<Div> {
         panel.on_action(|_: &crate::CloseWindow, window, _| window.remove_window()).on_action(|_: &crate::CloseTab, window, _| window.remove_window())
+    }
+
+    fn comes_forward(&self) -> bool {
+        !crate::sys::behind()
     }
 
     fn opened(&self, window: &mut Window) {

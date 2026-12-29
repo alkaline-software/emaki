@@ -39,6 +39,7 @@ pub mod parquet_file;
 #[cfg(not(feature = "parquet"))]
 #[path = "parquet_none.rs"]
 pub mod parquet_file;
+pub mod pasted;
 pub mod paths;
 pub mod pdf_marks;
 pub mod process;
@@ -47,6 +48,7 @@ pub mod shelf;
 pub mod signatures;
 pub mod table;
 pub mod together;
+pub mod tongue;
 pub mod typst_doc;
 pub mod watch;
 pub mod web;

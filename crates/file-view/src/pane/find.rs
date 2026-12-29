@@ -138,7 +138,7 @@ impl Pane {
     }
 
     /// Whether the card is out: a find of the product's has none.
-    pub(super) fn find_card_out(&self) -> bool {
+    pub(super) fn text_card_out(&self) -> bool {
         self.finder.open && self.finder.asked.is_none()
     }
 
@@ -449,7 +449,7 @@ impl Pane {
 
     /// The card, over the page's top right corner; `w` is the page's width.
     pub(super) fn draw_find(&self, w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let side = self.find_side().filter(|_| self.find_card_out())?;
+        let side = self.find_side().filter(|_| self.text_card_out())?;
         let theme = cx.theme().clone();
         let Found { count, at, bad } = self.found_now(cx);
         let empty = self.finder.words.read(cx).value().is_empty();

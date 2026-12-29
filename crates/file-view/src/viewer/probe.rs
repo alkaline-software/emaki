@@ -124,7 +124,7 @@ impl Viewer {
             }
             // The words the clipboard is given, and what it holds.
             "clip" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(with.replace("\\n", "\n").replace("\\t", "\t"))),
-            "clipboard" => eprintln!("clipboard: {:?}", cx.read_from_clipboard().map(|i| (i.text(), i.entries().len()))),
+            "clipboard" => eprintln!("clipboard: {:?} {:?}", cx.read_from_clipboard().map(|i| (i.text(), i.entries().len())), crate::looks::said()),
             // The caret stands lit though the window is behind another app's,
             // so every picture has it.
             "lit" => LIT.set(true),

@@ -44,6 +44,7 @@ pub use still::{Still, StillElement};
 mod blocks;
 mod capitals;
 mod cells;
+mod formatted;
 mod ghost;
 mod linking;
 mod making;
@@ -57,11 +58,12 @@ pub(crate) use capitals::Capitals;
 pub use cells::{CellAt, Scope, TableFacts};
 pub use linking::LinkAsk;
 pub use making::{Block, Here, Listed, Make};
+pub(crate) use formatted::Looks;
 pub(crate) use typing::address;
 
 actions!(
     live,
-    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, DeleteParagraphOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Underline, Strike, Code, ToggleTask, Escape]
+    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, DeleteParagraphOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Underline, Strike, Code, Link, ToggleTask, Escape]
 );
 
 /// The key context of the editor's element.
@@ -163,6 +165,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-shift-home", SelectDocStart, c),
             KeyBinding::new("ctrl-shift-end", SelectDocEnd, c),
         ]);
+    }
+    if crate::host::link_key() {
+        keys.push(KeyBinding::new("secondary-k", Link, c));
     }
     // A suggestion's next word, before what the key does with none.
     keys.push(KeyBinding::new("secondary-right", TakeWord, c));
@@ -539,6 +544,9 @@ pub struct Editor {
     drag: Option<(Grain, Pos, Pos)>,
     /// What is selected, held by the pointer to go to another place.
     carry: Option<typing::Carry>,
+    /// Markdown made HTML, where words are copied and pasted with their looks
+    /// (`formatted.rs`).
+    looks: Option<formatted::Looks>,
     /// A link pressed, followed at the release unless the press became a
     /// selection, so a selection can begin on a link.
     pressed_link: Option<Target>,
@@ -566,6 +574,9 @@ pub struct Editor {
     /// What comes to be taller or shorter over it moves the page by as much,
     /// so the words read stay where they are (`hold_eye`).
     eye: Option<(usize, f32)>,
+    /// What is held still while the words are made larger or smaller under it
+    /// (`hold_at`).
+    pin: Option<Held>,
     /// How far the page has gone since the scroller put it down for this
     /// frame: what is painted is moved by it, and the scroller has it at the
     /// next (`prepaint`).
@@ -657,6 +668,28 @@ impl From<HighlightStyle> for Mark {
         Mark { style, ..Default::default() }
     }
 }
+
+/// What is held under the fingers: a row by a place in it, or a line that has
+/// no words, each with how far down it.
+#[derive(Clone, Copy, Debug)]
+enum Pin {
+    Row(Pos, f32),
+    Line(usize, f32),
+}
+
+/// It, where in the window it is held, and in how many of the frames to come: a
+/// picture and a header drawn apart say how tall they are a frame after the
+/// words are laid out.
+struct Held {
+    pin: Pin,
+    y: Pixels,
+    frames: u8,
+    since: Instant,
+}
+
+const PIN_FRAMES: u8 = 3;
+/// An event of a gesture this long after the last begins another.
+const PIN_REST: Duration = Duration::from_millis(260);
 
 /// What the view goes to at the next drawing (`sight.rs`).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -879,6 +912,7 @@ impl Editor {
             focus_subs: None,
             drag: None,
             carry: None,
+            looks: None,
             pressed_link: None,
             link_from: None,
             link_over: None,
@@ -887,6 +921,7 @@ impl Editor {
             reach: None,
             seek: Seek::Rest,
             eye: None,
+            pin: None,
             nudge: px(0.),
             view: None,
             preferred_x: None,
@@ -1218,6 +1253,12 @@ impl Editor {
             return None;
         }
         Some(self.origin.y + px(*self.cache.borrow().tops.get(line)?))
+    }
+
+    /// How far under a line's top the middle of its first row is.
+    pub fn line_middle(&self, line: usize) -> Option<Pixels> {
+        let at = self.caret_at(Pos::new(line, 0))?;
+        Some(px(at.y + at.h / 2. - *self.cache.borrow().tops.get(line)?))
     }
 
     /// The first line that begins at a place in the window or under it.
@@ -2784,10 +2825,13 @@ impl Editor {
     fn to_clipboard(&self, text: String, cx: &mut Context<Self>) {
         let line = self.picked();
         let picture = self.pieces.iter().find(|p| p.stop.is_some() && Some(p.first) == line).and_then(|p| p.copies.clone()).and_then(|file| crate::pictures::for_clipboard(&file));
-        cx.write_to_clipboard(match picture {
-            Some(picture) => ClipboardItem { entries: vec![ClipboardEntry::String(ClipboardString::new(text)), ClipboardEntry::Image(picture)] },
-            None => ClipboardItem::new_string(text),
-        });
+        let words = ClipboardEntry::String(Self::owned(text.clone()));
+        let alone = picture.is_none();
+        cx.write_to_clipboard(ClipboardItem { entries: std::iter::once(words).chain(picture.map(ClipboardEntry::Image)).collect() });
+        // A picture by itself is taken as one.
+        if alone {
+            self.copy_looks(&text, cx);
+        }
     }
 
     fn cut(&mut self, _: &input::Cut, _: &mut Window, cx: &mut Context<Self>) {
@@ -2822,7 +2866,7 @@ impl Editor {
         }
         if let Some(text) = item.text() {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            if self.paste_as(&text, cx) {
+            if self.link_pasted(&text, cx) || self.paste_looks(&item, &text, cx) || self.paste_as(&text, cx) {
                 return;
             }
             let text = self.set_among(&text);
@@ -3763,6 +3807,46 @@ impl Editor {
         self.eye.and_then(|(line, was)| Some(cache.tops.get(line)? - was)).unwrap_or(0.)
     }
 
+    /// The words at a point of the window stay at it through the next layout,
+    /// which is at another size: a pinch grows what is under the fingers. Asked
+    /// before the look is another.
+    pub fn hold_at(&mut self, at: Point<Pixels>) {
+        if !self.painted {
+            return;
+        }
+        // One gesture holds on to what it began on: found anew at each event, it
+        // would lose a little of the way each time.
+        if let Some(p) = self.pin.as_mut().filter(|p| p.since.elapsed() < PIN_REST && (p.y - at.y).abs() < px(3.)) {
+            (p.frames, p.since) = (PIN_FRAMES, Instant::now());
+            return;
+        }
+        let (x, y) = (f32::from(at.x - self.origin.x), f32::from(at.y - self.origin.y));
+        let cache = self.cache.borrow();
+        let Some(line) = cache.tops.partition_point(|top| *top <= y).checked_sub(1) else { return };
+        let (Some(top), Some(tall)) = (cache.tops.get(line).copied(), cache.entries.get(line).map(|e| e.height)) else { return };
+        let row = self.pos_at(x, y, &cache).filter(|p| p.line == line).and_then(|p| Some((p, self.caret_at(p)?))).filter(|(_, c)| c.h > 0. && c.y <= y && y <= c.y + c.h);
+        let pin = match row {
+            Some((p, c)) => Pin::Row(p, (y - c.y) / c.h),
+            // A picture, a frame, the room between two blocks; past the last
+            // line as far under it as it was.
+            None if tall > 0. && y <= top + tall => Pin::Line(line, (y - top) / tall),
+            None => Pin::Line(line, 1.),
+        };
+        drop(cache);
+        self.pin = Some(Held { pin, y: at.y, frames: PIN_FRAMES, since: Instant::now() });
+    }
+
+    /// Where what is held is now, down from the text's top.
+    fn pin_at(&self, pin: &Pin) -> Option<f32> {
+        match pin {
+            Pin::Row(p, by) => self.caret_at(*p).map(|c| c.y + c.h * by),
+            Pin::Line(line, by) => {
+                let cache = self.cache.borrow();
+                Some(cache.tops.get(*line)? + cache.entries.get(*line)?.height * by)
+            }
+        }
+    }
+
     /// The line the eye is on, once the page has been put down: the caret's
     /// where it is in sight, else the first one whole in it.
     fn eye_now(&self, view: Bounds<Pixels>) -> Option<(usize, f32)> {
@@ -3841,7 +3925,12 @@ impl Editor {
         self.origin = bounds.origin;
         let from = self.scroll.offset();
         let mut to = f32::from(from.y);
-        let mut held = -self.hold_eye();
+        // What is under the fingers stays there, whatever the eye was on.
+        let pinned = self.pin.as_ref().filter(|p| p.frames > 0).and_then(|p| Some(f32::from(p.y - bounds.top()) - self.pin_at(&p.pin)?));
+        if let Some(p) = &mut self.pin {
+            p.frames = p.frames.saturating_sub(1);
+        }
+        let mut held = pinned.unwrap_or_else(|| -self.hold_eye());
         // A card come out over the text, or gone: the words stay in the window
         // where they were, but at the text's very start.
         if let Some((was, _)) = self.view.filter(|(was, _)| (was.bottom() - view.bottom()).abs() < px(0.5) && from.y < px(0.)) {
@@ -4115,6 +4204,7 @@ impl Render for Editor {
             // As Slack and the composer have them.
             .on_action(self.own(cx, |this, _: &Underline, _, cx| this.make(Make::Underline, cx)))
             .on_action(self.own(cx, |this, _: &Strike, _, cx| this.make(Make::Strike, cx)))
+            .on_action(self.own(cx, |this, _: &Link, _, cx| this.make(Make::Link, cx)))
             .on_action(self.own(cx, Self::code))
             .on_action(self.own(cx, Self::toggle_task))
             .on_action(self.own(cx, Self::select_all))
@@ -4555,7 +4645,7 @@ impl Element for EditorElement {
             e.view = Some((view, e.scroll.offset().y));
             e.eye = e.eye_now(view);
             e.painted = true;
-            (bounds, e.nudge != px(0.) || reached || slid)
+            (bounds, e.nudge != px(0.) || reached || slid || e.pin.as_ref().is_some_and(|p| p.frames > 0))
         });
         if moved {
             window.request_animation_frame();

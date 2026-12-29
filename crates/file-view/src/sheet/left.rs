@@ -17,7 +17,7 @@ impl Leaves for SheetPane {
         let geo = self.geo();
         let first = |col: bool| geo.line_at(col, self.place_under(&geo, col, self.span(&geo, col).0 + 1.).0);
         let top = (first(false), first(true));
-        Some(serde_json::json!({"sheet": self.data.book().map(|b| b.ix()), "cell": self.sel.active, "top": top}))
+        Some(serde_json::json!({"sheet": self.data.book().map(|b| b.ix()), "cell": self.sel.active, "top": top, "language": self.tongue}))
     }
 
     fn go_back(&mut self, at: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {

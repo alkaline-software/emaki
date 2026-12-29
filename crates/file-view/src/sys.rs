@@ -597,6 +597,69 @@ pub fn spelling(_text: &str, _language: &str) -> impl std::future::Future<Output
     std::future::ready(Vec::new())
 }
 
+/// The language some words are in, by its tag, and how sure the system is of it,
+/// from 0 to 1. It may be asked on any thread.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn tongue_of(text: &str) -> Option<(String, f32)> {
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::msg_send;
+    use objc2_foundation::NSString;
+
+    #[link(name = "NaturalLanguage", kind = "framework")]
+    unsafe extern "C" {}
+
+    // One a thread, asked again: making it is most of what an answer costs.
+    thread_local! {
+        static TELLING: Option<Retained<AnyObject>> = AnyClass::get(c"NLLanguageRecognizer").map(|class| {
+            // SAFETY: the class's own `new`.
+            unsafe { msg_send![class, new] }
+        });
+    }
+    let telling = TELLING.with(Clone::clone)?;
+    autoreleasepool(|_| {
+        // SAFETY: the recognizer's documented methods. It is used by this
+        // thread alone, its answer is a dictionary of numbers by tag, or nil.
+        unsafe {
+            let _: () = msg_send![&*telling, reset];
+            let _: () = msg_send![&*telling, processString: &*NSString::from_str(text)];
+            let tag: Option<Retained<NSString>> = msg_send![&*telling, dominantLanguage];
+            let tag = tag?;
+            let sure: Option<Retained<AnyObject>> = msg_send![&*telling, languageHypothesesWithMaximum: 1usize];
+            let sure: Option<Retained<AnyObject>> = sure.and_then(|all| msg_send![&*all, objectForKey: &*tag]);
+            let sure: f64 = sure.map_or(0., |n| msg_send![&*n, doubleValue]);
+            Some((tag.to_string(), sure as f32)).filter(|(tag, _)| tag != "und")
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub fn tongue_of(text: &str) -> Option<(String, f32)> {
+    file_core::tongue::by_short_words(text)
+}
+
+/// A language's name in the window's own, by its tag: `Italian`, `意大利语`. None
+/// where the system has none for it.
+#[cfg(target_os = "macos")]
+pub fn tongue_name(tag: &str) -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSLocale, NSString};
+    let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(crate::i18n::lang()));
+    // SAFETY: `NSLocale`'s documented method, which answers nil for a tag it does
+    // not know.
+    let name: Option<Retained<NSString>> = unsafe { objc2::msg_send![&*locale, localizedStringForLocaleIdentifier: &*NSString::from_str(tag)] };
+    // Some languages write their languages small, and here it stands by itself.
+    let name = name?.to_string();
+    let mut letters = name.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tongue_name(_tag: &str) -> Option<String> {
+    None
+}
+
 /// What the system's checker would put in place of `word`, in
 /// `language`: the five it likes best. One word, as its menu opens.
 #[cfg(target_os = "macos")]

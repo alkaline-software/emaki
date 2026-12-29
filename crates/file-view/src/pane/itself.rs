@@ -196,7 +196,6 @@ impl Pane {
         if self.editor.is_none() && self.text(cx).as_deref() != Some(text) {
             return;
         }
-        self.conflict = None;
         self.reads += 1;
         self.reading = false;
         self.put(FileView { mtime: at, ..written_view(path, text, coding) }, cx);

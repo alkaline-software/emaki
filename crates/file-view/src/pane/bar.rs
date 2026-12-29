@@ -178,12 +178,14 @@ impl Pane {
                 word("tool-picture", "icons/photo.svg", phrase("Insert Picture…"), |p, w, cx| p.tool(Tool::Picture, w, cx)),
             ]);
         }
+        // Among code's keys ⌘K begins a chord.
+        let linked = crate::host::link_key() && !self.by_raw();
         let mut marks = vec![
             word("tool-bold", "icons/bold.svg", phrase("Bold (⌘B)"), |p, w, cx| p.tool(Tool::Bold, w, cx)).lit(h.bold),
             word("tool-italic", "icons/italic.svg", phrase("Italic (⌘I)"), |p, w, cx| p.tool(Tool::Italic, w, cx)).lit(h.italic),
             word("tool-underline", "icons/underline.svg", phrase("Underline (⌘U)"), |p, w, cx| p.tool(Tool::Underline, w, cx)).lit(h.underline),
             word("tool-strike", "icons/strikethrough.svg", phrase("Strikethrough"), |p, w, cx| p.tool(Tool::Strike, w, cx)).lit(h.strike).keys("⌘⇧X"),
-            word("tool-link", "icons/link.svg", phrase("Link"), |p, w, cx| p.tool(Tool::Link, w, cx)).lit(h.link),
+            word("tool-link", "icons/link.svg", phrase("Link"), |p, w, cx| p.tool(Tool::Link, w, cx)).lit(h.link).keys(if linked { "⌘K" } else { "" }),
             word("tool-code", "icons/code.svg", phrase("Code"), |p, w, cx| p.tool(Tool::Code, w, cx)).lit(h.code).keys("⌘⇧C"),
         ];
         if md {

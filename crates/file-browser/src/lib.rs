@@ -19,7 +19,7 @@
 //! The crate is one source for every product, and depends on none.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ mod system;
 mod widgets;
 mod words;
 
-pub use disk::{Entry, Listing};
+pub use disk::{By, Entry, Listing, Order};
 pub use panel::{key_bindings, Browser};
 
 /// What the panel takes from the product it is in. All but the first few
@@ -111,6 +111,12 @@ pub trait Host: 'static {
         panel
     }
 
+    /// Whether the app comes in front of the others as something is asked: not
+    /// for a probe, whose person is at work in another.
+    fn comes_forward(&self) -> bool {
+        true
+    }
+
     /// The panel's window opened: for a probe, which keeps it in front.
     fn opened(&self, _window: &mut Window) {}
 }
@@ -145,14 +151,20 @@ pub trait Pictures {
     fn is_empty(&self, cx: &App) -> bool;
 }
 
-/// What the panel remembers: how a folder shows, the list's columns, and
-/// each computer's places as the person made them ("" for this one).
+/// What the panel remembers: how a folder shows, in what order, the list's
+/// columns, and each computer's places as the person made them ("" for this
+/// one).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
     pub view: Option<String>,
     pub columns: Option<(Option<f32>, f32, f32)>,
     pub places: BTreeMap<String, Vec<String>>,
+    pub order: Order,
+    /// The computers whose places, made the person's own before Desktop and
+    /// Downloads were among the first, were given the two: once, so one taken
+    /// away stays away.
+    pub given: BTreeSet<String>,
 }
 
 /// What is asked for.

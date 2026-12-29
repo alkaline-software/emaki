@@ -699,14 +699,14 @@ impl Element for Inline {
         }
         self.paint_code_chips(&text_layout, &bounds, window);
         // Studio: words found in the view, behind the letters, as the
-        // code editor marks them: the current one in the selection's
-        // colour, the others in a grey of it.
+        // code editor marks them: yellow, and the current one orange, as
+        // `file-view`'s `sight.rs` has them in every kind of file.
         let find = UiGlobalState::global(cx).text_view_state().and_then(|s| s.read(cx).find.clone());
         if let Some(find) = find {
-            let selection = cx.theme().selection;
-            let other = Hsla { s: 0.1, ..selection };
+            let (other, here) = (gpui::rgba(super::FOUND).into(), gpui::rgba(super::FOUND_HERE).into());
             for (range, ix, current) in find.take_matches(&self.text) {
-                if let Some(at) = Self::paint_range(&self.text, &range, if current { selection } else { other }, &text_layout, &bounds, window) {
+                if let Some(at) = Self::paint_range(&self.text, &range, if current { here } else { other }, &text_layout, &bounds, window) {
+                    find.painted_match(ix, at, window.content_mask().bounds.intersects(&at));
                     if current {
                         find.painted_current(ix, at);
                     }

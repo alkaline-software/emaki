@@ -14,6 +14,7 @@ use std::path::Path;
 use gpui::*;
 use gpui_component::input::EditorState;
 use file_core::check::{self, Issue, Kind};
+use file_core::tongue::{self, Told};
 
 use crate::live;
 use crate::menu::MenuDo;
@@ -51,7 +52,27 @@ fn written(path: &Path) -> Option<Written> {
 /// A file's text with all that is not prose blanked, and its blocks, each
 /// with where it begins. A block's lines are one text in it: a line that
 /// ends in a comma goes on in the next, which begins with no capital.
-fn blocks(text: &str, how: Written, language: &'static str) -> (String, Vec<(usize, Block)>) {
+///
+/// Where `language` is to be told, each is in the one it was found to be in, and
+/// what the whole was is given too. One in a language there is no check for is
+/// blank.
+fn blocks(text: &str, how: Written, language: &'static str) -> (String, Vec<(usize, Block)>, Option<Told>) {
+    let (mask, mut all) = parts(text, how, language);
+    if !proof::is_auto(language) {
+        return (mask, all, None);
+    }
+    let masks: Vec<&str> = all.iter().map(|(_, b)| b.mask()).collect();
+    let (told, each) = tongue::tell(&masks, proof::here(), crate::sys::tongue_of);
+    for ((_, b), language) in all.iter_mut().zip(each) {
+        match language {
+            Some(language) => b.language = language,
+            None => b.blank(0..b.text.len()),
+        }
+    }
+    (mask, all, Some(told))
+}
+
+fn parts(text: &str, how: Written, language: &'static str) -> (String, Vec<(usize, Block)>) {
     let on = |s: &str| s.replace('\n', " ");
     let analysis = match how {
         Written::Plain => {
@@ -121,7 +142,37 @@ impl Pane {
     /// How the file in the editor is written, where it is checked.
     fn checking(&self, cx: &App) -> Option<(Written, &'static str)> {
         let how = self.editor.as_ref().filter(|ed| ed.saved.is_some()).and_then(|ed| written(&ed.path))?;
-        Some((how, proof::language(cx)?))
+        Some((how, self.speaks(cx)?))
+    }
+
+    /// The language the file is checked in as asked: its own choice before the
+    /// setting's. None where nothing is checked.
+    pub(crate) fn speaks(&self, cx: &App) -> Option<&'static str> {
+        proof::language(cx).map(|own| self.tongue.unwrap_or(own))
+    }
+
+    /// What it was told to be in, where that is to be told.
+    pub(crate) fn told(&self) -> Option<&Told> {
+        self.editor.as_ref()?.told.as_ref()
+    }
+
+    /// This file is in that language, whatever others are.
+    pub(crate) fn speak(&mut self, language: &'static str, cx: &mut Context<Self>) {
+        self.tongue = Some(language);
+        if let Some(ed) = &mut self.editor {
+            (ed.told, ed.check_rev) = (None, 0);
+        }
+        cx.notify();
+    }
+
+    /// Whether what is written here is English, for the capital of a lone "i".
+    pub(crate) fn writes_english(&self) -> bool {
+        let own = self.tongue.unwrap_or_else(|| check::choice(self.cfg.writing.as_deref().unwrap_or(check::AUTO.0)));
+        if !proof::is_auto(own) {
+            return check::is_english(own);
+        }
+        // Until the text says, the person's own language does.
+        self.told().map_or_else(|| proof::here().languages.first().is_none_or(|l| check::is_english(l)), |t| t.check.is_some_and(check::is_english))
     }
 
     /// One change of the file's text by the person's hand: the marks
@@ -158,7 +209,7 @@ impl Pane {
             }
             (s.text().to_string(), s.selected_range().start)
         };
-        let english = self.cfg.writing.as_deref().is_none_or(check::is_english);
+        let english = self.writes_english();
         let mut typed = self.capitals;
         let fix = typed.after(&was, &now, caret, english, |at| {
             let a = crate::live::analyze_with(&now, true);
@@ -226,7 +277,7 @@ impl Pane {
                 return;
             }
             let own = text.clone();
-            let (mask, blocks) = cx.background_spawn(async move { blocks(&own, how, language) }).await;
+            let (mask, blocks, told) = cx.background_spawn(async move { blocks(&own, how, language) }).await;
             let fresh = cx.update(|cx| blocks.iter().filter(|(_, b)| !b.is_blank() && proof::known(b.key(), cx).is_none()).map(|(_, b)| b.clone()).collect::<Vec<_>>());
             if !fresh.is_empty() {
                 proof::read(fresh, cx).await;
@@ -246,6 +297,12 @@ impl Pane {
                     ed.issues = kept;
                     ed.issues_for = held;
                     ed.check_rev = rev;
+                    ed.spoken = blocks.iter().map(|(at, b)| (*at, (!b.is_blank()).then_some(b.language))).collect();
+                    // The foot says what it is in.
+                    if told.is_some() && ed.told != told {
+                        ed.told = told;
+                        cx.notify();
+                    }
                 }
                 this.mark_writing(cx);
                 true
@@ -308,9 +365,11 @@ impl Pane {
 
     /// The mark at a byte of the file's text, as its menu needs it.
     fn marked(&self, byte: usize, cx: &App) -> Option<Marked> {
-        let (_, language) = self.checking(cx)?;
+        let (_, asked) = self.checking(cx)?;
         let ed = self.editor.as_ref().filter(|ed| ed.issues_for.is(ed.state.read(cx).text()))?;
         let issue = ed.issues.iter().find(|i| proof::shows(i) && i.range.start <= byte && byte <= i.range.end)?;
+        let own = ed.spoken.iter().take_while(|(at, _)| *at <= issue.range.start).last().and_then(|(_, l)| *l);
+        let language = own.or_else(|| ed.told.as_ref()?.check).unwrap_or(if proof::is_auto(asked) { "en-US" } else { asked });
         Some(Marked { words: ed.issues_for.get(issue.range.clone())?.to_string(), issue: issue.clone(), language })
     }
 
@@ -389,7 +448,7 @@ impl Spells for Pane {
     fn spell_blocks(&mut self, own: &'static str, cx: &mut Context<Self>) -> Vec<(usize, Block)> {
         let Some(ed) = self.editor.as_ref() else { return Vec::new() };
         let Some(how) = written(&ed.path) else { return Vec::new() };
-        blocks(&Held::of(ed.state.read(cx).text()).whole(), how, own).1
+        blocks(&Held::of(ed.state.read(cx).text()).whole(), how, self.tongue.unwrap_or(own)).1
     }
 
     fn spell_from(&self, blocks: &[(usize, Block)], _: &Window, cx: &App) -> (usize, usize) {
@@ -464,7 +523,7 @@ mod tests {
 
     /// The words marked in a file of this name.
     fn marked(name: &str, text: &str) -> Vec<String> {
-        let (mask, blocks) = blocks(text, written(Path::new(name)).unwrap(), "en-US");
+        let (mask, blocks, _) = blocks(text, written(Path::new(name)).unwrap(), "en-US");
         let mut found = Vec::new();
         for (at, b) in blocks {
             found.extend(b.read_now().into_iter().map(|i| Issue { range: i.range.start + at..i.range.end + at, ..i }));

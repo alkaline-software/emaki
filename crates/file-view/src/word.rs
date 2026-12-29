@@ -93,9 +93,8 @@ mod turned;
 mod views;
 mod watermark;
 
-pub use rich::copied_elsewhere;
 
-actions!(word, [Bold, AlignLeft, AlignCenter, AlignRight, Leave, NextField, LastField, FindNext, FindPrevious, PastePlain]);
+actions!(word, [Bold, AlignLeft, AlignCenter, AlignRight, Leave, NextField, LastField, FindNext, FindPrevious]);
 
 /// The key context of a document being written in. The keys bound in it
 /// are the ones the window binds to something else.
@@ -116,9 +115,8 @@ pub fn bind_keys(cx: &mut App) {
         // The pane round this one has these two for its own find.
         KeyBinding::new("secondary-g", FindNext, Some(WORD_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPrevious, Some(WORD_CONTEXT)),
-        // The window has the first for a file's raw text, which a document has none of. The second is Word's own.
-        KeyBinding::new("secondary-shift-v", PastePlain, Some(WORD_CONTEXT)),
-        KeyBinding::new("secondary-alt-shift-v", PastePlain, Some(WORD_CONTEXT)),
+        // Word's own, beside the one every file has.
+        KeyBinding::new("secondary-alt-shift-v", crate::viewer::PastePlain, Some(WORD_CONTEXT)),
         // Read as they are pressed (`key`): a link and bullets.
         // A product's window that has one of them bound keeps it from a
         // listener, so nothing is bound to them here.
@@ -1652,9 +1650,6 @@ impl Render for WordPane {
             .on_action(cx.listener(|this, _: &FindNext, window, cx| this.find_key(true, window, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| this.find_key(false, window, cx)))
             .on_action(|_: &crate::reader::GoToPage, window, cx| crate::viewer::ask_page(window, cx))
-            .on_action(cx.listener(|this, _: &PastePlain, window, cx| {
-                if this.focus.is_focused(window) { this.paste_plain(cx) } else { cx.propagate() }
-            }))
             .on_action(cx.listener(|this, _: &Bold, window, cx| this.key_runs("format.bold", json!({}), window, cx)))
             .on_action(cx.listener(|this, _: &AlignLeft, window, cx| this.key_runs("para.align", json!({"value": "left"}), window, cx)))
             .on_action(cx.listener(|this, _: &AlignCenter, window, cx| this.key_runs("para.align", json!({"value": "center"}), window, cx)))

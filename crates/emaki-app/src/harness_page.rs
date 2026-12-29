@@ -321,6 +321,7 @@ impl Workbench {
         }
         self.tabs.retain(|t| !t.starts_with(&its));
         self.begun.retain(|d| d.agent.as_str() != id);
+        self.drafts_drop(|key| key.starts_with(&its), cx);
         self.last_session = self.last_session.take().filter(|k| !k.starts_with(&its));
         if self.selected.as_ref().is_some_and(|k| k.starts_with(&its)) {
             self.selected = None;

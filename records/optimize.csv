@@ -236,3 +236,4 @@ date,version,commit,part,item,unit,before,after,status,note
 2026-12-29,0.8.4,5219cace,window,The openers as buttons beside the handles,,,,checked,"Read, not timed."
 2026-12-29,0.8.4,5219cace,scan,The archive's state.json written whole at a copy,MB,,1.3,checked,A session at work has one in five minutes.
 2026-12-29,0.8.4,5219cace,sidebar,The sidebar builds every project at each draw of its own,,,,left,"300 in the made-up home, 18 of them in sight; not timed by itself."
+2026-12-29,0.8.3,0c2d34f,conversation,"Find reads each text as the view draws it, off the window's thread",ms,,98,done,"200 rounds, 2000 texts of 1.6 KB, 6000 outputs of 80 lines, made up; one item written 0.3 ms, a scan 3 to 20 ms. The scan ran on the window's thread before."

@@ -10,7 +10,8 @@ use serde_json::Value;
 
 /// What each file is to say, with a number that tells one saying from the next, and whether a thread is writing them.
 struct Due {
-    files: BTreeMap<PathBuf, (u64, Value)>,
+    /// `None` is a file to be taken away.
+    files: BTreeMap<PathBuf, (u64, Option<Value>)>,
     said: u64,
     writing: bool,
 }
@@ -24,6 +25,15 @@ fn due() -> MutexGuard<'static, Due> {
 
 /// The file is to say this. One that says it already is not written.
 pub fn write(file: PathBuf, value: Value) {
+    say(file, Some(value));
+}
+
+/// The file is to be gone.
+pub fn remove(file: PathBuf) {
+    say(file, None);
+}
+
+fn say(file: PathBuf, value: Option<Value>) {
     let mut d = due();
     d.said += 1;
     let said = d.said;
@@ -36,7 +46,7 @@ pub fn write(file: PathBuf, value: Value) {
 
 /// What the file is to say, while it does not yet.
 pub fn now(file: &Path) -> Option<Value> {
-    due().files.get(file).map(|(_, value)| value.clone())
+    due().files.get(file).and_then(|(_, value)| value.clone())
 }
 
 /// Waits for what is still to be written, a few seconds at most: wherever the app ends, since a thread at work ends with it.
@@ -48,7 +58,14 @@ fn write_all() {
     let mut d = due();
     while let Some((file, (said, value))) = d.files.iter().next().map(|(file, now)| (file.clone(), now.clone())) {
         drop(d);
-        if let Err(e) = paths::write_json(&file, &value) {
+        let done = match &value {
+            Some(value) => paths::write_json(&file, value).map_err(|e| e.to_string()),
+            None => match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = done {
             eprintln!("emaki: {}: {e}", file.display());
         }
         d = due();
@@ -86,6 +103,13 @@ mod tests {
         write(shut.clone(), 49.into());
         finish();
         assert_eq!(paths::read_json(&shut), Some(49.into()));
+        // Written and taken away at once, it is gone, and so is one that was there; one that never was is no trouble.
+        write(a.clone(), 1.into());
+        remove(a.clone());
+        remove(b.clone());
+        remove(dir.join("never.json"));
+        finish();
+        assert!(!a.exists() && !b.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

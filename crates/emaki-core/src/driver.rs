@@ -2027,6 +2027,7 @@ impl Driver {
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| DriverError(format!("could not start claude: {e}")))?;
+        crate::brief::note(&child);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();

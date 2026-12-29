@@ -95,7 +95,7 @@ impl Window1 {
             ViewerEvent::Bad(words) => eprintln!("{words}"),
             // How large words are is a setting; there are none here.
             ViewerEvent::Made { words, .. } => eprintln!("{words}"),
-            ViewerEvent::Size { .. } | ViewerEvent::Writing { .. } | ViewerEvent::Navigation => {}
+            ViewerEvent::Writing { .. } | ViewerEvent::Navigation => {}
         })
         .detach();
         let drafts = file_view::drafts::load().remove(&file);

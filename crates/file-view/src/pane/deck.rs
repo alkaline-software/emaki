@@ -94,17 +94,10 @@ impl Pane {
     /// The deck is written to its file. Whether it was.
     pub(crate) fn save_deck(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(deck) = self.deck().cloned() else { return false };
-        let (path, mtime) = (deck.read(cx).path.clone(), deck.read(cx).mtime);
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        // A save still being written may have changed it already.
-        if on_disk != mtime && self.conflict != Some(on_disk) && !deck.read(cx).saving() {
-            self.conflict = Some(on_disk);
-            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
+        let name = self.name();
+        if self.stopped(cx) {
             return false;
         }
-        self.conflict = None;
         let to_the_end = std::mem::take(&mut self.closing);
         let saved = deck.update(cx, |d, cx| d.save(to_the_end, cx));
         if let Err(why) = &saved {

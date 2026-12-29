@@ -399,6 +399,27 @@ impl BlockNode {
         text
     }
 
+    /// Its runs of text, each drawn by an `Inline` of its own, in the order they are painted (`rendered_runs`). (Studio addition.)
+    pub(super) fn runs(&self, out: &mut Vec<String>) {
+        match self {
+            BlockNode::Root { children, .. } | BlockNode::Blockquote { children, .. } | BlockNode::List { children, .. } | BlockNode::ListItem { children, .. } => children.iter().for_each(|child| child.runs(out)),
+            BlockNode::Div { chip, children, .. } => {
+                chip.runs(out);
+                children.iter().for_each(|child| child.runs(out));
+            }
+            BlockNode::Paragraph(paragraph) => paragraph.runs(out),
+            BlockNode::Heading { children, attrs, .. } => {
+                children.runs(out);
+                if let Some(attrs) = attrs {
+                    attrs.runs(out);
+                }
+            }
+            BlockNode::Table(table) => table.children.iter().flat_map(|row| &row.children).for_each(|cell| cell.children.runs(out)),
+            BlockNode::CodeBlock(code) => out.push(code.text()),
+            BlockNode::Custom(_) | BlockNode::Definition { .. } | BlockNode::Break { .. } | BlockNode::HorizontalRule { .. } | BlockNode::Unknown => {}
+        }
+    }
+
     fn children_text(children: &[BlockNode], kind: BlockTextKind) -> String {
         let mut text = String::new();
         for child in children.iter() {
@@ -2351,6 +2372,20 @@ impl Paragraph {
                 d.child(div().w_full().pt(rems(0.4)).text_center().text_size(rems(0.875)).text_color(cx.theme().muted_foreground).child(caption))
             })
             .into_any_element()
+    }
+
+    /// The words between its pictures, as `render` draws them. (Studio addition.)
+    fn runs(&self, out: &mut Vec<String>) {
+        let mut text = String::new();
+        for node in &self.children {
+            text.push_str(&node.text);
+            if node.image.is_some() && !text.is_empty() {
+                out.push(std::mem::take(&mut text));
+            }
+        }
+        if !text.is_empty() {
+            out.push(text);
+        }
     }
 
     fn should_render_inline_flow(&self) -> bool {

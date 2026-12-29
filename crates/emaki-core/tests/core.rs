@@ -624,12 +624,12 @@ fn a_round_that_did_not_change_is_the_same_round() {
     };
     let (first, mut outline) = (turn("One", "Uno", "01"), Outline::default());
     outline.of(&first.rounds);
-    let index = FindIndex::of(&first.rounds, None);
+    let index = FindIndex::build(&first);
     let then = turn("Two", "Dos", "02");
     assert!(std::sync::Arc::ptr_eq(&first.rounds[0], &then.rounds[0]));
     assert!(index.is_of(&first.rounds) && !index.is_of(&then.rounds));
     let hits = |index: &FindIndex, q: &str| index.find(q).iter().map(|h| (h.round, h.item)).collect::<Vec<_>>();
-    let again = FindIndex::of(&then.rounds, Some(&index));
+    let again = FindIndex::of(&then.rounds, Some(&index), &emaki_core::find::AsWritten);
     assert_eq!((hits(&again, "uno"), hits(&again, "dos"), hits(&again, "o")), (vec![(0, Some(0))], vec![(1, Some(0))], hits(&FindIndex::build(&then), "o")));
     assert_eq!(*outline.of(&then.rounds), emaki_core::outline::of(&then));
 }
@@ -1237,7 +1237,7 @@ fn a_change_of_mode_is_said_where_the_transcript_first_has_it() {
 
 #[test]
 fn find_index_locates_prompts_items_and_subagents() {
-    use emaki_core::find::{FindIndex, Hit};
+    use emaki_core::find::FindIndex;
     let rows = vec![
         user("Please refactor the Widget", "2026-01-01T00:00:00Z"),
         assistant(vec![json!({"type": "thinking", "thinking": "the widget needs a Gadget"})], "tool_use", "2026-01-01T00:00:01Z"),
@@ -1252,13 +1252,15 @@ fn find_index_locates_prompts_items_and_subagents() {
     // Case-insensitive, prompt and items alike, in reading order.
     let hits = idx.find("WIDGET");
     assert_eq!(hits.len(), 3);
-    assert_eq!(hits[0], Hit { round: 0, item: None });
+    assert_eq!((hits[0].round, hits[0].item), (0, None));
     assert!(hits[1..].iter().all(|h| h.round == 0 && h.item.is_some()));
     // A tool call is found by its command and by what came back.
-    assert_eq!(idx.find("sprocket").len(), 1);
-    assert_eq!(idx.find("src/a.rs").len(), 1);
+    let sprocket = idx.find("sprocket");
+    assert!(!sprocket.is_empty() && sprocket.iter().all(|h| h.item == Some(1)));
+    let back = idx.find("src/a.rs");
+    assert!(!back.is_empty() && back.iter().all(|h| h.item == Some(1)));
     // The second round.
-    assert_eq!(idx.find("any time"), vec![Hit { round: 1, item: Some(0) }]);
+    assert_eq!(idx.find("any time").iter().map(|h| (h.round, h.item)).collect::<Vec<_>>(), [(1, Some(0))]);
     assert!(idx.find("   ").is_empty());
     assert!(idx.find("nothing here").is_empty());
 }

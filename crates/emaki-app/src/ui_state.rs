@@ -101,6 +101,11 @@ pub struct UiState {
     /// under its id ("" for this one); a computer absent has its own.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub panel_places: std::collections::BTreeMap<String, Vec<String>>,
+    /// The computers whose Places were given Desktop and Downloads, once.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub panel_given: std::collections::BTreeSet<String>,
+    /// What the file panel's lists go by, and which way.
+    pub panel_order: file_browser::Order,
     /// The file panel's columns as dragged: Name (none fits it to the
     /// names), Size and Date Modified.
     #[serde(skip_serializing_if = "Option::is_none")]

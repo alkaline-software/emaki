@@ -448,6 +448,11 @@ impl Workbench {
     /// The window is gone: its field, and a list or a menu it had open.
     fn settings_detach(&mut self, cx: &mut Context<Self>) {
         self.settings_window = None;
+        // Each visit is for something else: the next opens at the first
+        // section, but where something leads to another.
+        self.settings_section = SETTINGS_SECTIONS[0].0;
+        self.settings_pages.clear();
+        self.settings_scroll.set_offset(point(px(0.), px(0.)));
         self.shortcut_rec = None;
         self.name_input = None;
         self.remote_input = None;
@@ -1869,12 +1874,11 @@ impl Workbench {
         let app = self.cfg.app.clone();
         let spelling = app.check_writing;
         let check = self.switch("check-writing", spelling, Rc::new(|this, on, _, cx| this.set_writing(|a| a.check_writing = on, cx)), cx);
-        // The languages are the check's choices: dimmed and out of the
-        // pointer's reach while it is off, as the formatters' are. A flag
-        // and two letters each; the name is the hover's.
-        let languages: Vec<&'static str> = emaki_core::check::LANGUAGES.iter().map(|l| l.0).collect();
-        let now = languages.iter().copied().find(|k| *k == app.writing_language).unwrap_or(languages[0]);
-        let language = self.segmented("writing-language", emaki_core::check::LANGUAGES.iter().map(|(key, _)| (*key, language_code(key).to_string(), None)).collect(), now, Rc::new(|this, key, _, cx| this.set_writing(|a| a.writing_language = key.into(), cx)), cx);
+        // Dimmed and out of the pointer's reach while the check is off, as the
+        // formatters' are.
+        let chosen = emaki_core::check::choice(&app.check_language);
+        let name = emaki_core::check::choices().find(|(key, _)| *key == chosen).map_or(emaki_core::check::AUTO.1, |(_, name)| name);
+        let language = self.pick_field(PickFor::Writing, "writing-language", writing_flag(chosen), PillText::plain(t(name).into()), cx);
         let language = div().relative().w(CONTROL_W).when(!spelling, |d| d.opacity(0.45)).child(language).when(!spelling, |d| d.child(div().absolute().inset_0().occlude())).into_any_element();
         // Said only where a choice does nothing: off a Mac.
         let language_note = (!crate::sys::SYSTEM_SPELLING).then(|| div().child(t("Spanish, French and German are checked on a Mac only.")).into_any_element());
@@ -3958,7 +3962,10 @@ impl Workbench {
         let theme = cx.theme().clone();
         let u = &self.update;
         let lasting = u.installing;
-        let update_line = if u.installing {
+        let waits = u.fetched.is_some();
+        let update_line = if waits {
+            count(u.waits, "Restarts when {n} session is done", "Restarts when {n} sessions are done")
+        } else if u.installing {
             match u.progress {
                 Some((done, Some(total))) if total > 0 => tf("Downloading… {percent}%", &[("percent", &(done * 100 / total))]),
                 Some(_) => t("Downloading…").to_string(),
@@ -3982,6 +3989,8 @@ impl Workbench {
         let press = |id: &'static str, icon: &'static str, label: SharedString, kind: Press, off: bool| crate::branches::small_pill(id, icon, label, kind, off, &theme).h(CONTROL_H).min_w(UPDATE_W).justify_center();
         let button = if can_install {
             press("update-now", "icons/download.svg", tf("Update to {version}", &[("version", &u.available.as_deref().unwrap_or(""))]).into(), Press::Primary, false).on_click(cx.listener(|this, _, _, cx| this.install_update_now(cx))).into_any_element()
+        } else if waits {
+            press("update-restart", "icons/refresh.svg", t("Restart Now").into(), Press::Primary, false).on_click(cx.listener(|this, _, _, cx| this.update_if_free(true, cx))).into_any_element()
         } else if installing {
             press("update-busy", "icons/download.svg", t("Updating…").into(), Press::Quiet, true).into_any_element()
         } else {

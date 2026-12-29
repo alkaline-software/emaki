@@ -159,7 +159,6 @@ pub fn bindings() -> Vec<KeyBinding> {
     let live = Some(crate::live::LIVE_CONTEXT);
     let (next, previous) = if cfg!(target_os = "macos") { ("cmd-g", "cmd-shift-g") } else { ("f3", "shift-f3") };
     keys.extend([KeyBinding::new(next, FindNext, live), KeyBinding::new(previous, FindPrevious, live)]);
-    keys.push(KeyBinding::new("secondary-k secondary-d", SkipNext, live));
     keys
 }
 

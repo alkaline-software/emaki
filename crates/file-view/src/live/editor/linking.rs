@@ -73,6 +73,18 @@ impl Editor {
         Some(LinkAsk { range: from..to, words: was.clone(), was, href: String::new(), editing: false })
     }
 
+    /// The link the selection is in, by where its address stands in the text: none of
+    /// it where the link has no address written out, as one by name.
+    pub(super) fn link_address(&self) -> Option<Option<std::ops::Range<usize>>> {
+        let (a, b) = self.sel.range();
+        let (from, to) = (self.doc.offset_of(a), self.doc.offset_of(b));
+        let text = self.doc.text();
+        self.analysis.spans.iter().filter(|s| s.range.start <= from && to <= s.range.end).find_map(|s| match &s.kind {
+            SpanKind::Link(url) => Some(text.get(s.range.clone()).filter(|_| !url.is_empty()).and_then(|own| own.rfind(url.as_str())).map(|at| s.range.start + at..s.range.start + at + url.len())),
+            _ => None,
+        })
+    }
+
     /// Its answer, one step of undo, the caret after it.
     pub fn put_link(&mut self, ask: &LinkAsk, words: &str, href: &str, cx: &mut Context<Self>) {
         if self.locked() {

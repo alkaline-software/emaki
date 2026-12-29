@@ -213,6 +213,12 @@ pub fn parents_of(_pids: &[i32]) -> HashMap<i32, Parent> {
     HashMap::new()
 }
 
+/// Whether a process is one this one started and has not let go of.
+#[cfg(unix)]
+pub(crate) fn is_child(pid: i32) -> bool {
+    parent_and_name(pid).is_some_and(|(parent, _)| parent == std::process::id() as i32)
+}
+
 /// A process's parent and its name (the name it was started by, a link's
 /// own), or None when it is gone.
 #[cfg(target_os = "macos")]

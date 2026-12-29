@@ -307,14 +307,14 @@ pub(crate) struct Block {
 }
 
 #[derive(Debug)]
-enum Node {
+pub(crate) enum Node {
     Text(String),
     Element { name: String, raw: String, kids: Vec<Node> },
 }
 
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 const DROPPED: &[&str] = &["script", "style", "head", "title", "iframe", "object", "embed", "video", "audio", "svg", "canvas", "noscript", "template", "form", "select", "textarea", "button"];
-const BLOCKS: &[&str] = &["address", "article", "aside", "blockquote", "center", "dd", "details", "div", "dl", "dt", "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "ul"];
+pub(crate) const BLOCKS: &[&str] = &["address", "article", "aside", "blockquote", "center", "dd", "details", "div", "dl", "dt", "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "ul"];
 
 /// The tags an opening tag closes where one was left open: `<li>` after
 /// `<li>`, as a page writes them.
@@ -332,7 +332,7 @@ fn closes(open: &str, coming: &str) -> bool {
 
 /// The tree of a block, as forgiving as a browser: a tag left open ends
 /// with what holds it, and a closing tag with no opening one is passed by.
-fn tree(src: &str) -> Vec<Node> {
+pub(crate) fn tree(src: &str) -> Vec<Node> {
     let mut stack: Vec<(String, String, Vec<Node>)> = vec![(String::new(), String::new(), Vec::new())];
     fn fold(stack: &mut Vec<(String, String, Vec<Node>)>) {
         if let Some((name, raw, kids)) = stack.pop() {

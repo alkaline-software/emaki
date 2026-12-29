@@ -437,7 +437,16 @@ impl Editor {
     /// with the caret where its address goes; with neither, an empty one
     /// with the caret where its words go.
     fn link_here(&mut self, cx: &mut Context<Self>) {
-        if self.in_cell() {
+        // Code has no links, and nor does what stands apart from the words.
+        if self.code_line(self.sel.head.line).is_some() {
+            return;
+        }
+        // In one already it is its address that is asked for.
+        if let Some(at) = self.link_address() {
+            if let Some(at) = at {
+                self.sel = Sel { anchor: self.doc.pos_of(at.start), head: self.doc.pos_of(at.end) };
+                self.after_move(cx);
+            }
             return;
         }
         let (mut a, mut b) = self.sel.range();

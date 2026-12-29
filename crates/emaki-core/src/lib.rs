@@ -13,6 +13,7 @@ pub use file_core::{check, doc_edit, format, formatters, process, web};
 pub mod adapters;
 pub mod agents;
 pub mod archive;
+pub mod brief;
 pub mod browse;
 pub mod build;
 pub mod cli;

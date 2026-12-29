@@ -561,7 +561,7 @@ impl Workbench {
             let key = key.clone();
             this.usage_row(&format!("usage-session-{ix}"), cx)
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.open_and_focus(&key, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_shown(&key, window, cx)))
                 .child(agent_glyph(r.agent, px(15.), theme.muted_foreground.opacity(0.75), false))
                 .child(beside_words(h_flex().flex_1().min_w_0().gap(px(8.)), 20., div().min_w_0().truncate().text_size(px(14.)).when(this.unnamed(r), |d| d.italic()).child(r.title.clone()), several.then(|| div().max_w(relative(0.4)).truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(this.label(&r.project()))), 1.))
                 .child(this.usage_ends(format!("usage-session-{ix}"), s, 1, true, &theme))

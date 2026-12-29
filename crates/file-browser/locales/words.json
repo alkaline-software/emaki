@@ -395,6 +395,15 @@
   "de": "Größe",
   "es": "Tamaño"
  },
+ "Sort By": {
+  "zh-Hans": "排序方式",
+  "zh-Hant": "排序方式",
+  "ja": "並べ替え",
+  "ko": "정렬 기준",
+  "fr": "Trier par",
+  "de": "Sortieren nach",
+  "es": "Ordenar por"
+ },
  "The folders could not be read": {
   "zh-Hans": "无法读取文件夹",
   "zh-Hant": "無法讀取資料夾",

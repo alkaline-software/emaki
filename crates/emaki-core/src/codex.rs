@@ -780,6 +780,7 @@ impl CodexDriver {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|e| DriverError(format!("could not start codex: {e}")))?;
+        crate::brief::note(&child);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         #[cfg_attr(not(unix), allow(unused_mut))]

@@ -2,6 +2,7 @@ a-large-small
 adjustments-horizontal
 app-window
 archive
+arrow-back-up
 arrow-down
 arrow-left
 arrow-right

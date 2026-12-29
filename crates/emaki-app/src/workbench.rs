@@ -49,11 +49,20 @@ use crate::i18n::{count, phrase, t, tf};
 use emaki_core::update::{self, UpdateState};
 
 mod away;
+mod drafts;
 mod export_talk;
+mod finding;
 mod folder_home;
 mod notice;
 mod probe;
+mod quitting;
+pub(crate) use quitting::anything_runs;
+mod recall;
+mod searching;
 mod settings;
+mod showing;
+mod sizing;
+pub(crate) use sizing::{resized, talk};
 pub(crate) use settings::typed_look;
 mod tray;
 mod usage_page;
@@ -1202,9 +1211,6 @@ fn sheet(id: &'static str, el: Option<impl IntoElement>) -> gpui::Leaving {
 /// How long a step to another picture in the lightbox takes.
 const LIGHTBOX_STEP: Duration = Duration::from_millis(200);
 
-/// No less than the find bar's height: what its opening runs up to.
-const FIND_BAR_MOST: f32 = 64.;
-
 /// How long a fold in the conversation takes to open or shut, and a
 /// session's row in the sidebar to come or go.
 /// The height of a hairline between the sidebar's blocks, with its air.
@@ -1544,7 +1550,10 @@ pub struct Detail {
     pub body_scrolls: HashMap<(usize, usize), BodyScroll>,
     /// Everything in the session lowered for the find bar, built as the bar
     /// opens and dropped at the first reload after it closed.
-    pub find: Option<Rc<FindIndex>>,
+    pub find: Option<Arc<FindIndex>>,
+    /// The cards whose texts show whole, cut nowhere: a match past the cut
+    /// was gone to.
+    pub whole_bodies: HashSet<(usize, usize)>,
     /// The outline's entries, made when the panel first draws them.
     pub outline: emaki_core::outline::Outline,
     /// How tall the pieces of its long rounds are (`stretch`), by round.
@@ -1573,6 +1582,9 @@ pub struct UpdateView {
     /// Bytes fetched and the total, while an installer downloads.
     pub progress: Option<(u64, Option<u64>)>,
     pub installing: bool,
+    /// Here, and waiting for this many sessions at work to be done.
+    pub fetched: Option<PathBuf>,
+    pub waits: usize,
     pub install_error: String,
     /// Where the line beside "Updates" is in its time (`settings_panel::Said`);
     /// `New` again at each new answer.
@@ -1671,7 +1683,7 @@ const TABS_EASE: f32 = 0.07;
 /// A file waiting in the composer. Images go to a driver as content blocks
 /// so the model sees the picture; everything else, and everything on the
 /// inbox channel, is named by path so Claude can read it with its own tools.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     pub path: PathBuf,
     pub name: String,
@@ -1689,13 +1701,6 @@ impl Attachment {
         crate::pictures::is_picture(&self.name)
     }
 }
-
-/// What was left typed in each composer when the window closed, for the
-/// window opened next: the app runs on with no window, and a draft is
-/// lost at Quit and not before.
-pub(crate) struct KeptDrafts(HashMap<String, (String, Vec<Attachment>)>);
-
-impl Global for KeptDrafts {}
 
 /// A picture read back out of a transcript, with its size when the header
 /// gave one.
@@ -1871,6 +1876,13 @@ pub struct Workbench {
     rows_at: std::cell::RefCell<HashMap<String, f32>>,
     page_proj_drawn: std::cell::RefCell<Vec<(String, Vec<String>)>>,
     manage_ask: Option<(ManageDo, u32)>,
+    /// Asked before a quit that stops sessions at work, and whether it was
+    /// answered yes (`quitting.rs`).
+    quit_ask: Option<quitting::QuitAsk>,
+    quit_sure: bool,
+    quit_due: bool,
+    quit_focus: FocusHandle,
+    quit_keys: Option<FocusHandle>,
     manage_busy: bool,
     manage_said: Option<String>,
     /// Where the header was last drawn, to know when it has been
@@ -2003,6 +2015,8 @@ pub struct Workbench {
     /// not looking at, by `draft_key`: every session has a composer of
     /// its own.
     drafts: HashMap<String, (String, Vec<Attachment>)>,
+    /// What of them is on the disk (`drafts.rs`).
+    composers: drafts::Drafts,
     /// The sidebar's folders that show their sessions; none until the
     /// person opens or closes one (`folder_open`).
     folders_open: Option<HashSet<String>>,
@@ -2011,6 +2025,13 @@ pub struct Workbench {
     /// both kept past a launch.
     folders_live: HashSet<String>,
     folders_auto: HashSet<String>,
+    /// The folders have been gone over once since the window opened
+    /// (`showing.rs`).
+    folders_synced: bool,
+    /// The session whose row the sidebar brings into view, until when.
+    side_reveal: Option<(String, Instant)>,
+    /// A session opened before the lists had it: its folder opens with it.
+    side_open_due: Option<String>,
     /// The right-click menu showing, if one is.
     menu: Option<Menu>,
     /// The menu just put away, and when: drawn while it fades.
@@ -2192,13 +2213,46 @@ pub struct Workbench {
     /// Whose new sessions the New sessions section is showing.
     pub(crate) settings_agent: AgentId,
     pub search_results: Option<Results>,
+    /// The result marked in the search, which ↑ and ↓ move and Return opens.
+    search_at: usize,
+    /// Return came before the answer to what was typed: it is opened with it.
+    search_enter: bool,
+    /// What had the keyboard before the search, and before the lightbox: it
+    /// has it back as they close.
+    search_from: Option<FocusHandle>,
+    lightbox_keys: Option<FocusHandle>,
+    lightbox_back: bool,
     search_task: Option<Task<()>>,
     /// Find inside the conversation showing (⌘F): the field, whether the
     /// bar is up, every hit in reading order and the one the bar is on.
     pub find_input: Entity<InputState>,
     pub find_open: bool,
+    /// The words are being looked for: from a letter or Return on, and not
+    /// from ⌘F, which leaves the words of the last find selected.
+    find_live: bool,
+    /// The words as last looked for.
+    find_words: String,
     pub find_hits: Vec<Hit>,
-    pub find_at: usize,
+    /// About how far down the conversation each stands, and each round.
+    find_places: (Vec<f32>, Vec<f32>),
+    /// The match the bar is on; none while the reader has not been taken to
+    /// one.
+    pub find_at: Option<usize>,
+    /// The find goes up from match to match (`finding.rs`, `begins`).
+    find_up: bool,
+    /// What the conversation's texts light (`found.rs`).
+    pub(crate) finds: crate::found::Finds,
+    /// The reader's place while ⌘+ and ⌘− change the words' size.
+    pub(crate) size_hold: sizing::Hold,
+    find_task: Option<Task<()>>,
+    find_then: Option<finding::Then>,
+    /// Which match is the first is chosen once those in sight are painted.
+    find_choose: bool,
+    /// Where the reader was when the bar was opened, or has scrolled to
+    /// since, which the first match is measured from.
+    find_from: finding::FindFrom,
+    /// The way to the match just gone to, until it is in sight at rest.
+    find_way: Option<finding::FindWay>,
     /// Once the session being opened has loaded, land on the first hit at
     /// or after this round: how a hit in the search palette opens on its
     /// match.
@@ -2419,6 +2473,8 @@ pub struct Workbench {
     /// The last message sent from here, with the tab it went to and what
     /// was attached, so a stopped turn can hand it back whole.
     last_sent: Option<(String, String, Vec<Attachment>)>,
+    /// The message of before the composer holds (`recall.rs`).
+    recall: Option<recall::Recall>,
     /// When that was, in Unix seconds.
     sent_at: f64,
     /// The command last typed from here into the CLI of the session
@@ -2472,6 +2528,8 @@ pub struct Workbench {
     /// other.
     issues: Vec<emaki_core::check::Issue>,
     issues_for: String,
+    /// The language they were found in.
+    issues_in: &'static str,
     /// Counts the checks asked for; an answer to an older one is dropped.
     check_serial: u64,
     /// The word the caret stands at the end of is not marked yet: it is
@@ -3140,8 +3198,8 @@ pub struct Workbench {
     /// Where `EMAKI_GO=pointer:<x>:<y>` moves the pointer to.
     /// None a move, Some(0) a click, Some(dy) a scroll of dy points.
     pub(crate) pending_pointer: Vec<(Point<Pixels>, Option<f32>)>,
-    /// The settings window is whose the probe's `real:` steps are.
-    pub(crate) probe_settings: bool,
+    /// Whose window the probe's `real:` steps are for.
+    pub(crate) probe_in: String,
     /// A probe's sideways strokes of the wheel still to send: where, and how far (`wheelx:`).
     pub(crate) pending_sideways: Vec<(Point<Pixels>, f32)>,
     /// A probe's flicks (`flick:`): a gesture begun at the first place
@@ -3414,6 +3472,8 @@ impl Workbench {
             self.sidebar_open = true;
             self.save_ui(true);
         }
+        // What is showing is in view in it.
+        self.side_reveal = self.selected.clone().map(|key| (key, Instant::now() + Duration::from_millis(700)));
     }
 
     fn hide_sidebar(&mut self) {
@@ -4356,15 +4416,16 @@ impl PillText {
     }
 }
 
-/// A writing language as two letters, where its name does not fit.
-fn language_code(key: &str) -> &'static str {
+/// The mark of a language writing is checked in: its flag, and for Automatic
+/// the sign of languages.
+fn writing_flag(key: &str) -> &'static str {
     match key {
-        "en-US" => "US",
-        "en-GB" => "UK",
-        "es" => "ES",
-        "fr" => "FR",
-        "de" => "DE",
-        _ => "",
+        "en-US" => "icons/flags/us.svg",
+        "en-GB" => "icons/flags/gb.svg",
+        "es" => "icons/flags/es.svg",
+        "fr" => "icons/flags/fr.svg",
+        "de" => "icons/flags/de.svg",
+        _ => "icons/language.svg",
     }
 }
 
@@ -4527,7 +4588,8 @@ impl Workbench {
         .detach();
 
         // The window's state outlives it: tabs, page, sidebar, bounds.
-        cx.on_app_quit(|this, _| {
+        cx.on_app_quit(|this, cx| {
+            this.drafts_write(cx);
             this.save_ui(true);
             crate::later::finish();
             async {}
@@ -4556,6 +4618,7 @@ impl Workbench {
                     // with the clock too, not only with what is written.
                     this.note_blue();
                     this.hold_display();
+                    this.update_if_free(false, cx);
                     this.tell_away(cx);
                     let dots = this.dots_now();
                     if dots != this.dots_drawn {
@@ -4672,13 +4735,7 @@ impl Workbench {
         file_view::set_author(&you.name);
         crate::workbench::hear(cx, &search_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.run_search(window, cx),
-            InputEvent::PressEnter { .. } => {
-                if let Some(first) = this.search_results.as_ref().and_then(|r| r.sessions.first()) {
-                    let key = format!("{}:{}", first.agent, first.id);
-                    this.close_search(window, cx);
-                    this.open_session(&key, cx);
-                }
-            }
+            InputEvent::PressEnter { .. } => this.search_go(window, cx),
             _ => {}
         })
         .detach();
@@ -4718,8 +4775,8 @@ impl Workbench {
         })
         .detach();
         crate::workbench::hear(cx, &find_input, window, |this, _, ev: &InputEvent, _window, cx| match ev {
-            InputEvent::Change => this.run_find(cx),
-            InputEvent::PressEnter { shift, .. } => this.find_step(if *shift { -1 } else { 1 }, cx),
+            InputEvent::Change => this.find_typed(cx),
+            InputEvent::PressEnter { shift, .. } => this.find_on(*shift, cx),
             _ => {}
         })
         .detach();
@@ -4850,7 +4907,7 @@ impl Workbench {
                             let _ = this.update(cx, |w, cx| {
                                 let at = w.composer.read(cx).input_bounds().origin;
                                 if let Some(issue) = w.issues.first() {
-                                    let items = Self::issue_items(issue, &w.issues_for, &w.cfg.app.writing_language);
+                                    let items = Self::issue_items(issue, &w.issues_for, w.issues_in);
                                     w.open_menu(at, items, cx);
                                 }
                             });
@@ -5068,6 +5125,11 @@ impl Workbench {
             rows_at: Default::default(),
             page_proj_drawn: std::cell::RefCell::new(Vec::new()),
             manage_ask: None,
+            quit_ask: None,
+            quit_sure: false,
+            quit_due: false,
+            quit_focus: cx.focus_handle(),
+            quit_keys: None,
             manage_busy: false,
             manage_said: None,
             manage_y: Rc::new(std::cell::Cell::new(None)),
@@ -5134,12 +5196,16 @@ impl Workbench {
             load_task: None,
             composer,
             attachments: Vec::new(),
-            drafts: cx.try_global::<KeptDrafts>().map(|kept| kept.0.clone()).unwrap_or_default(),
+            drafts: HashMap::new(),
+            composers: Default::default(),
             folders_open: ui.folders_open.clone().map(|f| f.into_iter().collect()),
             folder_anim: HashMap::new(),
             folder_serial: 0,
             folders_live: ui.folders_live.iter().cloned().collect(),
             folders_auto: ui.folders_auto.iter().cloned().collect(),
+            folders_synced: false,
+            side_reveal: None,
+            side_open_due: None,
             menu: None,
             menu_gone: None,
             pick: None,
@@ -5222,11 +5288,27 @@ impl Workbench {
             worded: u32::MAX,
             settings_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
             search_results: None,
+            search_at: 0,
+            search_enter: false,
+            search_from: None,
+            lightbox_keys: None,
+            lightbox_back: false,
             search_task: None,
             find_input,
             find_open: startup_find.is_some(),
+            find_live: startup_find.is_some(),
+            find_words: String::new(),
             find_hits: Vec::new(),
-            find_at: 0,
+            find_places: Default::default(),
+            find_at: None,
+            find_up: false,
+            finds: Default::default(),
+            size_hold: Default::default(),
+            find_task: None,
+            find_then: None,
+            find_choose: false,
+            find_from: Default::default(),
+            find_way: None,
             find_pending: startup_find.map(|_| 0),
             permissions: Vec::new(),
             picks: HashMap::new(),
@@ -5322,6 +5404,7 @@ impl Workbench {
             limits_read: now_secs(),
             ctx_watch_until: 0.0,
             last_sent: None,
+            recall: None,
             sent_at: 0.,
             asked_there: None,
             outgoing: HashMap::new(),
@@ -5338,6 +5421,7 @@ impl Workbench {
             inputs_due: None,
             issues: Vec::new(),
             issues_for: String::new(),
+            issues_in: emaki_core::check::AUTO.0,
             check_serial: 0,
             check_at_caret: true,
             last_text: String::new(),
@@ -5542,7 +5626,7 @@ impl Workbench {
             pending_press: Vec::new(),
             pending_native: Vec::new(),
             pending_pointer: Vec::new(),
-            probe_settings: false,
+            probe_in: String::new(),
             pending_sideways: Vec::new(),
             pending_flick: Vec::new(),
             pending_drag: Vec::new(),
@@ -5874,6 +5958,7 @@ impl Workbench {
                     }
                 }
                 self.refs = refs;
+                self.drafts_settle(cx);
                 self.usage_sessions();
                 // The repositories Pull All Repos is for are worked out
                 // again at the next tick.
@@ -5891,7 +5976,7 @@ impl Workbench {
                     if self.pending_select.as_ref() == Some(&old) {
                         self.pending_select = Some(new.clone());
                     }
-                    if self.carry_tab(&old, &new) && self.page == Page::Session {
+                    if self.carry_tab(&old, &new, cx) && self.page == Page::Session {
                         self.open_session(&new, cx);
                     }
                     self.save_ui(true);
@@ -5914,6 +5999,8 @@ impl Workbench {
                 self.settle_stop(cx);
                 self.note_blue();
                 self.hold_display();
+                self.update_if_free(false, cx);
+                self.quit_if_due(cx);
                 self.tell_away(cx);
                 if let Some(prefix) = self.startup_open.take() {
                     if let Some(r) = self.refs.iter().find(|r| r.session_id.starts_with(&prefix)) {
@@ -6535,6 +6622,7 @@ impl Workbench {
                 self.update.error = e;
             }
             UpdateEvent::Downloading { done, total } => self.update.progress = Some((done, total)),
+            UpdateEvent::Fetched(file) => self.update_fetched(file, cx),
             UpdateEvent::Installing => self.update.progress = None,
             UpdateEvent::Relaunch => {
                 // The new app is in place and starts once this one has
@@ -6543,6 +6631,8 @@ impl Workbench {
                 cx.quit();
             }
             UpdateEvent::InstallFailed(e) => {
+                // What it would have stopped is asked about again.
+                self.quit_sure = false;
                 self.update.installing = false;
                 self.update.progress = None;
                 self.update.install_error = e;
@@ -6895,7 +6985,7 @@ impl Workbench {
             *t = new.clone();
         }
         // What is typed in its composer meanwhile, and its panels.
-        self.carry_tab(&old, &new);
+        self.carry_tab(&old, &new, cx);
         for key in [&mut self.selected, &mut self.pending_select].into_iter().flatten().filter(|k| **k == old) {
             *key = new.clone();
         }
@@ -6996,7 +7086,7 @@ impl Workbench {
         if self.pending_select.as_ref() == Some(&old) {
             self.pending_select = Some(new.clone());
         }
-        if self.carry_tab(&old, &new) {
+        if self.carry_tab(&old, &new, cx) {
             self.come_back = None;
             if self.page == Page::Session {
                 self.open_session(&new, cx);
@@ -7013,12 +7103,13 @@ impl Workbench {
     /// when the old one was. Says whether it was. Left under the old key,
     /// the terminal panel, the CLI layout and the outline shut at
     /// `/clear`, and the draft was lost.
-    fn carry_tab(&mut self, old: &str, new: &str) -> bool {
+    fn carry_tab(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> bool {
         if let Some(view) = self.tab_views.remove(old) {
             self.tab_views.entry(new.to_string()).or_insert(view);
         }
         if let Some(kept) = self.drafts.remove(old) {
             self.drafts.entry(new.to_string()).or_insert(kept);
+            self.drafts_soon(cx);
         }
         if self.draft_of.as_deref() == Some(old) {
             self.draft_of = Some(new.to_string());
@@ -7256,7 +7347,8 @@ impl Workbench {
     }
 
     pub fn open_session(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.tabs.iter().any(|t| t == key) {
+        let new = !self.tabs.iter().any(|t| t == key);
+        if new {
             self.tabs.push(key.to_string());
         }
         self.tab_view_switch(key);
@@ -7313,6 +7405,7 @@ impl Workbench {
         } else {
             self.pending_select = Some(key.to_string());
         }
+        self.side_show(key, new, cx);
         cx.notify();
     }
 
@@ -7611,6 +7704,11 @@ impl Workbench {
             // An update to `version` begins as the settings' button begins
             // one, whatever the release says (with `EMAKI_UPDATE_FEED` on
             // Windows, from a feed of one's own).
+            Some(t) if t.starts_with("updatefetched:") => {
+                self.update.available = Some("9.9.9".into());
+                self.update.installing = true;
+                self.update_fetched(PathBuf::from(&t["updatefetched:".len()..]), cx);
+            }
             Some(t) if t.starts_with("updatefound:") => {
                 self.update.available = Some(t["updatefound:".len()..].to_string());
                 cx.notify();
@@ -8252,6 +8350,7 @@ impl Workbench {
             || self.file_ask.is_some()
             || self.discard_ask.is_some()
             || self.manage_ask.is_some()
+            || self.quit_ask.is_some()
             || self.open_ask.is_some()
             || self.menu.is_some()
             || self.menu_gone.as_ref().is_some_and(|(_, at)| at.elapsed() < MENU_OUT)
@@ -8411,6 +8510,10 @@ impl Workbench {
         // folds away where it is.
         if let Some(draft) = self.begun.iter().find(|d| key_of(d) == key && !self.begun_sent.contains(&d.session_id)).cloned() {
             let id = draft.session_id.clone();
+            // Something typed in it is had back with it (`reopen_tab`).
+            if self.draft_closed(&draft, cx) {
+                self.closed_tabs.push(key.to_string());
+            }
             self.modes_picked.forget(&id);
             self.begun.retain(|d| d.session_id != id);
             self.refs.retain(|r| r.session_id != id);
@@ -8451,6 +8554,7 @@ impl Workbench {
     /// since, or that has a tab again, is passed over.
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         while let Some(key) = self.closed_tabs.pop() {
+            self.draft_reopened(&key, cx);
             if !self.tabs.contains(&key) && self.refs.iter().any(|r| is_key(r, &key)) {
                 self.open_session(&key, cx);
                 return;
@@ -8512,10 +8616,11 @@ impl Workbench {
             agy_modes: self.hub.modes_left(),
             pi_next: self.pi_next.clone(),
             page: page.into(),
-            // A session begun here with nothing sent is not kept: there
-            // is nothing on disk for its tab to come back to.
-            tabs: self.tabs.iter().filter(|t| !self.unwritten(t)).cloned().collect(),
-            active: self.selected.clone().filter(|_| self.page == Page::Session).filter(|k| !self.unwritten(k)),
+            // A session begun here with nothing sent is kept while words
+            // are typed in it: else there is nothing on disk for its tab
+            // to come back to.
+            tabs: self.tabs.iter().filter(|t| !self.unwritten(t) || self.draft_kept(t)).cloned().collect(),
+            active: self.selected.clone().filter(|_| self.page == Page::Session).filter(|k| !self.unwritten(k) || self.draft_kept(k)),
             folders_open: self.folders_open.as_ref().map(|f| {
                 let mut v: Vec<String> = f.iter().cloned().collect();
                 v.sort();
@@ -8526,6 +8631,8 @@ impl Workbench {
             pinned: self.pinned.clone(),
             hidden: self.hidden.clone(),
             panel_places: browser.places,
+            panel_order: browser.order,
+            panel_given: browser.given,
             panel_cols: browser.columns,
             panel_view: browser.view,
             side_place: self.side_place.clone().filter(|id| id != ADD_PLACE),
@@ -8544,13 +8651,15 @@ impl Workbench {
         if crate::beside::folder().as_ref() == Some(&folder) {
             return;
         }
+        self.keep_composers(cx);
         self.save_ui(true);
         crate::beside::set_folder(folder.clone());
         let ui = UiState::load();
         self.tabs = ui.tabs;
-        self.closed_tabs.clear();
         self.begun.clear();
         self.begun_sent.clear();
+        crate::later::finish();
+        self.drafts_take(drafts::read());
         self.selected = None;
         self.last_session = ui.active;
         self.detail = None;
@@ -9010,6 +9119,7 @@ impl Workbench {
                     open_explanations: HashSet::new(),
                     body_scrolls: HashMap::new(),
                     find: None,
+                    whole_bodies: HashSet::new(),
                     outline: Default::default(),
                     stretches: HashMap::new(),
                     seen,
@@ -9450,6 +9560,7 @@ impl Workbench {
     fn pick_begun_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         let Some(r) = self.begun_showing() else { return };
         self.modes_picked.pick(r.agent, &r.session_id, mode);
+        self.drafts_soon(cx);
         cx.notify();
     }
 
@@ -9691,9 +9802,6 @@ impl Workbench {
                         Some(a) => agent_mark(a, seg_text + px(1.5), crate::look::reached(SharedString::from(format!("{control}-{key}")), active), &theme),
                         None => Icon::default().path(turned(&format!("{control}-{key}"), icon, active)).with_size(seg_text + px(1.5)),
                     }))
-                    // A language has its flag before its name, in its
-                    // own colors.
-                    .when_some(flag_of(control, key), |d, flag| d.gap(px(6.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
                     // A terminal's cursor is drawn as it stands there.
                     .when(control == "term-cursor", |d| {
                         let ink = ink(SharedString::from(format!("{control}-{key}")), active, theme.muted_foreground, theme.foreground);
@@ -9729,167 +9837,6 @@ impl Workbench {
 
     // -- find in the conversation ------------------------------------------
 
-    /// ⌘F: put the find bar over the conversation showing, with the caret
-    /// in it. Nothing to find in on any other page.
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Session {
-            return;
-        }
-        // With the keyboard in the file shown beside it, the find is that
-        // file's.
-        if self.file_find(window, cx) {
-            return;
-        }
-        self.find_open = true;
-        self.find_ready(cx);
-        self.find_input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.run_find(cx);
-    }
-
-    /// What the find bar scans, made off the window's thread as the bar
-    /// opens: of a long session it is a tenth of a second's work.
-    fn find_ready(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.detail.as_ref().filter(|d| d.find.is_none()) else { return };
-        let (key, rounds) = (d.key.clone(), d.session.rounds.clone());
-        let made = cx.background_spawn(async move { FindIndex::of(&rounds, None) });
-        cx.spawn(async move |this, cx| {
-            let made = made.await;
-            let _ = this.update(cx, |this, _| {
-                if let Some(d) = this.detail.as_mut().filter(|d| d.key == key && d.find.is_none()) {
-                    d.find = Some(Rc::new(made));
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find_open = false;
-        self.find_hits.clear();
-        self.find_at = 0;
-        self.focus_composer(window, cx);
-        cx.notify();
-    }
-
-    /// Open a session on a match from the search palette: the query goes
-    /// into the find bar and the first hit in `round` (numbered from one,
-    /// as the index numbers them) is the one the bar lands on once the
-    /// session has loaded.
-    fn open_with_find(&mut self, key: &str, query: &str, round: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.find_input.update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
-        self.find_open = true;
-        self.find_pending = round.map(|r| r.saturating_sub(1));
-        self.open_session(key, cx);
-        self.find_input.update(cx, |s, cx| s.focus(window, cx));
-    }
-
-    /// The session just loaded (or reloaded): keep the find bar's answer
-    /// current without moving the reader, unless a palette hit asked to.
-    fn after_detail_loaded(&mut self, cx: &mut Context<Self>) {
-        if !self.find_open {
-            return;
-        }
-        self.compute_hits(cx);
-        if let Some(round) = self.find_pending.take() {
-            if let Some(i) = self.find_hits.iter().position(|h| h.round >= round) {
-                self.find_at = i;
-            }
-            self.reveal_current(cx);
-        }
-    }
-
-    /// Scan the session for the query, keeping the current hit where it
-    /// was when it still exists.
-    fn compute_hits(&mut self, cx: &mut Context<Self>) {
-        let q = self.find_input.read(cx).value().to_string();
-        let Some(d) = self.detail.as_mut() else {
-            self.find_hits.clear();
-            return;
-        };
-        if q.trim().is_empty() {
-            self.find_hits.clear();
-            self.find_at = 0;
-            return;
-        }
-        if !d.find.as_ref().is_some_and(|f| f.is_of(&d.session.rounds)) {
-            d.find = Some(Rc::new(FindIndex::of(&d.session.rounds, d.find.as_deref())));
-        }
-        let idx = d.find.clone().unwrap();
-        let was = self.find_hits.get(self.find_at).copied();
-        self.find_hits = idx.find(&q);
-        self.find_at = was.and_then(|w| self.find_hits.iter().position(|h| *h == w)).unwrap_or(0).min(self.find_hits.len().saturating_sub(1));
-    }
-
-    /// The query changed: scan again and land on the first hit at or after
-    /// the round in view, so typing takes the reader to the nearest match.
-    fn run_find(&mut self, cx: &mut Context<Self>) {
-        self.compute_hits(cx);
-        let top = self.detail.as_ref().map(|d| d.list.logical_scroll_top().item_ix).unwrap_or(0);
-        self.find_at = self.find_hits.iter().position(|h| h.round >= top).unwrap_or(0);
-        if self.find_hits.is_empty() {
-            cx.notify();
-        } else {
-            self.reveal_current(cx);
-        }
-    }
-
-    /// ↩ / ⌘G forward, ⇧↩ / ⌘⇧G back, wrapping at either end.
-    fn find_step(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let n = self.find_hits.len() as i64;
-        if n == 0 {
-            return;
-        }
-        self.find_at = (self.find_at as i64 + delta).rem_euclid(n) as usize;
-        self.reveal_current(cx);
-    }
-
-    /// Scroll the current hit's round into view and unfold whatever hides
-    /// the item: a tool card, a thought, a folded run of tool calls.
-    fn reveal_current(&mut self, cx: &mut Context<Self>) {
-        let Some(h) = self.find_hits.get(self.find_at).copied() else { return };
-        if let Some(d) = self.detail.as_mut() {
-            if let Some(jx) = h.item {
-                if let Some(rnd) = d.session.rounds.get(h.round) {
-                    match rnd.items.get(jx) {
-                        Some(emaki_core::model::Item::Tool(_)) => {
-                            d.open_tools.insert((h.round, jx));
-                        }
-                        Some(emaki_core::model::Item::Thinking { .. }) => {
-                            d.open_thoughts.insert((h.round, jx));
-                        }
-                        _ => {}
-                    }
-                    if let Some(start) = crate::transcript::run_start(rnd, jx, self.cfg.app.fold_runs) {
-                        d.open_runs.insert((h.round, start));
-                    }
-                }
-            }
-            d.list.scroll_to(ListOffset { item_ix: h.round, offset_in_item: px(0.) });
-        }
-        // From the round's head down to the match, where it is further than
-        // the view is tall.
-        if let Some(jx) = h.item {
-            self.reveal_now((crate::transcript::FOUND, h.round, jx));
-        }
-        cx.notify();
-    }
-
-    /// How the transcript should draw a prompt (`item` is `None`) or an
-    /// item: 0 plain, 1 a hit, 2 the hit the find bar is on.
-    pub(crate) fn find_mark(&self, round: usize, item: Option<usize>) -> u8 {
-        if !self.find_open || self.find_hits.is_empty() {
-            return 0;
-        }
-        let here = Hit { round, item };
-        if self.find_hits.get(self.find_at) == Some(&here) {
-            return 2;
-        }
-        if self.find_hits.iter().any(|h| *h == here) { 1 } else { 0 }
-    }
-
     /// The find bar: the field, "n of m", up, down, close. It sits between
     /// the title strip and the conversation, in the reading column.
     fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9897,17 +9844,23 @@ impl Workbench {
         let focus = self.find_input.read(cx).focus_handle(cx);
         let value = self.find_input.read(cx).value().to_string();
         let n = self.find_hits.len();
-        let empty = value.trim().is_empty();
-        let count = if empty {
-            String::new()
-        } else if n == 0 {
-            t("no matches").into()
-        } else {
-            tf("{n} of {total}", &[("n", &(self.find_at + 1)), ("total", &n)])
+        // What is said is of words looked for: those left from the last find
+        // are not yet, and an answer on its way is no answer of none.
+        let none = self.find_live && self.find_task.is_none() && n == 0 && !value.trim().is_empty();
+        let said = match self.find_at {
+            _ if none => t("no matches").into(),
+            _ if n == 0 => String::new(),
+            Some(at) => tf("{n} of {total}", &[("n", &(at + 1)), ("total", &n)]),
+            None => count(n, "{n} match", "{n} matches"),
         };
-        h_flex().w_full().justify_center().px(px(24.)).py(px(8.)).child(
+        // Over the bar the page's words are under its ground: a line's foot
+        // showed between it and the strip.
+        let over = div().absolute().left_0().right_0().top(px(-8.)).h(px(26.)).bg(theme.background);
+        h_flex().w_full().justify_center().px(px(24.)).py(px(8.)).child(div().relative().w_full().max_w(CONTENT_W).child(over).child(
             h_flex()
                 .id("find-bar")
+                .relative()
+                .occlude()
                 .key_context(FIND_CONTEXT)
                 .w_full()
                 .max_w(CONTENT_W)
@@ -9933,51 +9886,11 @@ impl Workbench {
                         .text_size(px(13.))
                         .child(Input::new(&self.find_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.find_input, false, cx))),
                 )
-                .child(div().text_size(px(11.5)).flex_shrink_0().text_color(if n == 0 && !empty { theme.danger } else { theme.muted_foreground }).child(count))
-                .child(icon_button("find-prev", IconName::ChevronUp, t("Previous (⇧↩, ⌘⇧G)"), cx, |this, _, cx| this.find_step(-1, cx)))
-                .child(icon_button("find-next", IconName::ChevronDown, t("Next (↩, ⌘G)"), cx, |this, _, cx| this.find_step(1, cx)))
+                .child(div().text_size(px(11.5)).flex_shrink_0().text_color(if none { theme.danger } else { theme.muted_foreground }).child(said))
+                .child(icon_button("find-prev", IconName::ChevronUp, if self.find_up { t("Previous (↩, ⌘G)") } else { t("Previous (⇧↩, ⌘⇧G)") }, cx, |this, _, cx| this.find_turn(true, cx)))
+                .child(icon_button("find-next", IconName::ChevronDown, if self.find_up { t("Next (⇧↩, ⌘⇧G)") } else { t("Next (↩, ⌘G)") }, cx, |this, _, cx| this.find_turn(false, cx)))
                 .child(icon_button("find-close", IconName::Close, t("Close (esc)"), cx, |this, window, cx| this.close_find(window, cx))),
-        )
-    }
-
-    // -- search ------------------------------------------------------------
-
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // It finds in every project's sessions, and a panel beside
-        // another app has one's.
-        if crate::beside::on() {
-            return;
-        }
-        self.search_open = true;
-        self.search_input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-    }
-
-    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn run_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let q = self.search_input.read(cx).value().to_string();
-        if q.trim().is_empty() {
-            self.search_results = None;
-            cx.notify();
-            return;
-        }
-        let hub = Arc::clone(&self.hub);
-        let task = cx.background_spawn(async move { hub.search(&q) });
-        self.search_task = Some(cx.spawn(async move |this, cx| {
-            let res = task.await;
-            this.update(cx, |this, cx| {
-                let mut res = res;
-                res.sessions.retain(|s| !this.trash.contains_key(&format!("{}:{}", s.agent, s.id)));
-                this.search_results = Some(res);
-                cx.notify();
-            })
-            .ok();
-        }));
+        ))
     }
 
     // -- composer ------------------------------------------------------------
@@ -10313,11 +10226,20 @@ impl Workbench {
             // The system's, then under a line each language by its flag
             // and letters, as Kotoba's list has them.
             PickFor::Language => {
-                let system = PickRow::plain("system".into(), crate::i18n::t("System").into(), String::new());
+                let system = PickRow { icon: Some(("icons/globe.svg", None)), ..PickRow::plain("system".into(), crate::i18n::t("System").into(), String::new()) };
                 let rows = std::iter::once(system)
                     .chain(crate::i18n::CHOICES.iter().enumerate().map(|(ix, (code, flag, letters))| PickRow { rule: ix == 0, flag: Some(*flag), ..PickRow::plain(code.to_string(), letters.to_string(), String::new()) }))
                     .collect();
                 (rows, self.cfg.app.language.clone())
+            }
+            // Told from the text, then under a line each language by its flag.
+            PickFor::Writing => {
+                use emaki_core::check;
+                let row = |(ix, (key, name)): (usize, (&str, &'static str))| {
+                    let row = PickRow::plain(key.to_string(), t(name).into(), String::new());
+                    if ix == 0 { PickRow { icon: Some((writing_flag(key), None)), ..row } } else { PickRow { rule: ix == 1, flag: Some(writing_flag(key)), ..row } }
+                };
+                (check::choices().enumerate().map(row).collect(), check::choice(&self.cfg.app.check_language).to_string())
             }
             PickFor::DefaultModel => {
                 let model = if self.cfg.driver.default_model.is_empty() { options.default_model.clone() } else { self.cfg.driver.default_model.clone() };
@@ -10422,6 +10344,10 @@ impl Workbench {
             PickFor::PiModel(agent) => self.codex_next_set(agent, Pill::Model, key, cx),
             PickFor::PiEffort(agent) => self.codex_next_set(agent, Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
+            PickFor::Writing => {
+                let key = key.to_string();
+                self.set_writing(move |a| a.check_language = key, cx)
+            }
             PickFor::Place if key == ADD_PLACE => self.open_settings(Some("devices"), cx),
             PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
@@ -10485,12 +10411,13 @@ impl Workbench {
                 .inset_0()
             });
         let dark = theme.mode.is_dark();
+        let flags = menu.rows.iter().any(|r| r.flag.is_some());
         for (ix, PickRow { key, name, detail, tint, mark, rule, flag, icon }) in menu.rows.iter().enumerate() {
             let active = *key == menu.current && !key.is_empty();
             // A row with no key is not one of the choices but the way to
             // another: a line sets it apart, as it does another group.
             if (key.is_empty() || *rule) && ix > 0 {
-                rows = rows.child(div().flex_shrink_0().h(px(1.)).mx(px(6.)).my(px(3.)).bg(theme.border));
+                rows = rows.child(div().flex_shrink_0().h(px(1.)).mx(px(6.)).my(px(3.)).bg(if dark { theme.foreground.opacity(0.14) } else { theme.border }));
             }
             let key = key.clone();
             rows = rows.child(
@@ -10513,7 +10440,12 @@ impl Workbench {
                             .items_center()
                             .when_some(*mark, |d, agent| d.child(agent_mark(agent, px(13.), if active { 1. } else { over(("pick-row", ix)) }, &theme).flex_shrink_0()))
                             .when_some(*flag, |d, flag| d.gap(px(8.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
-                            .when_some(*icon, |d, (icon, tint)| d.gap(px(9.)).child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground))))
+                            .when_some(*icon, |d, (icon, tint)| {
+                                let icon = Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground));
+                                // Among flags it stands in a flag's room, so the
+                                // names are in one column.
+                                if flags { d.gap(px(8.)).child(h_flex().w(px(17.)).flex_shrink_0().justify_center().child(icon)) } else { d.gap(px(9.)).child(icon) }
+                            })
                             // A choice the agent shows in a color wears it
                             // here too.
                             .child(match tint {
@@ -13022,7 +12954,7 @@ impl Workbench {
             }
             // The first composer of the window takes what is there
             // (`EMAKI_TYPE`). With nothing there, what a window closed
-            // before this one left typed here comes back (`KeptDrafts`).
+            // before this one, or the launch before, left typed here comes back (`drafts.rs`).
             None if self.composer.read(cx).value().is_empty() && self.attachments.is_empty() && self.drafts.contains_key(&key) => {}
             None => return,
         }
@@ -13035,21 +12967,6 @@ impl Workbench {
             s.set_cursor_position(gpui_component::input::Position::new(end, col), window, cx);
         });
         self.mark_slash(cx);
-    }
-
-    /// Every composer's words as they stand, the one showing among them,
-    /// put where the next window finds them. Called as the window goes.
-    pub(crate) fn keep_composers(&mut self, cx: &mut Context<Self>) {
-        let mut all = self.drafts.clone();
-        if let Some(key) = self.draft_of.clone() {
-            let text = self.composer.read(cx).value().to_string();
-            if text.trim().is_empty() && self.attachments.is_empty() {
-                all.remove(&key);
-            } else {
-                all.insert(key, (text, self.attachments.clone()));
-            }
-        }
-        cx.set_global(KeptDrafts(all));
     }
 
     /// Escape with nothing to close stops the turn running on the session
@@ -13075,6 +12992,7 @@ impl Workbench {
         self.rail_fly_up()
             || self.open_ask.is_some()
             || self.manage_ask.is_some()
+            || self.quit_ask.is_some()
             || self.discard_ask.is_some()
             || self.file_ask.is_some()
             || self.pick.is_some()
@@ -13092,6 +13010,8 @@ impl Workbench {
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rail_fly_up() {
             self.rail_fly_close(cx);
+        } else if self.quit_ask.is_some() {
+            self.quit_answer(false, window, cx);
         } else if self.open_ask.is_some() {
             self.open_ask = None;
             cx.notify();
@@ -13138,8 +13058,7 @@ impl Workbench {
         } else if self.renaming.is_some() {
             self.close_rename(window, cx);
         } else if self.lightbox.is_some() {
-            self.lightbox = None;
-            cx.notify();
+            self.close_lightbox(cx);
         } else if self.changes.is_some() {
             self.close_changes(cx);
         } else if self.close_talk_export(window, cx) || self.file_escape(window, cx) {
@@ -13173,6 +13092,13 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The lightbox goes, and the keyboard is where it was.
+    fn close_lightbox(&mut self, cx: &mut Context<Self>) {
+        self.lightbox = None;
+        self.lightbox_back = true;
+        cx.notify();
+    }
+
     /// ← and ↑ show the picture before, → and ↓ the one after, among the
     /// pictures the lightbox was opened on. At the first or the last a
     /// key that would go past it does nothing: the set does not go round.
@@ -13197,16 +13123,16 @@ impl Workbench {
         cx.notify();
     }
 
-    /// What a click on an attachment does: a picture opens large here, any
-    /// other file opens in the app the system keeps for it.
-    pub fn preview_attachment(&mut self, title: String, path: Option<PathBuf>, image: Option<ImageSource>, cx: &mut Context<Self>) {
-        match image {
-            Some(source) => self.open_lightbox(Lightbox { title, source, path }, cx),
-            None => {
-                if let Some(p) = path {
-                    crate::sys::open_path(&p);
-                }
-            }
+    /// What a click on an attachment does: a picture that can be drawn opens
+    /// large here, among those it came with, and any other file in the pane
+    /// beside the conversation, as a link to it in a reply does.
+    pub fn preview_attachment(&mut self, title: String, path: Option<PathBuf>, image: Option<ImageSource>, window: &mut Window, cx: &mut Context<Self>) {
+        match (image, path) {
+            (Some(source), path) => self.open_lightbox(Lightbox { title, source, path }, cx),
+            (None, Some(p)) if p.is_file() => self.file_preview(&p, window, cx),
+            // On another computer, or gone.
+            (None, Some(p)) => self.open_link(&p.to_string_lossy(), window, cx),
+            (None, None) => {}
         }
     }
 
@@ -15038,6 +14964,7 @@ impl Workbench {
             // Sessions chosen together and one under another are one
             // lit block, as projects are.
             let lit: Vec<bool> = list.iter().map(|r| self.side_sessions.contains(&key_of(r))).collect();
+            let shows = list.iter().any(|r| self.side_revealing(&key_of(r)));
             for (row_ix, r) in list.into_iter().enumerate() {
                 let key = key_of(&r);
                 self.side_sess_drawn.borrow_mut().push(key.clone());
@@ -15078,6 +15005,7 @@ impl Workbench {
                         .cursor_pointer()
                         // Where the row is, for a rectangle dragged over it.
                         .child(canvas(move |bounds, _, _| at_rows.borrow_mut().push((at_key, bounds, list_kind)), |_, _, _, _| {}).absolute().inset_0())
+                        .when(self.side_revealing(&key), |d| d.child(showing::show_row(if list_kind == SideList::Rest { &self.side_scroll } else { &self.shelf_scroll })))
                         // A click opens the session with the caret in
                         // the composer; a second writes its name here.
                         // ⌘ and a click, or ⇧ and one, chooses it with
@@ -15174,7 +15102,8 @@ impl Workbench {
                 }
                 None => body.into_any_element(),
             });
-            if self.folder_anim.get(&p).is_some_and(|(opening, at, _)| *opening && at.elapsed() < FOLDER_ANIM + FOOT_STAY) {
+            // One opened for a session to be shown goes to that session's row.
+            if !shows && self.folder_anim.get(&p).is_some_and(|(opening, at, _)| *opening && at.elapsed() < FOLDER_ANIM + FOOT_STAY) {
                 scroll = scroll.child(follow_foot(
                     match list_kind {
                         SideList::Rest => &self.side_scroll,
@@ -15641,45 +15570,6 @@ impl Workbench {
     /// own choice, on top of what `sync_folders` opens and closes.
     fn folder_open(&self, project: &str) -> bool {
         self.folders_open.as_ref().is_some_and(|open| open.contains(project))
-    }
-
-    /// A folder with a live session is open without being asked: it
-    /// opens when one of its sessions goes live, and closes again when
-    /// the last of them stops, if it was opened here and the person has
-    /// not touched it since, each in motion as a click does it. A click
-    /// is the person's choice and stays until the folder next goes live
-    /// or quiet. A launch goes on from what was live when the window
-    /// last saw it, so what was open or shut then stands: a session
-    /// still live is no news. Nothing is decided before the first index
-    /// is in, which comes after the registry is read, so what is live is
-    /// known whole.
-    fn sync_folders(&mut self, cx: &mut Context<Self>) {
-        // A folder does not shut over a name being written in it.
-        if self.refs.is_empty() || (self.renaming.is_some() && self.rename_at == RenameAt::Side) {
-            return;
-        }
-        let live: HashSet<String> = self.refs.iter().filter(|r| self.live_color(r, cx).is_some()).map(|r| r.project()).collect();
-        if live == self.folders_live {
-            return;
-        }
-        let open = self.folders_open.get_or_insert_with(HashSet::new);
-        let mut opened = Vec::new();
-        for p in live.difference(&self.folders_live) {
-            if open.insert(p.clone()) {
-                self.folders_auto.insert(p.clone());
-                opened.push(p.clone());
-            }
-        }
-        let mut shut = Vec::new();
-        for p in self.folders_live.difference(&live) {
-            if self.folders_auto.remove(p) && open.remove(p) {
-                shut.push(p.clone());
-            }
-        }
-        self.folder_moves(&opened, true);
-        self.folder_moves(&shut, false);
-        self.folders_live = live;
-        self.save_ui(false);
     }
 
     /// The computers in the sidebar's card: this one, then each saved
@@ -18550,6 +18440,9 @@ impl Workbench {
                         // index next has it, with nothing behind it.
                         ManageDo::PutBack | ManageDo::Purge => {
                             this.trashed.retain(|x| key_of(x) != key);
+                            if what == ManageDo::Purge {
+                                this.drafts_drop(|k| k == key, cx);
+                            }
                             this.hub.mark_ended(&r.session_id);
                         }
                         // Read from where it is now: the one showing at
@@ -19035,7 +18928,7 @@ impl Workbench {
                             .cursor_pointer()
                             .relative()
                             .child(this.soft_plate(&format!("session-{key}"), cx))
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| if this.manage { this.pick_click(None, std::slice::from_ref(&key), ev.modifiers().shift, cx) } else { this.open_and_focus(&key, window, cx) }))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| if this.manage { this.pick_click(None, std::slice::from_ref(&key), ev.modifiers().shift, cx) } else { this.open_shown(&key, window, cx) }))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, this.session_menu(&menu_key, RenameAt::Page), cx)),
@@ -19873,14 +19766,12 @@ impl Workbench {
         let pane_w = f32::from(self.conv_bounds.get().size.width);
         let (room_l, room_r) = self.conv_room(pane_w);
         let conversation = v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .pl(px(room_l))
             .pr(px(room_r))
-            // The find bar opens down from the strip, what is under it
-            // moving with it.
-            .when(self.find_open, |d| d.child(div().w_full().flex_shrink_0().overflow_hidden().child(self.render_find_bar(cx)).with_animation("find-bar-in", Animation::new(MENU_IN).with_easing(ease_out_quint()), |d, t| if t >= 1. { d } else { d.max_h(px(FIND_BAR_MOST * t)).opacity(t) })))
             .child(if home { self.render_folder_home(cx) } else { transcript.into_any_element() })
             // The tray and each card bring their own air, which moves
             // with them as they come and go, so the column has no gap.
@@ -19908,7 +19799,10 @@ impl Workbench {
                             .child(self.render_composer(cx))
                             .child(canvas(move |b, _, _| top.set(b.top() + px(8.)), |_, _, _, _| {}).absolute().size_full())
                     }),
-            );
+            )
+            // The find bar hangs over the conversation's head, and nothing
+            // under it moves as it comes and goes.
+            .child(sheet("find-bar", self.find_open.then(|| div().absolute().top_0().left(px(room_l)).right(px(room_r)).child(self.render_find_bar(cx)))));
         // The rendered layout, the conversation, or the CLI's: the agent
         // terminal in its place. A change fades the one in where it stands
         // while the other fades out over it, out of the row's layout. The
@@ -20297,6 +20191,9 @@ impl Workbench {
             Some(kept) => gpui::image_cache(kept).w_full().child(round).into_any_element(),
             None => round,
         };
+        // The conversation's head comes out from under the find bar, which
+        // hangs over it.
+        let round = if ix == 0 && self.find_open { v_flex().w_full().pt(px(finding::BAR_OVER)).child(round).into_any_element() } else { round };
         let last = self.detail.as_ref().is_some_and(|d| ix + 1 == d.session.rounds.len());
         let item = match self.selected_ref().filter(|_| last).cloned() {
             Some(r) => v_flex().w_full().child(round).child(div().w_full().px(px(24.)).child(self.render_cards(&r, cx))).into_any_element(),
@@ -20945,7 +20842,7 @@ impl Workbench {
         // stay in view however long it is.
         let plan_box = plan.map(|text| {
             let (scroll, _) = self.kept_scroll("dialog-plan".into(), Inner::Held);
-            div().relative().w_full().child(div().id("dialog-plan").w_full().max_h(PLAN_BOX_H.min(self.view_h * 0.22).max(px(120.))).overflow_y_scroll().track_scroll(&scroll).rounded(px(8.)).border_1().border_color(theme.border).px(px(14.)).py(px(10.)).when_some(chat_font.clone(), |d, f| d.faced(f, cx)).text_size(px(self.cfg.app.chat_px())).line_height(gpui::relative(1.5)).child(crate::transcript::chat_md_view("dialog-plan-md".into(), text, cx))).vertical_scrollbar(&scroll)
+            div().relative().w_full().child(div().id("dialog-plan").w_full().max_h(PLAN_BOX_H.min(self.view_h * 0.22).max(px(120.))).overflow_y_scroll().track_scroll(&scroll).rounded(px(8.)).border_1().border_color(theme.border).px(px(14.)).py(px(10.)).when_some(chat_font.clone(), |d, f| d.faced(f, cx)).text_size(px(self.chat_px())).line_height(gpui::relative(1.5)).child(crate::transcript::chat_md_view("dialog-plan-md".into(), text, cx))).vertical_scrollbar(&scroll)
         });
         // With previews a digit only moves the terminal's pointer, whose
         // choice's preview shows, and Return takes the one it is on. The
@@ -21659,9 +21556,10 @@ impl Workbench {
             match check::typed(&old, &new, caret) {
                 Typed::In(c, end) => {
                     let at = end - c.len_utf8();
+                    // The language is told only where an "i" hangs on it.
                     if self.cap_skip.take() == Some(at) {
                         self.cap_refused = Some(at);
-                    } else if let Some((range, with)) = check::capital(&new, end, check::is_english(&self.cfg.app.writing_language)) {
+                    } else if let Some((range, with)) = check::capital(&new, end, false).or_else(|| check::capital(&new, end, true).filter(|_| self.writing_in(&new).is_some_and(check::is_english))) {
                         if self.cap_refused != Some(range.start) {
                             self.composer.update(cx, |s, cx| s.replace_bytes(range, &with, caret, window, cx));
                             return;
@@ -21695,6 +21593,12 @@ impl Workbench {
         self.check_soon(cx);
     }
 
+    /// The language the composer's words are checked in: the one chosen in
+    /// Settings, or, there being none, told from the words themselves.
+    fn writing_in(&self, text: &str) -> Option<&'static str> {
+        file_view::proof::settled(emaki_core::check::choice(&self.cfg.app.check_language), text)
+    }
+
     /// Checks the composer's text once the typing has paused. English is
     /// Harper's, off the main thread; another language's spelling is the
     /// system's. The word being typed is marked a little later than the
@@ -21709,17 +21613,18 @@ impl Workbench {
             self.issues.clear();
             return;
         }
-        let language = self.cfg.app.writing_language.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_AFTER).await;
-            if this.read_with(cx, |this, _| this.check_serial != serial).unwrap_or(true) {
-                return;
-            }
-            let mut found = if check::is_english(&language) {
-                let (text, british) = (text.clone(), language == "en-GB");
-                cx.background_spawn(async move { check::english(&text, british) }).await
-            } else {
-                crate::sys::spelling(&text, &language).await
+            // Told once the typing rests, from all that is written by then. None
+            // for a language there is no check of.
+            let Ok(Some(language)) = this.read_with(cx, |this, _| (this.check_serial == serial).then(|| this.writing_in(&text))) else { return };
+            let mut found = match language {
+                Some(language) if check::is_english(language) => {
+                    let (text, british) = (text.clone(), language == "en-GB");
+                    cx.background_spawn(async move { check::english(&text, british) }).await
+                }
+                Some(language) => crate::sys::spelling(&text, language).await,
+                None => Vec::new(),
             };
             // A sentence left small, in any of the languages.
             found.extend(check::capitals(&text));
@@ -21729,6 +21634,7 @@ impl Workbench {
                 }
                 this.issues = check::keep(&text, found, &this.learned, &this.ignored);
                 this.issues_for = text;
+                this.issues_in = language.unwrap_or(check::AUTO.0);
                 this.check_at_caret = false;
                 this.mark_slash(cx);
                 true
@@ -21799,7 +21705,7 @@ impl Workbench {
         if self.issues_for.as_str() != state.value().as_ref() {
             return Vec::new();
         }
-        self.issues.iter().find(|i| i.range.start <= offset && offset <= i.range.end).map(|issue| Self::issue_items(issue, &self.issues_for, &self.cfg.app.writing_language)).unwrap_or_default()
+        self.issues.iter().find(|i| i.range.start <= offset && offset <= i.range.end).map(|issue| Self::issue_items(issue, &self.issues_for, self.issues_in)).unwrap_or_default()
     }
 
     /// A mark's menu: its corrections, Learn Spelling for a spelling,
@@ -22278,7 +22184,7 @@ impl Workbench {
                                 .enumerate()
                                 .filter_map(|(j, (a, p))| p.clone().map(|p| (j, Lightbox { title: a.name.clone(), source: ImageSource::from(p), path: Some(a.path.clone()) })))
                                 .collect();
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 // A picture opens among the others waiting
                                 // to be sent, and the arrows go through them.
                                 if let Some(at) = set.iter().position(|(j, _)| *j == i) {
@@ -22286,7 +22192,7 @@ impl Workbench {
                                     return;
                                 }
                                 let image = picture.clone().map(ImageSource::from);
-                                this.preview_attachment(a_title.clone(), Some(a_path.clone()), image, cx);
+                                this.preview_attachment(a_title.clone(), Some(a_path.clone()), image, window, cx);
                             })
                         })
                         .child(match picture {
@@ -22403,14 +22309,15 @@ impl Workbench {
                         }
                     }))
                     // While the list of slash commands is open, the arrows,
-                    // Tab and Escape are its keys, not the textarea's.
+                    // Tab and Escape are its keys, not the textarea's. In an
+                    // empty box the arrows bring back what was sent.
                     .capture_action(cx.listener(|this, _: &file_view::live::Up, window, cx| {
-                        if this.slash_key(SlashKey::Up, window, cx) {
+                        if this.slash_key(SlashKey::Up, window, cx) || this.recall_step(true, window, cx) {
                             cx.stop_propagation();
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &file_view::live::Down, window, cx| {
-                        if this.slash_key(SlashKey::Down, window, cx) {
+                        if this.slash_key(SlashKey::Down, window, cx) || this.recall_step(false, window, cx) {
                             cx.stop_propagation();
                         }
                     }))
@@ -23011,8 +22918,7 @@ impl Workbench {
                     swallow_click(window, cx);
                     return;
                 }
-                this.lightbox = None;
-                cx.notify();
+                this.close_lightbox(cx);
             }))
             // Every picture of the set is drawn in one place, those not
             // shown at nothing, so each is loaded before it is stepped to
@@ -23094,8 +23000,7 @@ impl Workbench {
                             .when_some(path_open, |d, p| d.child(choice_pill("lb-open", "icons/external-link.svg", t("Open"), Press::Quiet, false, &theme).on_click(move |_, _, _| crate::sys::open_path(&p))))
                             .when_some(path_reveal, |d, p| d.child(choice_pill("lb-reveal", "icons/folder-open.svg", t(crate::sys::REVEAL_LABEL), Press::Quiet, false, &theme).on_click(move |_, _, _| crate::sys::reveal_path(&p))))
                             .child(Button::new("lb-close").ghost().cursor_pointer().small().icon(Icon::new(IconName::Close)).tooltip(t("Close (esc)")).on_click(cx.listener(|this, _, _, cx| {
-                                this.lightbox = None;
-                                cx.notify();
+                                this.close_lightbox(cx);
                             }))),
                     ),
             )
@@ -23103,108 +23008,6 @@ impl Workbench {
 
     // -- search palette -------------------------------------------------------
 
-    fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (search_scroll, _) = self.kept_scroll("search-results".into(), Inner::Over);
-        let theme = cx.theme().clone();
-        let results = self.search_results.clone();
-        let search_focus = self.search_input.read(cx).focus_handle(cx);
-        let search_value = self.search_input.read(cx).value().to_string();
-        // The scrim is a flex box and the palette its child, so the
-        // palette sits in the middle of the window (an absolute panel with
-        // auto margins stayed at the left edge).
-        div()
-            .id("search-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme.overlay)
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(80.))
-            .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
-            .child(
-                v_flex()
-                    .id("search-panel")
-                    .occlude()
-                    .key_context(SEARCH_CONTEXT)
-                    .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_search(window, cx)))
-                    .on_click(|_, window, cx| swallow_click(window, cx))
-                    .w(px(680.))
-                    .max_w(gpui::relative(0.94))
-                    .max_h(px(520.))
-                    .rounded(px(18.))
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow(float_shadow(&theme))
-                    .child(
-                        h_flex()
-                            .px(px(16.))
-                            .h(px(50.))
-                            .gap(px(10.))
-                            .items_center()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(Icon::new(IconName::Search).with_size(px(16.)).text_color(theme.muted_foreground))
-                            // Tracks the editor's own focus handle, as the composer
-                            // does, so keyboard focus set from code lands on a node
-                            // the key bindings and assistive apps can see.
-                            .child(
-                                div()
-                                    .id("search-field")
-                                    .track_focus(&search_focus)
-                                    .role(Role::TextInput)
-                                    .aria_label(t("Search"))
-                                    .aria_value(search_value)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(14.))
-                                    .child(Input::new(&self.search_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.search_input, false, cx))),
-                            ),
-                    )
-                    .child(v_flex().relative().flex_1().min_h_0().pb(px(8.)).vertical_scrollbar(&search_scroll).child(v_flex().id("search-results").flex_1().min_h_0().overflow_y_scroll().track_scroll(&search_scroll).px(px(8.)).pt(px(8.)).map(|d| match results {
-                        None => d.child(div().p(px(12.)).text_size(px(12.5)).text_color(theme.muted_foreground).child(t("Type to search prompts, replies, thoughts and tool calls across every session."))),
-                        Some(res) if !res.error.is_empty() => d.child(div().p(px(12.)).text_size(px(12.5)).text_color(theme.danger).child(res.error)),
-                        Some(res) if res.sessions.is_empty() => d.child(div().p(px(12.)).text_size(px(12.5)).text_color(theme.muted_foreground).child(t("No matches."))),
-                        Some(res) => d.children(res.sessions.into_iter().take(40).map(|s| {
-                            let key = format!("{}:{}", s.agent, s.id);
-                            let query = res.query.clone();
-                            let round = s.matches.first().map(|m| m.round.max(0) as usize);
-                            let theme = cx.theme().clone();
-                            v_flex()
-                                .id(SharedString::from(format!("hit-{key}")))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .gap(px(3.))
-                                .cursor_pointer()
-                                .relative()
-                                .child(hover_layer(light(SharedString::from(format!("hit-{key}")))))
-                                .child(crate::look::row_plate(10., (false, false)).bg(theme.list_hover.opacity(over(SharedString::from(format!("hit-{key}"))))))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.close_search(window, cx);
-                                    this.open_with_find(&key, &query, round, window, cx);
-                                }))
-                                .child(
-                                    h_flex()
-                                        .gap(px(8.))
-                                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(s.title.clone()))
-                                        .when(s.archived, |d| d.child(badge(t("archived"), theme.muted, theme.muted_foreground)))
-                                        .child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(format!("{} · {}", self.label(&s.project), count(s.hits, "{n} hit", "{n} hits")))),
-                                )
-                                .children(s.matches.into_iter().take(3).map(|m| {
-                                    let theme = cx.theme().clone();
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .text_size(px(11.5))
-                                        .text_color(theme.muted_foreground)
-                                        .child(div().flex_shrink_0().child(format!("r{} {}", m.round, m.kind)))
-                                        .child(div().flex_1().min_w_0().truncate().child(m.snippet.replace(['\x02', '\x03'], "").replace('\n', " ")))
-                                }))
-                        })),
-                    }))),
-            )
-    }
 }
 
 fn kind_static(k: &str) -> &'static str {
@@ -23473,21 +23276,6 @@ fn handscroll(id: &'static str, fig: &Rc<std::cell::RefCell<HomeFig>>, long: f32
             .child(knob(right_x, right_w, false))
 }
 
-/// The flag a language of the composer's wears in Settings.
-fn flag_of(control: &str, key: &str) -> Option<&'static str> {
-    if control != "writing-language" {
-        return None;
-    }
-    Some(match key {
-        "en-US" => "icons/flags/us.svg",
-        "en-GB" => "icons/flags/gb.svg",
-        "es" => "icons/flags/es.svg",
-        "fr" => "icons/flags/fr.svg",
-        "de" => "icons/flags/de.svg",
-        _ => return None,
-    })
-}
-
 /// How long a page's content takes to come in (`page_in`, `detail_in`).
 const PAGE_IN: Duration = Duration::from_millis(240);
 
@@ -23672,7 +23460,7 @@ impl SideView {
 impl Render for SideView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.marks.clear();
-        let _here = crate::ambient::Within::enter(None, self.marks.clone());
+        let _here = crate::ambient::Within::enter(None, self.marks.clone(), None);
         self.workbench
             .upgrade()
             .map(|wb| {
@@ -24483,6 +24271,8 @@ pub(crate) enum PickFor {
     Place,
     /// The window's language, in Settings at Appearance's title.
     Language,
+    /// The language writing is checked in, in Settings, Writing.
+    Writing,
     /// The model each agent's sessions are asked of for explanations and
     /// the outline, and each agent for suggestions, in Settings, Model calls.
     HelperClaude,
@@ -24553,6 +24343,7 @@ impl Render for Workbench {
         self.sync_draft(window, cx);
         self.sync_pictures(cx);
         self.writing_sync(cx);
+        self.drafts_note(cx);
         self.sync_folders(cx);
         // What git already has stands in the fields, so the line under them
         // is what they say.
@@ -24586,6 +24377,7 @@ impl Render for Workbench {
             crate::panels::settle(&self.cfg.app, cx);
             self.file_goes_by = Some(crate::panels::goes_by(&self.cfg.app, cx));
         }
+        self.quit_ask_keys(window, cx);
         self.keep_focus(window, cx);
         // The same under a file that has the conversation's room.
         if self.file_over() && self.composer.read(cx).focus_handle(cx).is_focused(window) {
@@ -24882,7 +24674,14 @@ impl Render for Workbench {
             window.focus(&self.tree_focus, cx);
         }
         if std::mem::take(&mut self.lightbox_focus) {
+            if self.lightbox_keys.is_none() {
+                self.lightbox_keys = window.focused(cx);
+            }
             window.focus(&self.focus_handle, cx);
+        }
+        if std::mem::take(&mut self.lightbox_back) {
+            let had = self.lightbox_keys.take();
+            self.keys_back(had, window, cx);
         }
         // A file closed with the tree beside it: its row is still lit
         // there, so the tree's keys (⌘⌫, ⌘C, the arrows) act on it. Not
@@ -25093,16 +24892,19 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &file_view::Export, window, cx| if this.file_shown().is_some() && this.file_pane_shown() { this.file_head_do(crate::panels::HeadDo::Export, window, cx) } else { this.export_shown(window, cx) }))
             .on_action(cx.listener(|this, _: &file_view::Print, window, cx| if this.file_shown().is_some() && this.file_pane_shown() { this.file_head_do(crate::panels::HeadDo::Print, window, cx) } else { this.export_shown(window, cx) }))
             .on_action(cx.listener(|this, _: &file_view::ToggleContents, _, cx| this.file_viewer.update(cx, |v, cx| v.toggle_contents(cx))))
-            .on_action(cx.listener(|this, _: &file_view::ZoomIn, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(true), cx))))
-            .on_action(cx.listener(|this, _: &file_view::ZoomOut, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(false), cx))))
-            .on_action(cx.listener(|this, _: &file_view::ZoomReset, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(None, cx))))
-            // Off a Mac the same keys are the terminal's paste, which
-            // keeps them while the keyboard is there.
-            .on_action(cx.listener(|this, _: &file_view::ToggleRaw, window, cx| {
-                if let Some(agent) = this.term_focused(window).filter(|_| !cfg!(target_os = "macos")) {
+            .on_action(cx.listener(|this, _: &file_view::ZoomIn, window, cx| this.zoom(Some(true), window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::ZoomOut, window, cx| this.zoom(Some(false), window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::ZoomReset, window, cx| this.zoom(None, window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::ToggleRaw, window, cx| this.toggle_file_raw(window, cx)))
+            // Into whatever is written in: a terminal, the composer, a file
+            // or a field.
+            .on_action(cx.listener(|this, _: &file_view::PastePlain, window, cx| {
+                if let Some(agent) = this.term_focused(window) {
                     this.term_paste(agent, cx);
+                } else if this.composer.read(cx).keyboard().is_focused(window) {
+                    this.composer.update(cx, |e, cx| e.paste_plain(cx));
                 } else {
-                    this.toggle_file_raw(window, cx);
+                    this.file_viewer.update(cx, |v, cx| v.paste_plain(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleShell, window, cx| this.toggle_term_key(window, cx)))
@@ -25122,10 +24924,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             // ⌘F a second time puts the bar away, as Escape does.
             .on_action(cx.listener(|this, _: &FindInPage, window, cx| if this.find_open && this.find_input.read(cx).focus_handle(cx).is_focused(window) { this.close_find(window, cx) } else { this.open_find(window, cx) }))
-            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(1, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_on(false, cx)))
             // ⌘⇧G steps the find bar back while it is open, and is
             // the comparison's key otherwise.
-            .on_action(cx.listener(|this, _: &FindPrev, _, cx| if this.find_open { this.find_step(-1, cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|this, _: &FindPrev, _, cx| if this.find_open { this.find_on(true, cx) } else { cx.propagate() }))
             .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| this.toggle_changes(cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.narrow && this.sidebar_peek {
@@ -25199,6 +25001,7 @@ impl Render for Workbench {
             .child(self.notice_over(false, window, cx))
             .child(gpui::leaving("file-ask", MENU_OUT, self.file_ask.is_some().then(|| self.render_file_ask(window, cx))))
             .child(sheet("discard-ask", self.discard_ask.is_some().then(|| self.render_discard_ask(cx))))
+            .child(sheet("quit-ask", self.quit_ask.is_some().then(|| self.render_quit_ask(window, cx))))
             .child(sheet("manage-ask", self.manage_ask.is_some().then(|| self.render_manage_ask(cx))))
             .child(sheet("usage-card", self.usage_card.clone().and_then(|c| self.render_usage_card(&c, window, cx))))
             .child(sheet("open-ask", self.open_ask.is_some().then(|| self.render_open_ask(cx))))

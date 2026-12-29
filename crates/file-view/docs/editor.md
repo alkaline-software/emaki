@@ -40,6 +40,8 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 - **A mark typed over a selection goes round it** (`surround`), and a tab over several lines of words does nothing: each took the words' place once. In a block of code ⇥, ⇧⇥ and ↩ are its language's (`code_tab`, `code_enter`).
 - **A line is what is seen as one.** A `<br>` in a table's cell or among a paragraph's words ends a line as the text's own end does (`live/rows.rs`), and so does a wrap for ⌘←, ⌘→, ⌘⌫ and ⌘⌦ (`Editor::drawn_row`), as in the system's text, in a field, in Word and on a slide. Three clicks, ⌃K, ⌥↑ and ⌥↓ go by the `<br>`, ⌥← and ⌥→ stop at one, and what is copied as it reads has a line's end for it. Anything new that asks for a line's beginning or end asks `row_span` or `drawn_row`, never the text's line.
 - **⌫ where a line's words begin takes its marks whole** (`blocks::marks_gone`), and under a table it goes into the last cell: with the empty line between gone, the words were a row.
+- **Another app's words keep their looks where they are pasted in words** (`editor/formatted.rs`; `file_core::pasted` reads the HTML, and RTF is made HTML first): headings, marks, lists, tasks, quotes, code, tables, formulas and pictures at an address, written as a person would write them. In code, the header, a formula and a table's cell they are plain words, as from ⇧⌘V anywhere. What a page hides is left out: styles, scripts, words for a screen reader, line numbers, pictures a point wide. A text that is markdown already, a code editor's lines and words with no look come in as words (`pasted::formatted`). What was copied here is known by a mark on the clipboard and comes back letter for letter.
+- **A copy has HTML beside its words** (`file_core::export::clip`, `looks.rs`), whole where it was cut: a mark begun before it, a table's head, a fence. Code alone has none. In a file too long to be written in as it reads, a copy is words.
 - **What is pasted is read by where it falls** (`paste_as`, `Pane::paste_files`): an address on words is their link, a sheet's cells are a table, a picture is written where the product keeps such (`Notes::keep`), beside the file as `image.png` where it says nothing, and named there.
 - **Lines move by what they are in** (`traded`): an item with what is under it past its neighbor, a paragraph past the next, a line of code within its fences, a table's row under its head.
 - A word begun after a space is a step of undo of its own (`Doc::replace`), as in the raw editor.
@@ -55,7 +57,7 @@ A file's top is drawn small, on a card that stands for it, by the editor's own r
 
 ## Several carets
 
-Both editors have them, with the same keys (`live/editor/many.rs`; the toolkit's `base/carets.rs`, `UPSTREAM.md` 169). ⌥ and a press puts a caret there or takes away the one there; ⌥⌘↑ and ⌥⌘↓ put one on the row over each or under it; ⌘D takes the word the caret is in and then, press by press, the next place it is; ⌘K ⌘D passes the last one over; ⇧⌘L takes them all; ⌥⇧ and a drag takes a column; ⌥↩ in the find takes every match, as the button at its end does. Escape goes back to one.
+Both editors have them, with the same keys (`live/editor/many.rs`; the toolkit's `base/carets.rs`, `UPSTREAM.md` 169). ⌥ and a press puts a caret there or takes away the one there; ⌥⌘↑ and ⌥⌘↓ put one on the row over each or under it; ⌘D takes the word the caret is in and then, press by press, the next place it is; ⌘K ⌘D passes the last one over in the raw editor; ⇧⌘L takes them all; ⌥⇧ and a drag takes a column; ⌥↩ in the find takes every match, as the button at its end does. Escape goes back to one.
 
 - **The main caret is the first**: the view follows it, the tools go by it and an input method composes at it. What is settled on goes to every caret, in one step of undo with the letters composed.
 - What a key does is done at each and is one step of undo, which has the carets back. Letters typed one after another are one step however many carets there are.
@@ -194,7 +196,24 @@ What is put in on lines of its own is a `Block` (`live/editor/making.rs`): code,
 
 Sublime Text's on a Mac and off one (`sublime.rs`). In the rendered editor ⌥ goes and erases by the word and, up and down, by the paragraph, ⌘ by the line and the text, and ⇧ selects with each; off a Mac Ctrl does what ⌥ does. The raw editor has ⌥ up and down too. The commands of lines, those that put carets (Several carets), ⌘E and ⌘G are both editors' (`shortcuts::RENDERED`). A page down or up moves the page and the caret by as much. ⌃G goes to a line of the raw editor (`pane/line.rs`). A file that is read, with the keyboard in the pane and no caret, is moved by the arrows, Space, and the page keys (`pane/read_keys.rs`). In the raw editor Cut and Copy with nothing selected take the line, and Paste puts it over the caret's. Those a person may change are `shortcuts.rs`'s commands, kept in `config.json` as `app.shortcuts`. ⌘B is bold where the rendered editor has the keyboard and the sidebar elsewhere.
 
+- **⌘K makes a link in rendered text**, as in Word: round the words selected or the word the caret is in, with the caret where the address goes; in a link, the address is selected. No chord that begins with ⌘K is bound there, chosen by hand or not: gpui holds the first key back a second to see whether more is coming. They stay in the raw editor. A product whose window has ⌘K for its own answers `Host::link_key` with false, and nothing at all is bound to it in rendered text.
+- **⇧⌘V is Paste as Plain Text wherever there are words** (`viewer::PastePlain`), which Chrome, Google Docs and Slack have taught (the owner's decision, December 29, 2026).
+- **⌥⌘S turns between Rendered and Raw**, S for the source. The keys other editors have for it are taken here (⌘/ a comment, ⌘E the find's words, ⇧⌘V the paste), and this one is no other command's in the studio's apps nor the system's.
+
 ## Spelling
+
+### Which language
+
+The text says (`file_core::tongue`; the owner's decision, December 29, 2026: a French file was red word for word, and choosing French made the next English one so). Automatic is the first of the choices and what one who chose nothing has.
+
+- **By paragraph**, told by the system (`sys::tongue_of`). One that is short or doubtful is in the document's language, the one most of its letters are in, and a document too short to tell is in the system's.
+- **A language there is no check for is named at the foot and marked nowhere.** The Latin words of a Chinese, Japanese or Korean text are checked in the language of its Latin paragraphs, else the person's.
+- **American or British is told by the words only one of them has** (`check::sides_of_english`, by Harper's own dictionary): color and center against colour and centre. The side with more has the whole document, and the other side's words are marked in it. Organize says nothing, since many in Britain write it. Where the text shows neither, the first English among the Mac's languages decides, else its region. Another language with variants goes by the same rule.
+- **A language chosen at the foot is that file's** and kept with its place (`Place::language`). Word and PowerPoint say theirs in the file, by the word; only words that say nothing are told.
+- **What a paragraph said is kept** (`tongue::says`), so a pause in the typing tells what was typed and no more. It is done with the check, off the window's thread.
+- `<PRODUCT>_LANGUAGES=en-AU,fr` has a probe told that the Mac is in those.
+
+### The check
 
 Every document that can be written in is checked: markdown, Quarto, LaTeX, Typst, plain text, Word and PowerPoint as they are written, and workbooks and other tables once it is asked for (`sheet.md`). A long stretch with no empty line is read in pieces (`check::pieces`), so a word written has its own piece read again. English is Harper's, other languages the system's checker's (`check.rs` in `file-core`), and a mark is a wavy line, red for a spelling and blue for grammar, with the corrections, Learn Spelling and Ignore on the right click. `proof.rs` holds what the panes share: the words learned and ignored, a block of text with its answers kept by what it says, the marks of a pane, and the menu.
 
@@ -207,7 +226,7 @@ Every document that can be written in is checked: markdown, Quarto, LaTeX, Typst
 
 ## Rules
 
-- **A turn from one side to the other keeps the caret, the undo and the place read** (`pane/turn.rs`): the caret's line, or the first in view, stands at the same height after it. The rendered editor (`DocCanvas`) and the raw one are kept while the other shows; dropped at a turn, they took their undo with them. HTML, a notebook and a long document have no line to tell, and each side keeps its own scroll.
+- **A turn from one side to the other keeps the caret, the undo and the place read** (`pane/turn.rs`): the caret's line, or the first with words in view, stands at the same height after it, by the middle of its first row. Turned back with nothing scrolled or typed in between, the first side stands exactly where it was (`Came`): by the line alone each turn went some way further off (December 2026). The rendered editor (`DocCanvas`) and the raw one are kept while the other shows; dropped at a turn, they took their undo with them. HTML, a notebook and a long document have no line to tell, and each side keeps its own scroll.
 - **A change of the raw editor made here goes through `sublime::put`**, and its undo through `raw_history`: the view stays while any of what is chosen is in sight. `replace_bytes` alone sends it to the caret.
 - **In a list or a quote of raw prose ↩, ⇥ and ⇧⇥ are the rendered editor's** (`raw_item`, `by_scratch`), numbers put right included.
 - **No field of the pane's own stands in `sublime::CONTEXT`**: heard in the find's, ⌘↩ put a line in the file.
@@ -252,7 +271,7 @@ What a product with a library of notes answers and calls, on top of `viewer.md`'
 
 8. **Files carried over the page**: `Pane::files_held(Some(position))` while they are over it (a line shows where they would come in, and the page goes by near an edge), `files_held(None)` as they leave, `files_dropped(files, position)` as they are let go. `Pane::put_files` puts files in at the caret, for an Insert of the product's.
 
-9. **The keys** are `key_bindings()` and `shortcuts::bindings`. In the rendered editor's context (`live::LIVE_CONTEXT`) are ⌘B, ⌘I, ⌘U, ⇧⌘X, ⇧⌘C, ⌘↩ and the moves; a key of the window's own that is the same is bound with no context, before them.
+9. **The keys** are `key_bindings()` and `shortcuts::bindings`, asked for after `file_view::install`, since `Host::link_key` says whose ⌘K is. In the rendered editor's context (`live::LIVE_CONTEXT`) are ⌘B, ⌘I, ⌘U, ⇧⌘X, ⇧⌘C, ⌘↩ and the moves; a key of the window's own that is the same is bound with no context, before them.
 
 10. **The text from outside** (`pane/given.rs`), in a note that shows or one that waits in its tab, with no window:
 
@@ -269,11 +288,13 @@ What a product with a library of notes answers and calls, on top of `viewer.md`'
 
 12. **Only read.** `Pane::set_reading(true, cx)` takes every change by hand away, with nothing marked and no tools on a picture's bar that change it; a task's box is still ticked. `Pane::reads` says so, for the name in `Host::over_words` too. `edit` goes on.
 
-13. **The find, driven by the product's bar.** `find_words(words, cx)` at each letter, `find_step(on, cx)`, `found(cx)` for how many and which (from 1, 0 for none yet), `find_ends(cx)`, which leaves the keyboard where it is. The pane's own card stays in, and Escape in the page goes on to the window. Asked of a note just opened, as from a search of the library, it goes to the first match once the note is drawn. Pages in frames are looked through too. It is for texts: a PDF only looked at has the reader's own find.
+13. **The find is the pane's card**, one in every kind of file. `Pane::find_card(replace, window, cx)` for ⌘F and ⌥⌘F: out with the words selected in its field, and gone when asked again from there. `find_card_for(words, window, cx)` has it out for words of the product's, as from a search of the library, with the keyboard left where it is. `find_step(on, cx)` goes to the next and the one before, `find_card_out(cx)` says whether it is out, and `find_card_close(window, cx)` puts it away as another file comes to the front. What it says is of its own pane's text and no other.
+
+    A product with a bar of its own drives it by words instead: `find_words(words, cx)` at each letter, `find_step(on, cx)`, `found(cx)` for how many and which (from 1, 0 for none yet), `find_ends(cx)`, which leaves the keyboard where it is. The pane's own card stays in, and Escape in the page goes on to the window. Asked of a note just opened, as from a search of the library, it goes to the first match once the note is drawn. Pages in frames are looked through too. It is for texts: a PDF only looked at has the reader's own find.
 
 14. **A word learned or let be** by the product: `proof::learn(word, cx)` and `proof::ignore(kind, rule, words, cx)`. Every text in every window has its marks anew at once, whichever of them it was asked in.
 
-15. **Another size in one window**: `Pane::set_size(Some((as it reads, as it is written)), cx)`, over the settings'.
+15. **Another size in one window**: `Pane::set_size(Some((as it reads, as it is written)), cx)`, over the settings'. It is what 100% is there; the zoom is over it.
 
 16. **The keyboard**: `focus_words(window, cx)` puts it in the words, once they are drawn where they are not yet; `keyboard(window, cx)` says which side has it (`pane::Side::Words`, `Written`), and `turn_hand(side, window, cx)` takes it to the other at the same place in the text.
 
@@ -283,7 +304,7 @@ What a product with a library of notes answers and calls, on top of `viewer.md`'
 
 19. **A window of its own that goes** and comes again, as a menu bar's: `Pane::window_gone(cx)`. A pane let go of takes its pictures with it; one kept in a tab that is put away has `let_go(window, cx)`.
 
-20. **A file that is only looked at** (`pane/looked.rs`): `Pane::look_at(path, …)` in place of `Pane::open`, for an asset's tab. Nothing in it changes, and it is read again as it is written. A PDF has the reader's row with what goes through its pages and makes them larger, its pages and outline beside them whatever `Host::navigation` says; a picture has its percent; no other kind has a row. A picture is whole or as large as `Viewer::zoom`, the wheel with ⌘ and a pinch make it, a PDF its pages without marks, a Word document and a deck the pages they print on, a workbook and a CSV tables of up to 2,000 rows, a film and a sound their player, code and any text what they are in a tab. Words and tables go by `set_size` as `ViewerEvent::Size` asks.
+20. **A file that is only looked at** (`pane/looked.rs`): `Pane::look_at(path, …)` in place of `Pane::open`, for an asset's tab. Nothing in it changes, and it is read again as it is written. A PDF has the reader's row with what goes through its pages and makes them larger, its pages and outline beside them whatever `Host::navigation` says; a picture has its percent; no other kind has a row. A picture is whole or as large as `Viewer::zoom`, the wheel with ⌘ and a pinch make it, a PDF its pages without marks, a Word document and a deck the pages they print on, a workbook and a CSV tables of up to 2,000 rows, a film and a sound their player, code and any text what they are in a tab. Words and tables have the zoom they have in a tab.
 
 A script's steps on the text are `Pane::step` (`where`, `sel`, `text`, `carets`, `caret=`, `cell=`, `table=`, `thing=`), beside `Viewer::step`.
 

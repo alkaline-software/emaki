@@ -374,6 +374,8 @@ pub struct SheetPane {
     /// How many rows a filter lets through of how many, for the cells as they were counted.
     let_through: Cell<Option<LetThrough>>,
     left: crate::left::Left,
+    /// The language this file was said to be in at its foot, kept with its place.
+    tongue: Option<&'static str>,
     at: Rc<Cell<(f64, f64)>>,
     /// Where the whole drawing is in the window.
     frame: Rc<Cell<Bounds<Pixels>>>,
@@ -643,6 +645,7 @@ impl SheetPane {
             rev: 0,
             let_through: Cell::new(None),
             left: crate::left::Left::of(path),
+            tongue: crate::left::Left::of(path).back().and_then(|at| Some(file_core::check::choice(at["language"].as_str()?))),
             at: Default::default(),
             frame: Default::default(),
             zoom: 1.,

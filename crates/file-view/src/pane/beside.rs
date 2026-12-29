@@ -54,10 +54,14 @@ impl Pane {
         let theme = cx.theme().clone();
         let ed = self.editor.as_ref()?;
         let state = ed.state.downgrade();
+        let zoom = self.words_wheel(cx);
         let wheel = move |e: &ScrollEvent, window: &mut Window, cx: &mut App| {
+            if crate::scroll::command(&e.modifiers) {
+                return zoom(e, window, cx);
+            }
             let _ = state.update(cx, |s, cx| s.scroll_wheel(e, window, cx));
         };
-        self.scrollers.name_own(self.beside_at.clone(), Rc::new(wheel));
+        self.scrollers.name_own_zoom(self.beside_at.clone(), Rc::new(wheel));
         let editor = self.written_editor((0., 0.), cx)?;
         let fades = self.written_fades(crate::page().written.unwrap_or_else(|| crate::look::sheet_ground(&theme)), None, 0.);
         let at = self.beside_at.clone();
@@ -65,6 +69,7 @@ impl Pane {
         Some(
             self.offers_keys(div().key_context(PANE_CONTEXT).relative().size_full(), cx)
                 .id("file-beside")
+                .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.words_pinched(e, cx)))
                 .capture_any_mouse_down(cx.listener(|this, _, _, cx| crate::ask_host(crate::Asked::Pressed { file: this.path.clone() }, cx)))
                 .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0())
                 .capture_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
@@ -73,7 +78,7 @@ impl Pane {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &FindClose, window, cx| {
-                    if this.find_card_out() {
+                    if this.text_card_out() {
                         this.text_find_close(window, cx);
                     } else {
                         cx.propagate();

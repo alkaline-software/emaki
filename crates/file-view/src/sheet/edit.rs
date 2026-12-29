@@ -453,6 +453,16 @@ impl SheetPane {
         if self.edit.is_some() { self.key_writing(k, window, cx) } else { self.key_choosing(k, window, cx) }
     }
 
+    /// ⇧⌘V asked for in the menu: what was copied as its values. A cell being
+    /// written in is a field.
+    pub(crate) fn paste_plain_key(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let here = self.edit.is_none() && self.focus_handle(cx).is_focused(window);
+        if here {
+            self.paste(true, cx);
+        }
+        here
+    }
+
     fn key_writing(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.key_gray(k, window, cx) {
             cx.notify();

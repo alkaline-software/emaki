@@ -200,7 +200,8 @@ pub fn natural_key(name: &str) -> Vec<(bool, u64, String)> {
     for c in name.chars() {
         let digit = c.is_ascii_digit();
         match out.last_mut() {
-            Some(last) if last.0 != digit => {}
+            // The other kind begins a run of its own.
+            Some(last) if last.0 == digit => {}
             Some(last) => {
                 if digit {
                     last.1 = last.1.saturating_mul(10).saturating_add(c.to_digit(10).unwrap_or(0) as u64);
@@ -229,6 +230,16 @@ mod tests {
         assert_eq!(names, vec![(".git", true), ("emaki", true), ("a|b", false), ("notes.md", false)]);
         assert_eq!(l.entries[1].modified, Some(1_700_000_000));
         assert_eq!((l.entries[1].size, l.entries[3].size), (None, Some(2048)));
+    }
+
+    #[test]
+    fn a_number_in_a_name_counts_as_one_and_before_letters() {
+        let sorted = |mut names: Vec<&'static str>| {
+            names.sort_by_cached_key(|n| natural_key(n));
+            names
+        };
+        assert_eq!(sorted(vec!["zebra", "b2.pdf", "papers", "b10.pdf"]), ["b2.pdf", "b10.pdf", "papers", "zebra"]);
+        assert_eq!(sorted(vec!["file-10", "File-2", "file-2b", "10", "a", "9"]), ["9", "10", "a", "File-2", "file-2b", "file-10"]);
     }
 
     #[test]

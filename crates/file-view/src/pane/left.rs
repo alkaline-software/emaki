@@ -25,6 +25,9 @@ pub(super) struct Place {
     /// How far down a file that is only read was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     down: Option<f32>,
+    /// The language it was said to be in at its foot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) language: Option<String>,
 }
 
 /// A line by its number and its words, and a place on it: how far down the
@@ -106,7 +109,7 @@ impl Leaves for Pane {
             return None;
         }
         let raw = (self.raw != self.cfg.raw && self.view.as_ref().is_some_and(shows_two_ways)).then_some(self.raw);
-        let mut place = Place { raw, top: None, caret: None, down: None };
+        let mut place = Place { raw, top: None, caret: None, down: None, language: self.tongue.map(str::to_string) };
         // A notebook's cells are a text of their own, kept by their lines alone.
         let text = self.place_text(cx);
         match (self.canvas(), text) {
@@ -167,7 +170,7 @@ impl Leaves for Pane {
             }
         }
         match self.going.top {
-            Some((line, at)) if self.writes_here() => self.raw_to(line, self.raw_top() + at, cx),
+            Some((line, at)) if self.writes_here() => self.raw_to(line, self.raw_top(cx) + at, cx),
             Some((line, at)) => self.rendered_to(line, self.scroll.bounds().top() + at, cx),
             None => {
                 let to = px(-place.down.unwrap_or(0.)).clamp(-self.scroll.max_offset().y, px(0.));

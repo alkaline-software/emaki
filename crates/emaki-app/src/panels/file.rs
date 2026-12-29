@@ -134,6 +134,11 @@ impl file_view::Host for Emaki {
         file_view::Page { corners: Corners { bottom_left: round(left), bottom_right: round(right), ..Default::default() }, ..Default::default() }
     }
 
+    /// ⌘K is the window's search.
+    fn link_key(&self) -> bool {
+        false
+    }
+
     fn open_elsewhere(&self, path: &Path) {
         crate::sys::open_path(path);
     }
@@ -178,9 +183,8 @@ pub(crate) fn goes_by(cfg: &emaki_core::config::AppConfig, cx: &App) -> GoesBy {
     let files = file_view::Settings {
         preview: sizes.preview,
         editor: sizes.editor,
-        whole: (emaki_core::config::TextSizes::MEDIUM.preview, emaki_core::config::TextSizes::MEDIUM.editor),
         raw: cfg.file_view == "raw",
-        writing: cfg.check_writing.then(|| cfg.writing_language.clone()),
+        writing: cfg.check_writing.then(|| cfg.check_language.clone()),
         formats: if cfg.format_on_save { cfg.format_langs.clone() } else { Vec::new() },
     };
     // The faces a file reads in are the conversation's.
@@ -225,6 +229,14 @@ pub(crate) fn take_old_drafts() {
 
 fn is_svg(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+/// Where a session's folder is on this computer: a remote's is its copy.
+fn folder_here(cwd: &str) -> Option<PathBuf> {
+    if emaki_core::remote::is_remote(cwd) {
+        return emaki_core::remote_files::copy_of(cwd);
+    }
+    (!cwd.is_empty()).then(|| PathBuf::from(cwd))
 }
 
 impl Workbench {
@@ -384,15 +396,11 @@ impl Workbench {
                     self.tree.read_at = 0.;
                 }
             }
-            // One that went by itself says why.
-            PaneEvent::Gone => {
-                self.file_panes.retain(|o| o.pane != *pane);
-                if showing {
-                    self.notice = Some(Notice::said(tf("{name} was deleted, and is closed.", &[("name", &pane.read(cx).name())])));
-                    self.shut_file_view(cx);
-                }
+            // Asked for on the way to something, that goes on after it.
+            PaneEvent::SaveAs => {
+                let then = self.file_after_save.take_if(|(waiting, _)| waiting == pane).map(|(_, then)| then);
+                self.file_save_as(pane.clone(), then, window, cx);
             }
-            PaneEvent::SaveAs => self.file_save_as(pane.clone(), None, window, cx),
             PaneEvent::Saved => {
                 if let Some((waiting, then)) = self.file_after_save.take() {
                     // Not saved after all: the notice says why, and nothing
@@ -432,34 +440,9 @@ impl Workbench {
             ViewerEvent::Bad(words) => self.notice = Some(Notice { of_file, ..Notice::error(words.clone()) }),
             ViewerEvent::Made { words, file } => self.notice = Some(Notice { of_file, made: Some(file.clone()), ..Notice::said(words.clone()) }),
             ViewerEvent::Navigation => self.file_nav_toggle(cx),
-            ViewerEvent::Writing { check, language } => {
-                let (check, language) = (*check, language.clone());
-                self.set_writing(
-                    move |a| {
-                        a.check_writing = check;
-                        if let Some(language) = language {
-                            a.writing_language = language;
-                        }
-                    },
-                    cx,
-                );
-            }
-            ViewerEvent::Size { written, closer } => {
-                let (written, closer) = (*written, *closer);
-                let whole = emaki_core::config::TextSizes::MEDIUM;
-                // From a step of the settings' (Small, Medium, Large) a size of
-                // a file's own is one of Custom, the others as the step has them.
-                if self.cfg.app.chat_size != "custom" {
-                    self.cfg.app.sizes = Some(self.cfg.app.text_sizes());
-                    self.cfg.app.chat_size = "custom".into();
-                }
-                self.set_text_size(
-                    move |s| {
-                        let (size, own) = if written { (&mut s.editor, whole.editor) } else { (&mut s.preview, whole.preview) };
-                        *size = closer.map_or(own, |up| *size + if up { 1. } else { -1. });
-                    },
-                    cx,
-                );
+            ViewerEvent::Writing { check } => {
+                let check = *check;
+                self.set_writing(move |a| a.check_writing = check, cx);
             }
         }
         cx.notify();
@@ -553,7 +536,7 @@ impl Workbench {
         }
         (self.file_gone, self.file_anim) = (None, None);
         self.file_root = root.clone();
-        let Some(path) = root.and_then(|r| self.file_for.get(&r)).map(|l| l.path.clone()).filter(|p| p.is_file()) else { return };
+        let Some(path) = root.and_then(|r| self.file_for.get(&r)).map(|l| l.path.clone()).filter(|p| p.is_file() || self.file_panes.iter().any(|o| o.pane.read(cx).path == *p)) else { return };
         self.tree.picked = Some(path.clone());
         self.show_file(&path, window, cx);
     }
@@ -565,14 +548,7 @@ impl Workbench {
             .tabs
             .iter()
             .filter_map(|k| self.refs.iter().find(|r| crate::workbench::is_key(r, k)))
-            .filter_map(|r| {
-                let cwd = r.folder();
-                if emaki_core::remote::is_remote(cwd) {
-                    emaki_core::remote_files::copy_of(cwd)
-                } else {
-                    (!cwd.is_empty()).then(|| PathBuf::from(cwd))
-                }
-            })
+            .filter_map(|r| folder_here(r.folder()))
             .collect();
         let gone: Vec<PathBuf> = self.file_for.iter().filter(|(root, _)| !roots.contains(*root)).map(|(_, l)| l.path.clone()).collect();
         self.file_for.retain(|root, _| roots.contains(root));
@@ -631,14 +607,16 @@ impl Workbench {
                     p.closing = true;
                     p.save(window, cx);
                 });
-                // Its formatter is still at it: what was being done goes on
-                // when the file is written (`PaneEvent::Saved`).
-                if pane.read(cx).formatting {
+                // Its formatter is still at it, or it asks which version is to
+                // be kept: what was being done goes on when the file is written
+                // (`PaneEvent::Saved`).
+                if pane.read(cx).formatting || pane.read(cx).asks_which() {
+                    self.file_bring(&pane, window, cx);
                     self.file_after_save = Some((pane, ask.then));
                     return;
                 }
-                // Not saved after all (the file changed on disk, or could
-                // not be written): the row says why, and nothing goes on.
+                // Not saved after all (it could not be written): the row says
+                // why, and nothing goes on.
                 if pane.read(cx).dirty(cx) {
                     return;
                 }
@@ -646,6 +624,30 @@ impl Workbench {
             FileAnswer::Discard => pane.update(cx, |p, cx| p.revert(window, cx)),
         }
         self.file_go_on(ask.then, window, cx);
+    }
+
+    /// A file that asks which version of it to keep is shown: its card is drawn
+    /// over the file showing and over no other.
+    fn file_bring(&mut self, pane: &Entity<FilePane>, window: &mut Window, cx: &mut Context<Self>) {
+        if !pane.read(cx).asks_which() {
+            return;
+        }
+        let path = pane.read(cx).path.clone();
+        self.side_asked(Side::File, cx);
+        if self.files_root().is_some_and(|root| path.starts_with(root)) {
+            self.page = Page::Session;
+            self.sync_file_root(window, cx);
+            return self.show_file(&path, window, cx);
+        }
+        // Beside a session of its own folder, one with a tab first, where it is
+        // what that folder had showing (`sync_file_root`).
+        let in_tab = |r: &emaki_core::transcript::SessionRef| self.tabs.iter().any(|k| crate::workbench::is_key(r, k));
+        let holds = |r: &&emaki_core::transcript::SessionRef| folder_here(r.folder()).is_some_and(|at| path.starts_with(at));
+        let Some(r) = self.refs.iter().filter(holds).max_by_key(|r| in_tab(r)).cloned() else { return };
+        if let Some(root) = folder_here(r.folder()) {
+            self.file_for.insert(root, FileLeft { path });
+        }
+        self.open_session(&emaki_core::trash::key(&r), cx);
     }
 
     fn file_go_on(&mut self, then: FileThen, window: &mut Window, cx: &mut Context<Self>) {
@@ -668,7 +670,7 @@ impl Workbench {
     /// file not saved in the way it may not, and the question is up
     /// (`main::may_quit`).
     pub(crate) fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        let may = self.file_guard(FileThen::Quit, cx);
+        let may = self.file_guard(FileThen::Quit, cx) && self.work_guard(FileThen::Quit, cx);
         if may {
             file_view::drafts::settle(cx);
             // What the tree removed and still held is the trash's now.
@@ -684,7 +686,8 @@ impl Workbench {
             crate::beside::say(crate::beside::Say::Away(true));
             return;
         }
-        if self.file_guard(FileThen::CloseWindow, cx) {
+        // Where the last window's close ends the app, what is at work ends with it.
+        if self.file_guard(FileThen::CloseWindow, cx) && (cfg!(target_os = "macos") || self.work_guard(FileThen::CloseWindow, cx)) {
             file_view::drafts::settle(cx);
             self.keep_composers(cx);
             self.close_settings(cx);
@@ -701,6 +704,9 @@ impl Workbench {
         // The keyboard is the card's while it is up, not the editor's
         // under it.
         if !self.file_ask_focus.is_focused(window) {
+            if let Some(pane) = self.file_shown().cloned() {
+                pane.update(cx, |p, cx| p.lends_keys(window, cx));
+            }
             window.focus(&self.file_ask_focus, cx);
         }
         let name = ask.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1194,9 +1200,14 @@ impl Workbench {
         true
     }
 
+    /// Whether the file showing has the keyboard.
+    pub(crate) fn file_keyed(&self, window: &Window, cx: &App) -> bool {
+        self.file_shown().is_some() && self.file_pane_shown() && self.file_focus.contains_focused(window, cx)
+    }
+
     /// ⌘F with the keyboard in the file is that file's find.
     pub(crate) fn file_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.file_shown().is_none() || !self.file_pane_shown() || !self.file_focus.contains_focused(window, cx) {
+        if !self.file_keyed(window, cx) {
             return false;
         }
         self.file_viewer.update(cx, |v, cx| v.find(false, window, cx));

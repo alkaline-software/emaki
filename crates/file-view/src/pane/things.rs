@@ -177,6 +177,7 @@ impl Pane {
         let things = lone_lines(source);
         self.ask_names(&things, cx);
         let (scrollers, changes, library) = (self.scrollers.clone(), self.framed.is_none() && !self.reading_only, crate::notes());
+        let larger = self.larger;
         let Some(canvas) = self.doc_canvas.as_mut() else { return Vec::new() };
         let mut pieces = Vec::new();
         let mut nth: HashMap<String, usize> = HashMap::new();
@@ -216,6 +217,7 @@ impl Pane {
                     figure
                 }
             };
+            figure.update(cx, |f, cx| f.set_larger(larger, cx));
             let (tall, picked, copies) = {
                 let f = figure.read(cx);
                 (f.tall(), f.picked.clone(), f.file.clone().filter(|_| f.facts.what == What::Picture))
@@ -296,6 +298,7 @@ impl Pane {
                 }
             }
             FigureEvent::Bad(words) => cx.emit(PaneEvent::Bad(words.clone())),
+            FigureEvent::Pinch(e) => return self.words_pinched(e, cx),
             FigureEvent::Measured => editor.update(cx, |_, cx| cx.notify()),
         }
         cx.notify();

@@ -52,12 +52,6 @@ impl Pane {
         self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Code(..)) && is_plain(&v.path))
     }
 
-    /// Whether what shows is set in the size of what is read: all but code and a
-    /// text as it is written.
-    pub(crate) fn sized_to_read(&self) -> bool {
-        !self.writes_here() || self.plain_page()
-    }
-
     /// The toolkit's editor set as a page: its face, its size, its lines, and
     /// its words in the column `left` from the sheet's edge and `right` from the
     /// other.

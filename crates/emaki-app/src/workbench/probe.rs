@@ -90,16 +90,23 @@ impl Workbench {
     /// `double`, `right` and `drag` at places in points, `key`, `shot` (a
     /// picture as the window stands), `fresh` (the window drawn anew), `size`,
     /// `cursor` (which one is under the pointer, printed with a label) and
-    /// `in:settings` or `in:main`, whose window the rest are for.
+    /// `in:settings`, `in:files` (the file browser) or `in:main`, whose window
+    /// the rest are for.
     fn probe_real(&mut self, what: &str, cx: &mut Context<Self>) {
         let (how, rest) = what.split_once(':').unwrap_or((what, ""));
         if how == "in" {
-            self.probe_settings = rest == "settings";
+            self.probe_in = rest.to_string();
             return;
         }
         let settings = self.settings_window;
-        let main = cx.windows().into_iter().find(|w| Some(*w) != settings);
-        let Some(handle) = (if self.probe_settings { settings } else { main }) else { return };
+        let files = file_browser::browser(cx).and_then(|b| b.read(cx).window());
+        let main = cx.windows().into_iter().find(|w| Some(*w) != settings && Some(*w) != files);
+        let of = match self.probe_in.as_str() {
+            "settings" => settings,
+            "files" => files,
+            _ => main,
+        };
+        let Some(handle) = of else { return };
         let (how, rest) = (how.to_string(), rest.to_string());
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {

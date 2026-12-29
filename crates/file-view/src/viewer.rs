@@ -34,7 +34,7 @@ pub use acts::{ways, ways_w, ActsHere};
 pub(crate) use foot::{control as foot_control, folded as foot_folded, Form, PageAt, Press, SizeNow, BUTTON as FOOT_BUTTON, CONTROL_H as FOOT_CONTROL, FOLDED as FOOT_FOLDED, ROUND as FOOT_ROUND};
 pub use probe::{lit, press};
 
-actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere, ToggleWrap, Export, Print]);
+actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere, ToggleWrap, PastePlain, Export, Print]);
 
 /// The room the tools' row keeps from its sides.
 const SHEET_MARGIN: f32 = 12.;
@@ -43,14 +43,9 @@ const SHEET_MARGIN: f32 = 12.;
 pub enum ViewerEvent {
     /// Something did not go: to be said over the page.
     Bad(String),
-    /// The words of files are to be set a step larger or smaller, or as they
-    /// were (none), where a file is read or, `written`, where one is written:
-    /// a setting, the same for every file (`Settings::preview`, `editor`).
-    Size { written: bool, closer: Option<bool> },
-    /// Whether spelling and grammar are checked, and in which language, one of
-    /// `file_core::check::LANGUAGES`, or as it was (none): a setting too
-    /// (`Settings::writing`).
-    Writing { check: bool, language: Option<String> },
+    /// Whether spelling and grammar are checked: a setting, the same for every
+    /// file (`Settings::writing`). Which language a file is in is its own.
+    Writing { check: bool },
     /// Where the file's pages and headings are listed is to open, or shut:
     /// asked of a product that has a place of its own for them
     /// (`Navigation::Apart`).
@@ -247,6 +242,15 @@ impl Viewer {
         }
     }
 
+    /// The clipboard's words with none of their looks, where the keyboard is: in
+    /// the file, or in a field over it, which has none to lose.
+    pub fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.pane.as_ref().is_some_and(|pane| pane.update(cx, |p, cx| p.paste_plain(window, cx)));
+        if !here {
+            window.dispatch_action(Box::new(gpui_component::input::Paste), cx);
+        }
+    }
+
     pub fn toggle_raw(&mut self, cx: &mut Context<Self>) {
         if let Some(pane) = &self.pane {
             pane.update(cx, |p, cx| p.toggle_raw(cx));
@@ -283,19 +287,13 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Larger, smaller, or as it was (none): pages and a table by
-    /// themselves, words by the size their kind is set in, everywhere.
+    /// The file larger, smaller, or as it was (none), for as long as it is open.
     pub fn zoom(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
         let Some(pane) = &self.pane else { return };
-        if pane.read(cx).zooms() {
-            pane.update(cx, |p, cx| {
-                p.zoom_step(closer, cx);
-                cx.notify();
-            });
-            return;
-        }
-        let written = !pane.read(cx).sized_to_read();
-        cx.emit(ViewerEvent::Size { written, closer });
+        pane.update(cx, |p, cx| {
+            p.zoom_step(closer, cx);
+            cx.notify();
+        });
     }
 
     /// Escape, where nothing that has the keyboard answers it: a menu goes,
@@ -347,6 +345,7 @@ impl Viewer {
             .on_action(on::<ZoomIn>(this, |v, _, cx| v.zoom(Some(true), cx)))
             .on_action(on::<ZoomOut>(this, |v, _, cx| v.zoom(Some(false), cx)))
             .on_action(on::<ZoomReset>(this, |v, _, cx| v.zoom(None, cx)))
+            .on_action(on::<PastePlain>(this, |v, window, cx| v.paste_plain(window, cx)))
             .on_action(on::<ToggleWrap>(this, |v, window, cx| v.turn_wrap(window, cx)))
             .on_action(on::<FindHere>(this, |v, window, cx| v.find(false, window, cx)))
             .on_action(on::<Export>(this, |v, window, cx| v.export(window, cx)))
@@ -461,7 +460,7 @@ impl Viewer {
         let text = matches!(self.beside(cx), Some(BesideOf::Text));
         let heads = (text && self.heads.takes() > 0.).then(|| self.render_heads(sheet_h - 1., cx)).flatten();
         let sheet_w = (w - if heads.is_some() { self.heads.takes() } else { 0. }).max(80.).round();
-        let covered = covered || self.export.is_some() || self.menus.open.is_some() || pane.read(cx).peek.is_some();
+        let covered = covered || self.export.is_some() || self.menus.open.is_some() || pane.read(cx).peek.is_some() || pane.read(cx).asks_which();
         let made = |pane: &Entity<Pane>, cx: &App| {
             let p = pane.read(cx);
             (p.reader.is_some(), p.word.is_some(), p.deck().is_some(), p.grid().is_some())
@@ -575,6 +574,7 @@ impl Viewer {
         });
         self.menus.name(&self.scrollers);
         all.extend(self.menus.render(pick, close, cx));
+        all.extend(self.pane.clone().and_then(|p| p.update(cx, |p, cx| p.draw_clash(window, cx))));
         all
     }
 

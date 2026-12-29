@@ -50,7 +50,7 @@ pub(crate) struct Kept {
     pub(crate) deck: Option<Beside>,
     /// What the next mark on a PDF is made with.
     pub(crate) kit: super::hand::Kit,
-    /// How the magnifier over a PDF was last set.
+    /// The shape and width of the magnifier over a PDF.
     pub(crate) glass: super::glass::Glass,
     files: HashMap<PathBuf, Place>,
     /// Where the other kinds were left, each in its own words (`crate::left`),

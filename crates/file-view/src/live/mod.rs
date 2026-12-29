@@ -37,10 +37,10 @@ pub(crate) mod trials;
 
 #[allow(unused_imports)]
 pub use editor::{
-    key_bindings, Backspace, Bold, CellAt, Code, Strike, Underline, Colors, Delete, DeleteLineBack, DeleteWordBack, DocEnd, DocStart, Down, Editor, EditorEvent, Enter, Escape, Italic, Left, LineEnd, LineStart, Look, Mark, MenuAt, MenuIssue, MenuLink, Mode, NewLine, Outdent, Piece, PageDown, Stop, PageUp, Right, Scope, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
+    key_bindings, Backspace, Bold, CellAt, Code, Link, Strike, Underline, Colors, Delete, DeleteLineBack, DeleteWordBack, DocEnd, DocStart, Down, Editor, EditorEvent, Enter, Escape, Italic, Left, LineEnd, LineStart, Look, Mark, MenuAt, MenuIssue, MenuLink, Mode, NewLine, Outdent, Piece, PageDown, Stop, PageUp, Right, Scope, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
     Block, Here, LinkAsk, Listed, Make, SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Tab, TableFacts, ToggleTask, Up, WordLeft, WordRight, LIVE_CONTEXT,
 };
-pub(crate) use editor::{address, Capitals, Still, StillElement};
+pub(crate) use editor::{address, Looks, Capitals, Still, StillElement};
 pub(crate) use lines::{begins_block, begins_item};
 pub(crate) use markdown::{alert_title, is_alert};
 #[allow(unused_imports)]

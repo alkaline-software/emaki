@@ -7,7 +7,9 @@
 //! (Name, Size, Date Modified), a folder opened in place by its arrow, the
 //! rows on alternate grounds; at its foot New Folder (where a folder is
 //! what is asked for, or a place to save), Cancel and the panel's own
-//! action. The list is folders first, then the files, by name.
+//! action. The list is in the order of the head pressed, which wears an arrow
+//! and turns round at the next press; the button beside the views says the order
+//! in all three of them.
 //!
 //! A folder shows three ways: as the list, in columns and as icons
 //! (`View`, the two besides the list in `views.rs`).
@@ -17,10 +19,11 @@
 //! `PanelView` draws it in the window that is open.
 
 mod name;
+mod order;
 mod views;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,7 +37,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 
-use crate::disk::{self, Entry, Journal, Listing};
+use crate::disk::{self, By, Entry, Journal, Listing, Order};
 use crate::widgets::*;
 use crate::words::{count, day, phrase, speak, t, tf};
 use crate::{cloud, Ask, Chosen, Computer, Host, Kept, Pictures, Remote, Want};
@@ -53,7 +56,7 @@ const PANEL_CONTEXT: &str = "FilePanel";
 
 const PANEL_W: Pixels = px(820.);
 const PANEL_H: Pixels = px(520.);
-const PANEL_MIN: Size<Pixels> = Size { width: px(640.), height: px(400.) };
+const PANEL_MIN: Size<Pixels> = Size { width: px(700.), height: px(400.) };
 const SIDE_W: Pixels = px(190.);
 const BAR_H: f32 = 52.;
 const HEAD_H: f32 = 26.;
@@ -226,6 +229,16 @@ pub struct Browser {
     /// The list of the folders the one showing is in.
     crumbs: bool,
     crumbs_scroll: ScrollHandle,
+    /// The order things stand in, how often it was changed, what it was before
+    /// the last press on a head, which a second press at once puts back, and
+    /// its list, out or away.
+    order: Order,
+    orders: u64,
+    order_was: Option<Order>,
+    ordering: bool,
+    order_scroll: ScrollHandle,
+    order_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    order_hung: Hung,
     /// What is hidden is left out (⌘⇧.).
     hide: bool,
     /// The computer switcher's list is open.
@@ -247,6 +260,7 @@ pub struct Browser {
     /// this one); those coming, going (computer, path, where it stood)
     /// and moving to another place in the list (by how many rows).
     places: BTreeMap<String, Vec<String>>,
+    given: BTreeSet<String>,
     places_coming: HashMap<String, (Instant, u64)>,
     places_gone: Vec<(String, String, usize, Instant)>,
     places_slide: HashMap<String, (f32, Instant, u64)>,
@@ -343,6 +357,14 @@ impl Browser {
             host,
             ask: Ask::new("", Want::Folder, "", "icons/folder-open.svg", ""),
             places: kept.places,
+            given: kept.given,
+            order: kept.order,
+            orders: Default::default(),
+            order_was: Default::default(),
+            ordering: Default::default(),
+            order_scroll: Default::default(),
+            order_at: Default::default(),
+            order_hung: Hung::default(),
             view: kept.view.as_deref().and_then(View::parse).unwrap_or_default(),
             cols,
             window: Default::default(),
@@ -429,6 +451,8 @@ impl Browser {
             view: (self.view != View::default()).then(|| self.view.key().to_string()),
             columns: (self.cols != Cols::default()).then_some((self.cols.name, self.cols.size, self.cols.date)),
             places: self.places.clone(),
+            order: self.order,
+            given: self.given.clone(),
         };
         self.host.keep(kept, cx);
     }
@@ -633,7 +657,7 @@ fn parent_of(path: &str) -> Option<String> {
 /// A folder read, iCloud Drive with what the apps have in it beside the
 /// person's own: each an entry named by its whole path, in its name's
 /// place among the folders.
-fn read_folder(reader: &Reader, path: &str) -> Result<Listing, String> {
+fn read_folder(reader: &Reader, path: &str, how: How) -> Result<Listing, String> {
     let mut l = match reader {
         Some((remote, id)) => remote.list(id, path)?,
         None => disk::list(path)?,
@@ -641,8 +665,8 @@ fn read_folder(reader: &Reader, path: &str) -> Result<Listing, String> {
     if reader.is_none() && cloud::is_drive(&l.path) {
         let modified = |at: &str| std::fs::metadata(at).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
         l.entries.extend(cloud::apps().into_iter().map(|at| Entry { modified: modified(&at), name: at, dir: true, size: None }));
-        l.entries.sort_by_cached_key(|e| (!e.dir, disk::natural_key(&step_name(&e.name))));
     }
+    how.set(&mut l);
     Ok(l)
 }
 
@@ -659,12 +683,18 @@ fn dot_folder(ask: &Ask, e: &Entry) -> bool {
     ask.folder() && e.dir && e.name.starts_with('.')
 }
 
-/// A folder's list in the panel's order: by name, but where a
-/// folder is asked for the folders that can be chosen first, then the dot folders,
-/// then the files.
-fn in_order(mut l: Listing, ask: &Ask) -> Listing {
-    l.entries.sort_by_key(|e| (!e.dir, dot_folder(ask, e)));
-    l
+/// How a folder's list is put in order: the order asked for, and whether a
+/// folder is what is to be chosen in it.
+#[derive(Clone, Copy, PartialEq)]
+struct How {
+    order: Order,
+    folders: bool,
+}
+
+impl How {
+    fn set(self, l: &mut Listing) {
+        disk::arrange(&mut l.entries, self.order, self.folders, |e| step_name(&e.name));
+    }
 }
 
 /// These less what is an app's own folder in iCloud Drive, which is not
@@ -715,6 +745,26 @@ fn place_icon(path: &str, home: Option<&str>) -> &'static str {
         (true, "Documents") => "icons/file-text.svg",
         (true, "Downloads") => "icons/download.svg",
         _ => "icons/folder.svg",
+    }
+}
+
+/// The folders of a home its places begin with, in the Finder's order.
+const FIRST: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+
+/// Desktop and Downloads put in a list a person made, where the Finder has them:
+/// on both sides of Documents, else after the home, else at the end. What is
+/// there stays as it stands. `there` is the path of one that is in the home.
+fn give(list: &mut Vec<String>, home: &str, there: impl Fn(&str) -> Option<String>) {
+    let [desktop, documents, downloads] = FIRST;
+    let place = |list: &[String], path: &str| list.iter().position(|p| p == path);
+    let around = |list: &[String]| place(list, &join(home, documents));
+    if let Some(path) = there(desktop).filter(|p| !list.contains(p)) {
+        let at = around(list).or_else(|| place(list, home).map(|at| at + 1)).unwrap_or(list.len());
+        list.insert(at, path);
+    }
+    if let Some(path) = there(downloads).filter(|p| !list.contains(p)) {
+        let at = around(list).or_else(|| place(list, &join(home, desktop))).or_else(|| place(list, home)).map_or(list.len(), |at| at + 1);
+        list.insert(at, path);
     }
 }
 
@@ -778,11 +828,13 @@ impl Browser {
         self.replacing = None;
         (self.renaming, self.rename_after) = (None, None);
         self.note = None;
-        (self.crumbs, self.computers, self.menu) = (false, false, None);
+        (self.crumbs, self.ordering, self.computers, self.menu) = (false, false, false, None);
         self.picker_go(place, start.unwrap_or_default(), false, cx);
         let (this, host, open) = (cx.entity(), self.host.clone(), self.window);
         cx.defer(move |cx| {
-            cx.activate(true);
+            if host.comes_forward() {
+                cx.activate(true);
+            }
             if let Some(h) = open {
                 let shown = h.update(cx, |_, window, cx| {
                     window.set_window_title(&title);
@@ -892,7 +944,7 @@ impl Browser {
         self.search = None;
         self.naming = None;
         self.focus = None;
-        self.crumbs = false;
+        (self.crumbs, self.ordering) = (false, false);
         self.pictures = None;
         self.preview_pictures = None;
         self.big_icons.borrow_mut().clear();
@@ -923,35 +975,46 @@ impl Browser {
         p.crumbs = false;
         p.read = Read::Asking;
         p.serial += 1;
-        let (serial, key) = (p.serial, p.ask.key);
+        let (serial, key, how) = (p.serial, p.ask.key, p.how());
         let reader = p.reader();
         let here = place.is_none();
         let task = cx.background_spawn(async move {
-            let got = read_folder(&reader, &path);
-            // Of this computer's home the one folder asked for is looked for
-            // where another folder is read first.
-            let documents = got.as_ref().is_ok_and(|l| here && Path::new(&l.home).join("Documents").is_dir());
-            (got, documents)
+            let got = read_folder(&reader, &path, how);
+            // Of this computer's home the folders its places begin with are
+            // looked for where another folder is read first. Whether they are
+            // there, no more: the system asks the person before it lets an app
+            // see what is in one, and that is theirs to begin, by going there.
+            let first: Vec<String> = match &got {
+                Ok(l) if here => FIRST.iter().filter(|name| Path::new(&l.home).join(name).is_dir()).map(|name| name.to_string()).collect(),
+                _ => Vec::new(),
+            };
+            (got, first)
         });
         cx.spawn(async move |this, cx| {
-            let (got, documents) = task.await;
+            let (got, first) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let p = &mut *this;
                 if p.serial != serial {
                     return;
                 }
+                let mut given = false;
                 match got {
-                    Ok(listing) => {
+                    Ok(mut listing) => {
+                        // Another order was asked for as it was read.
+                        if p.how() != how {
+                            p.how().set(&mut listing);
+                        }
                         // The home's folders name the computer's places.
                         if listing.path == listing.home {
                             p.homes.insert(place.clone(), (listing.home.clone(), listing.entries.iter().filter(|e| e.dir).map(|e| e.name.clone()).collect()));
                         } else if p.homes.get(&place).is_none_or(|(h, _)| *h != listing.home) {
-                            p.homes.insert(place.clone(), (listing.home.clone(), documents.then(|| "Documents".to_string()).into_iter().collect()));
+                            p.homes.insert(place.clone(), (listing.home.clone(), first));
                         }
+                        given = p.places_given();
                         p.path = listing.path.clone();
                         p.last.insert((key, place.clone()), listing.path.clone());
                         let after = p.choose_after.take().filter(|c| listing.entries.iter().any(|e| join(&listing.path, &e.name) == *c));
-                        p.read = Read::Ready(Rc::new(in_order(listing, &p.ask)));
+                        p.read = Read::Ready(Rc::new(listing));
                         p.scroll.set_offset(point(px(0.), px(0.)));
                         p.cols_scroll.set_offset(point(px(0.), px(0.)));
                         if let Some(path) = after {
@@ -961,6 +1024,9 @@ impl Browser {
                         }
                     }
                     Err(e) => this.read = Read::Failed(e),
+                }
+                if given {
+                    this.keep(cx);
                 }
                 cx.notify();
             });
@@ -1087,8 +1153,8 @@ impl Browser {
             return;
         }
         p.kids.insert(path.to_string(), Read::Asking);
-        let (reader, serial, at) = (p.reader(), p.serial, path.to_string());
-        let task = cx.background_spawn(async move { read_folder(&reader, &at) });
+        let (reader, serial, at, how) = (p.reader(), p.serial, path.to_string(), p.how());
+        let task = cx.background_spawn(async move { read_folder(&reader, &at, how) });
         let at = path.to_string();
         cx.spawn(async move |this, cx| {
             let got = task.await;
@@ -1097,8 +1163,11 @@ impl Browser {
                     return;
                 }
                 match got {
-                    Ok(l) => {
-                        this.kids.insert(at.clone(), Read::Ready(Rc::new(in_order(l, &this.ask))));
+                    Ok(mut l) => {
+                        if this.how() != how {
+                            this.how().set(&mut l);
+                        }
+                        this.kids.insert(at.clone(), Read::Ready(Rc::new(l)));
                         if this.open.contains(&at) {
                             this.picker_fold(&at, true, cx);
                         }
@@ -1474,7 +1543,7 @@ impl Browser {
         let before = self.picker_rows(cx);
         let p = &mut *self;
         p.reload_serial += 1;
-        let (serial, again, reader) = (p.serial, p.reload_serial, p.reader());
+        let (serial, again, reader, how) = (p.serial, p.reload_serial, p.reader(), p.how());
         let mut dirs: Vec<String> = std::iter::once(p.path.clone()).chain(p.open.iter().cloned()).chain(p.trail.iter().cloned()).collect();
         if let [one] = &p.chosen[..] {
             if p.view == View::Columns && matches!(p.kids.get(one), Some(Read::Ready(_))) {
@@ -1483,7 +1552,7 @@ impl Browser {
         }
         dirs.sort();
         dirs.dedup();
-        let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let got = read_folder(&reader, &d); (d, got) }).collect::<Vec<_>>() });
+        let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let got = read_folder(&reader, &d, how); (d, got) }).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let got = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1492,10 +1561,16 @@ impl Browser {
                 }
                 for (dir, read) in got {
                     let p = &mut *this;
+                    let read = read.map(|mut l| {
+                        if p.how() != how {
+                            p.how().set(&mut l);
+                        }
+                        Rc::new(l)
+                    });
                     match read {
-                        Ok(l) if dir == p.path => p.read = Read::Ready(Rc::new(in_order(l, &p.ask))),
+                        Ok(l) if dir == p.path => p.read = Read::Ready(l),
                         Ok(l) => {
-                            p.kids.insert(dir, Read::Ready(Rc::new(in_order(l, &p.ask))));
+                            p.kids.insert(dir, Read::Ready(l));
                         }
                         Err(_) if dir != p.path => {
                             p.kids.remove(&dir);
@@ -2037,7 +2112,7 @@ impl Browser {
         // Escape in the name of a new file is the panel's, and so are the
         // keys that go about the disk.
         let saving = self.saving.as_ref().is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
-        if saving && k.key == "escape" && !self.crumbs && !self.computers && self.menu.is_none() {
+        if saving && k.key == "escape" && !self.crumbs && !self.ordering && !self.computers && self.menu.is_none() {
             cx.stop_propagation();
             return window.remove_window();
         }
@@ -2068,8 +2143,8 @@ impl Browser {
             }
             return;
         }
-        if (self.crumbs || self.computers || self.menu.is_some()) && k.key == "escape" {
-            self.crumbs = false;
+        if (self.crumbs || self.ordering || self.computers || self.menu.is_some()) && k.key == "escape" {
+            (self.crumbs, self.ordering) = (false, false);
             self.computers = false;
             self.menu = None;
             cx.stop_propagation();
@@ -2225,7 +2300,7 @@ impl Browser {
             View::List => self.picker_list(cx),
             _ => self.view_body(cx),
         };
-        let pane = v_flex().flex_1().min_w_0().min_h_0().relative().child(self.picker_top(cx)).child(body).children(self.save_strip(cx)).child(self.picker_foot(cx)).children(self.picker_crumbs(cx));
+        let pane = v_flex().flex_1().min_w_0().min_h_0().relative().child(self.picker_top(cx)).child(body).children(self.save_strip(cx)).child(self.picker_foot(cx)).children(self.picker_crumbs(cx)).children(self.picker_orders(cx));
         root.child(h_flex().size_full().items_stretch().child(self.picker_side(cx)).child(pane)).children(self.picker_computers(cx)).children(self.picker_menu(window, cx)).children(self.replace_card(cx)).into_any_element()
     }
 
@@ -2315,14 +2390,31 @@ impl Browser {
         self.places.get(self.place.as_deref().unwrap_or("")).cloned().unwrap_or_else(|| self.picker_places_own())
     }
 
-    /// The places a computer begins with: its home, the Documents in it,
-    /// and on a Mac its iCloud Drive, which is nowhere a person would
-    /// look for it on the disk.
+    /// The places a computer begins with: its home, the Desktop, Documents and
+    /// Downloads in it, in the Finder's order, and on a Mac its iCloud Drive,
+    /// which is nowhere a person would look for it on the disk.
     fn picker_places_own(&self) -> Vec<String> {
         let p = self;
         let Some((home, names)) = p.homes.get(&p.place) else { return Vec::new() };
-        let documents = names.iter().any(|n| n == "Documents").then(|| join(home, "Documents"));
-        std::iter::once(home.clone()).chain(documents).chain(p.cloud.clone().filter(|_| p.place.is_none())).collect()
+        let first = FIRST.iter().filter(|first| names.iter().any(|n| n == *first)).map(|name| join(home, name));
+        std::iter::once(home.clone()).chain(first).chain(p.cloud.clone().filter(|_| p.place.is_none())).collect()
+    }
+
+    /// Places a person made their own before Desktop and Downloads were among
+    /// the first are given the two, once.
+    /// Whether they were.
+    fn places_given(&mut self) -> bool {
+        let key = self.place.clone().unwrap_or_default();
+        // Of another computer nothing is known until its home is read.
+        let Some((home, names)) = self.homes.get(&self.place).filter(|(_, names)| !names.is_empty()) else { return false };
+        let Some(list) = self.places.get_mut(&key).filter(|_| !self.given.contains(&key)) else { return false };
+        give(list, home, |name| names.iter().any(|n| n == name).then(|| join(home, name)));
+        self.given.insert(key.clone());
+        // Theirs are the first ones now, and those they stay.
+        if self.places.get(&key).is_some_and(|list| *list == self.picker_places_own()) {
+            self.places.remove(&key);
+        }
+        true
     }
 
     /// Whether the person has made any computer's places their own.
@@ -2347,6 +2439,8 @@ impl Browser {
             return;
         }
         let key = self.place.clone().unwrap_or_default();
+        // Those a person makes now are made with the first ones in sight.
+        self.given.insert(key.clone());
         // Back as they began, they are the computer's again.
         if list == self.picker_places_own() {
             self.places.remove(&key);
@@ -2544,7 +2638,7 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.computers = !this.computers;
                         this.computers_scroll.set_offset(Point::default());
-                        this.crumbs = false;
+                        (this.crumbs, this.ordering) = (false, false);
                         cx.notify();
                     }))
             })
@@ -2822,6 +2916,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.crumbs = !this.crumbs && !this.path.is_empty();
+                this.ordering = false;
                 this.folder_hung = Hung::default();
                 this.crumbs_scroll.set_offset(Point::default());
                 this.computers = false;
@@ -2854,8 +2949,10 @@ impl Browser {
         });
         Self::drag_region(h_flex().h(px(BAR_H)).flex_shrink_0().px(px(14.)).gap(px(10.)).items_center(), cx)
             .child(nav)
-            .child(div().flex_1().min_w_0().flex().justify_center().child(folder))
+            // The search gives way before the folder's name does.
+            .child(div().flex_1().min_w(px(148.)).flex().justify_center().child(folder))
             .child(self.picker_views(cx))
+            .child(self.picker_order(cx))
             .children(search)
             .into_any_element()
     }
@@ -2990,17 +3087,6 @@ impl Browser {
                     }),
                 )
         };
-        // A column's name: a double press on it puts it back too.
-        let cell = |ix: usize, el: Div| {
-            el.id(("browser-col", ix)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2 {
-                        this.picker_col_reset(ix, cx);
-                    }
-                }),
-            )
-        };
         let head = h_flex()
             .h(px(HEAD_H))
             .flex_shrink_0()
@@ -3010,12 +3096,11 @@ impl Browser {
             .overflow_hidden()
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .child(cell(0, div().w(px(self.name_now)).flex_shrink_0().min_w_0().pl(px(TWIST_W)).truncate().child(t("Name"))))
+            .child(self.picker_head_cell(0, cx))
             .child(grip(0))
-            .child(cell(1, div().w(px(self.cols.size)).flex_shrink_0().flex().justify_end().overflow_hidden().child(t("Size"))))
+            .child(self.picker_head_cell(1, cx))
             .child(grip(1))
-            .child(cell(2, div().w(px(self.cols.date)).flex_shrink_0().truncate().child(t("Date Modified"))))
+            .child(self.picker_head_cell(2, cx))
             .child(grip(2))
             .child(div().flex_1());
         let body: AnyElement = match &self.read {
@@ -3114,7 +3199,7 @@ impl Browser {
                         let dir = this.path.clone();
                         this.picker_copy_in(d.paths(), dir, cx);
                     }))
-                    .with_animation(ElementId::Name(format!("browser-fade-{}-list", self.serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
+                    .with_animation(ElementId::Name(format!("browser-fade-{}-{}-list", self.serial, self.orders).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
                 let ground = theme.background;
                 div()
                     .relative()
@@ -3697,7 +3782,30 @@ fn count_rows(w: &Browser, dir: &str, entries: &[Entry]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::carried;
+    use super::{carried, give, join};
+
+    /// Someone's own places take Desktop and Downloads in as the Finder has
+    /// them, and nothing of theirs moves among the rest.
+    #[cfg(unix)]
+    #[test]
+    fn the_two_new_places_go_in_beside_documents() {
+        let given = |list: &[&str]| {
+            let mut list: Vec<String> = list.iter().map(|p| p.to_string()).collect();
+            give(&mut list, "/h", |name| Some(join("/h", name)));
+            list.join(" ")
+        };
+        assert_eq!(given(&["/h", "/h/Documents", "/work"]), "/h /h/Desktop /h/Documents /h/Downloads /work");
+        assert_eq!(given(&["/work", "/h/Documents"]), "/work /h/Desktop /h/Documents /h/Downloads");
+        assert_eq!(given(&["/work", "/h", "/b"]), "/work /h /h/Desktop /h/Downloads /b");
+        assert_eq!(given(&["/work"]), "/work /h/Desktop /h/Downloads");
+        assert_eq!(given(&[]), "/h/Desktop /h/Downloads");
+        // One that is there stays where it is.
+        assert_eq!(given(&["/h/Downloads", "/h", "/h/Documents"]), "/h/Downloads /h /h/Desktop /h/Documents");
+        // And one that is not on the disk is not made up.
+        let mut none = vec!["/h".to_string()];
+        give(&mut none, "/h", |_| None);
+        assert_eq!(none, ["/h"]);
+    }
 
     /// A folder given another name takes what is under it along, and nothing
     /// whose name only begins the same.

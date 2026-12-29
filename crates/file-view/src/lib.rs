@@ -40,6 +40,7 @@ pub mod links;
 mod left;
 mod lightbox;
 pub mod live;
+pub mod looks;
 pub mod look;
 pub mod magnet;
 pub mod media;
@@ -75,7 +76,7 @@ mod words;
 mod written;
 
 pub use fetch::Fetcher;
-pub use viewer::{press, ways, ways_w, ActsHere, Export, FindHere, Print, ReplaceHere, Save, ToggleContents, ToggleRaw, ToggleWrap, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
+pub use viewer::{press, ways, ways_w, ActsHere, Export, FindHere, PastePlain, Print, ReplaceHere, Save, ToggleContents, ToggleRaw, ToggleWrap, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
 pub use file_core::notes;
 pub use host::{install, key_bindings, load, notes_changed, set_author, Acts, Asked, Choice, Host, Kept, Navigation, Page, Rows, Settings, BEGAN};
 pub(crate) use host::{app, ask as ask_host, env, host, kept, notes, on, page};

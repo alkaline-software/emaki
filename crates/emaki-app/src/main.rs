@@ -16,6 +16,7 @@ mod copilot;
 mod csd;
 mod fonts;
 mod format;
+mod found;
 mod harness_page;
 mod hub;
 mod i18n;
@@ -71,6 +72,7 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("secondary-g", FindNext, Some(KEY_CONTEXT)),
         // The file's pane: what was changed in its editor goes to the file.
         KeyBinding::new("secondary-s", file_view::Save, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-shift-v", file_view::PastePlain, Some(KEY_CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" }, file_view::ReplaceHere, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPrev, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-enter", Send, Some(COMPOSER_CONTEXT)),
@@ -184,6 +186,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::os_action(t("Cut"), gpui_component::input::Cut, OsAction::Cut),
                 MenuItem::os_action(t("Copy"), gpui_component::input::Copy, OsAction::Copy),
                 MenuItem::os_action(t("Paste"), gpui_component::input::Paste, OsAction::Paste),
+                MenuItem::action(t("Paste as Plain Text"), file_view::PastePlain),
                 MenuItem::os_action(t("Select All"), gpui_component::input::SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action(t("Replace"), file_view::ReplaceHere),
@@ -284,7 +287,9 @@ pub(crate) fn in_main(cx: &mut App, f: impl FnOnce(&mut Workbench, &mut Window, 
         }
         let Some((workbench, handle)) = main_window(cx) else { return };
         let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
+            if !sys::behind() {
+                window.activate_window();
+            }
             workbench.update(cx, |w, cx| f(w, window, cx));
         });
     });
@@ -301,21 +306,29 @@ pub(crate) fn end(cx: &mut App) {
 /// Whether the app may end: asked by a Mac of every way out, the Dock's Quit, a
 /// log out and a shutdown among them (`on_should_quit`), and by `quit`. The
 /// files with changes not saved are the main window's, which asks about them
-/// and comes forward to; with it closed there are none.
+/// and comes forward to, and about the sessions at work after them.
 fn may_quit(cx: &mut App) -> bool {
     if ENDS.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
-    let Some((workbench, handle)) = main_window(cx) else { return true };
+    let Some((workbench, handle)) = main_window(cx) else {
+        // With the window closed the sessions work on: one is opened to ask
+        // in, and with none at work it quits by itself.
+        if beside::on() || !workbench::anything_runs(cx) {
+            return true;
+        }
+        in_main(cx, |w, _, cx| w.quit_once_known(cx));
+        return false;
+    };
     let may = handle.update(cx, |_, window, cx| {
         let may = workbench.update(cx, |w, cx| w.may_quit(cx));
-        if !may {
+        if !may && !sys::behind() {
             window.activate_window();
         }
         may
     });
     let may = may.unwrap_or(true);
-    if !may {
+    if !may && !sys::behind() {
         cx.activate(true);
     }
     may
@@ -464,6 +477,7 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
             window.focus(&workbench.read(cx).focus_handle(cx), cx);
             workbench.update(cx, |w, cx| {
                 browser::install(cx);
+                w.drafts_open(cx);
                 w.drafts_back(window, cx);
                 w.fetch_chosen(cx);
             });
@@ -473,7 +487,7 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
             window.on_window_should_close(cx, move |window, cx| {
                 asked
                     .update(cx, |w, cx| {
-                        let go = w.file_guard(crate::panels::FileThen::CloseWindow, cx);
+                        let go = w.file_guard(crate::panels::FileThen::CloseWindow, cx) && (cfg!(target_os = "macos") || w.work_guard(crate::panels::FileThen::CloseWindow, cx));
                         if go {
                             file_view::drafts::settle(cx);
                             w.keep_composers(cx);
@@ -503,7 +517,9 @@ pub(crate) fn reopen(cx: &mut App) {
             eprintln!("emaki: could not open a window: {e}");
         }
     }
-    cx.activate(true);
+    if !sys::behind() {
+        cx.activate(true);
+    }
 }
 
 fn main() {

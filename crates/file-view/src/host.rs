@@ -58,6 +58,14 @@ pub trait Host: 'static {
         std::sync::Arc::new(file_core::notes::Beside)
     }
 
+    /// Whether ⌘K in a text as it reads makes a link, as in Word. False in a
+    /// product whose window has ⌘K for its own: nothing is bound there to it nor
+    /// to a chord it begins, so the window hears it at once. Asked as the keys
+    /// are bound.
+    fn link_key(&self) -> bool {
+        true
+    }
+
     /// How a note reads and is written down (`Page`), asked at every drawing.
     fn page(&self) -> Page {
         Page::default()
@@ -258,8 +266,9 @@ pub struct Kept {
     /// A long line of a file as it is written goes on past the window's edge
     /// and is scrolled to.
     pub unwrapped: Option<bool>,
-    /// The language the cells of a table are marked in for spelling and grammar,
-    /// by `file_core::check::LANGUAGES`; none until it is asked for, since most
+    /// The language the cells of a table are marked in for spelling and grammar
+    /// where a file says no other, by `file_core::check::choices`; none until it is
+    /// asked for, since most
     /// of what a table holds is names, codes and figures.
     pub tables_checked: Option<String>,
     /// The faces last chosen for words, the newest first, in every Office file.
@@ -295,16 +304,15 @@ pub enum Place {
 /// What of a product's settings the panes go by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    /// How large a file is set as it reads, and as it is written, in points.
+    /// How large a file is set as it reads, and as it is written, in points:
+    /// what 100% is at the foot of each.
     pub preview: f32,
     pub editor: f32,
-    /// Those two as the product has them before a person changes them, which is
-    /// what the foot calls 100%.
-    pub whole: (f32, f32),
     /// A file that shows two ways opens as it is written.
     pub raw: bool,
-    /// The language spelling and grammar are checked in, one of
-    /// `file_core::check::LANGUAGES`; none where nothing is marked.
+    /// The language spelling and grammar are checked in where a file says no other,
+    /// a key of `file_core::check::choices`: `auto` has it told from the text. None
+    /// where nothing is marked.
     pub writing: Option<String>,
     /// The languages a save puts in form first, by `file_core::format`'s keys.
     pub formats: Vec<String>,
@@ -312,7 +320,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { preview: 16., editor: 13., whole: (16., 13.), raw: false, writing: Some("en-US".into()), formats: Vec::new() }
+        Self { preview: 16., editor: 13., raw: false, writing: Some(file_core::check::AUTO.0.into()), formats: Vec::new() }
     }
 }
 
@@ -362,12 +370,14 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
     crate::office_ui::bind_keys(cx);
     crate::reader::bind_keys(cx);
     crate::export::bind_keys(cx);
+    crate::pane::disk::bind_keys(cx);
 }
 
 /// The panes' keys that go among the window's own, which may be looked at
 /// and changed there: the find's, the rendered editor's and the code
 /// editor's.
 pub fn key_bindings() -> Vec<KeyBinding> {
+    use crate::viewer::PastePlain;
     use crate::pane::{CheckSpelling, FindAll, FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
     let mut keys = vec![
         KeyBinding::new("escape", FindClose, Some(PANE_CONTEXT)),
@@ -379,6 +389,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-r" } else { "alt-r" }, FindRegex, Some(FIND_CONTEXT)),
         KeyBinding::new("alt-enter", FindAll, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPreviousHere, Some(PANE_CONTEXT)),
+        // A field's words have no look to lose, so there it is Paste itself.
+        KeyBinding::new("secondary-shift-v", gpui_component::input::Paste, Some("Input")),
+        KeyBinding::new("secondary-shift-v", PastePlain, Some(PANE_CONTEXT)),
+        KeyBinding::new("secondary-shift-v", PastePlain, Some(crate::sublime::CONTEXT)),
         // Office's own, in every file whose words are checked.
         KeyBinding::new("f7", CheckSpelling, Some(PANE_CONTEXT)),
     ];
@@ -387,6 +401,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     keys.extend(crate::pane::running::key_bindings());
     keys.extend(crate::sublime::bindings());
     keys
+}
+
+/// Whether ⌘K is the link's in a text as it reads (`Host::link_key`).
+pub(crate) fn link_key() -> bool {
+    host().is_none_or(|h| h.link_key())
 }
 
 pub(crate) fn host() -> Option<Rc<dyn Host>> {

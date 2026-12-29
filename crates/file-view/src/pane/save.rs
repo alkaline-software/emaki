@@ -347,8 +347,9 @@ fn sweep(rows: &[serde_json::Value], own: u32, alive: &dyn Fn(u32) -> bool) {
 impl Pane {
     /// ⌘S: what is in the file's editor goes to the file. A file that
     /// was written by someone else since it was read here (the agent,
-    /// most often) is not written over at the first asking: the row
-    /// under the composer says so, and a second ⌘S does it.
+    /// most often) is not written over: which version is kept is asked
+    /// (`pane/disk.rs`), however often ⌘S is pressed. One that is gone is
+    /// written again where it was.
     ///
     /// A language with a formatter is put in its form first
     /// (`file_core::format`: R, by Air), in the editor as one step of
@@ -357,32 +358,30 @@ impl Pane {
     /// The Word document showing is written to its file. Whether it was.
     pub(crate) fn save_word(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.word.clone() else { return false };
-        let (path, mtime) = (pane.read(cx).path.clone(), pane.read(cx).mtime);
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        if on_disk != mtime && self.conflict != Some(on_disk) {
-            self.conflict = Some(on_disk);
-            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
+        let name = self.name();
+        if self.stopped(cx) {
             return false;
         }
-        self.conflict = None;
         let saved = pane.update(cx, |pane, cx| pane.save(cx));
         if let Err(why) = &saved {
             cx.emit(PaneEvent::Bad(tf("{name} could not be saved: {e}", &[("name", &name), ("e", why)])));
         }
-                cx.notify();
+        cx.notify();
         saved.is_ok()
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.looked {
+        // The question it asked is still to be answered.
+        if self.looked || self.asks_which() {
             return;
         }
         // One with no place yet asks for it, and so does one of a kind that
         // is only read, once it has changes.
         // Words still in a cell go in first; the workbook may refuse them.
         if self.grid().cloned().is_some_and(|g| !g.update(cx, |g, cx| g.finish(cx))) {
+            return;
+        }
+        if self.writes_itself().is_none() && self.put_back(cx) {
             return;
         }
         if self.untitled.is_some() || (self.written_as(cx).is_some() && self.dirty(cx)) {
@@ -420,12 +419,6 @@ impl Pane {
         }
         let Some(ed) = self.editor.as_ref().filter(|ed| ed.dirty(cx)) else { return };
         let (path, text, lang) = (ed.path.clone(), ed.state.read(cx).value().to_string(), ed.lang);
-        // Moved a moment ago, it is written where it went.
-        if !path.exists() {
-            if let Some(to) = self.where_it_went(&path) {
-                self.moved(to, cx);
-            }
-        }
         // Off in Settings, a file is saved as typed. On, its formatter
         // runs on a thread of its own and the file is written when it
         // answers: a program can take seconds.
@@ -522,12 +515,8 @@ impl Pane {
         let path = ed.path.clone();
         let text = formed.unwrap_or_else(|| ed.state.read(cx).value().to_string());
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
         // One that is gone is written anew: there is nothing to write over.
-        if on_disk.is_some() && on_disk != ed.mtime && self.conflict != Some(on_disk) {
-            self.conflict = Some(on_disk);
-            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
+        if self.stopped(cx) {
             return;
         }
         let coding = self.view.as_ref().map(|v| v.coding).unwrap_or_default();
@@ -538,7 +527,7 @@ impl Pane {
             cx.notify();
             return;
         }
-        self.conflict = None;
+        self.gone = false;
         // What is typed from here on is a step of undo of its own, so one
         // step back is the file as saved.
         if let Some(ed) = self.editor.as_ref() {
@@ -571,16 +560,10 @@ impl Pane {
     /// The PDF showing is written to its file. Whether it was.
     pub(crate) fn save_pdf(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(reader) = self.reader.clone() else { return false };
-        let path = self.path.clone();
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        if !reader.read(cx).stands() && self.conflict != Some(on_disk) {
-            self.conflict = Some(on_disk);
-            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
+        let name = self.name();
+        if self.stopped(cx) {
             return false;
         }
-        self.conflict = None;
         let saved = reader.update(cx, |r, cx| r.save(cx));
         if let Err(why) = &saved {
             cx.emit(PaneEvent::Bad(tf("{name} could not be saved: {e}", &[("name", &name), ("e", why)])));
@@ -682,7 +665,7 @@ impl Pane {
         true
     }
 
-    fn could_not(&self, path: &Path, why: &str, cx: &mut Context<Self>) {
+    pub(super) fn could_not(&self, path: &Path, why: &str, cx: &mut Context<Self>) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         cx.emit(PaneEvent::Bad(tf("{name} could not be saved: {e}", &[("name", &name), ("e", &why)])));
     }

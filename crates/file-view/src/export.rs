@@ -160,21 +160,44 @@ pub fn forms(kind: Kind, ext: &str) -> Vec<Form> {
     all.iter().copied().filter(|f| !own(f)).collect()
 }
 
-/// How the sheet was last left, the same for every file of a kind.
+/// What the last file made leaves for the next: what each kind is made into,
+/// and what it is printed on. How one file was laid out (a deck's notes, a
+/// page on its side, a scale, some of its pages) was for that file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
     /// What each kind was last made into.
     pub forms: BTreeMap<String, String>,
-    pub text: Option<Options>,
-    pub face: String,
-    pub code: code::How,
-    pub deck: DeckHow,
-    /// A table that is a text: a workbook says these itself.
-    pub table: Option<crate::sheet::on_paper::How>,
+    /// The paper, none until one was chosen: the region's.
+    pub paper: Option<String>,
     pub dots: Option<u32>,
-    /// Where the last file was put.
+    /// Where the last text with no file of its own was put. A file's is
+    /// offered beside it.
     pub folder: Option<PathBuf>,
+}
+
+impl Kept {
+    /// What a file made as this leaves.
+    fn made(&mut self, kind: Kind, form: Form, how: &How) {
+        self.forms.insert(format!("{kind:?}"), form.key().into());
+        // A workbook's paper is its own.
+        let paper = match kind {
+            Kind::Book => "",
+            Kind::Table => &how.book.paper,
+            _ => how.text.paper.as_str(),
+        };
+        if !paper.is_empty() {
+            self.paper = Some(paper.into());
+        }
+        if form == Form::Picture {
+            self.dots = Some(how.dots);
+        }
+    }
+
+    fn form(&self, kind: Kind, forms: &[Form]) -> Option<Form> {
+        let last = self.forms.get(&format!("{kind:?}")).and_then(|k| forms.iter().find(|f| f.key() == k));
+        last.or(forms.first()).copied()
+    }
 }
 
 /// What a product asks of the sheet. The plain answer is a product whose files
@@ -375,10 +398,9 @@ impl Viewer {
             None => Default::default(),
         };
         let kept = crate::kept().export.unwrap_or_default();
-        let folder = kept.folder.clone().filter(|f| f.is_dir()).or(own).unwrap_or_else(file_core::paths::home);
+        let folder = own.or_else(|| kept.folder.clone()).filter(|f| f.is_dir()).unwrap_or_else(file_core::paths::home);
         let forms = forms(kind, &ext);
-        let last = kept.forms.get(&format!("{kind:?}")).and_then(|k| Form::ALL.into_iter().find(|f| f.key() == k));
-        let Some(form) = last.filter(|f| forms.contains(f)).or(forms.first().copied()) else { return };
+        let Some(form) = kept.form(kind, &forms) else { return };
         let mut how = Self::how(&source, &dress, &kept);
         let pages = cx.new(|cx| InputState::new(window, cx).placeholder(t("All")));
         // The pages chosen of a PDF are those asked for first.
@@ -512,17 +534,18 @@ impl Viewer {
         Dress { look, inks, links: wants.links, title, region: core::paper_of_locale(&crate::sys::locale()) }
     }
 
-    /// How a file is made until something else is asked: as the last of its
-    /// kind was, and a workbook as it says itself.
+    /// How a file is made until something else is asked: plainly, on the
+    /// person's paper, whatever the last one was, and a workbook as it says
+    /// itself.
     fn how(source: &Source, dress: &Dress, kept: &Kept) -> How {
         let wants = crate::host().map(|h| h.export()).unwrap_or_default();
-        let text = kept.text.clone().unwrap_or(Options { attached: wants.linked, ..Default::default() });
+        let text = Options { attached: wants.linked, paper: kept.paper.clone().unwrap_or_default(), ..Default::default() };
         let book = match source {
             Source::Book { wb, .. } => wb.sheet(wb.active_sheet).map(|s| crate::sheet::on_paper::How::of(&s.print, dress.region)).unwrap_or_default(),
-            _ => kept.table.clone().unwrap_or(crate::sheet::on_paper::How { paper: dress.region.into(), margins: "normal".into(), fit: "width".into(), lines: true, numbers: true, ..Default::default() }),
+            _ => crate::sheet::on_paper::How { paper: kept.paper.clone().unwrap_or_else(|| dress.region.into()), margins: "normal".into(), fit: "width".into(), lines: true, numbers: true, ..Default::default() },
         };
         let marked = matches!(source, Source::Word { marked: true, .. });
-        How { text, code: kept.code.clone(), book, deck: kept.deck.clone(), marked, said: false, dots: kept.dots.unwrap_or(150), pages: String::new(), face: kept.face.clone() }
+        How { text, code: Default::default(), book, deck: Default::default(), marked, said: false, dots: kept.dots.unwrap_or(150), pages: String::new(), face: String::new() }
     }
 
     pub(crate) fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,19 +567,10 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Something asked otherwise: kept for the next file, and made anew.
+    /// Something asked otherwise, of this file: made anew.
     fn set_export(&mut self, change: impl FnOnce(&mut How), cx: &mut Context<Self>) {
         let Some(sheet) = self.export.as_mut() else { return };
         change(&mut sheet.how);
-        let (kind, how) = (sheet.kind, sheet.how.clone());
-        crate::on(|k| {
-            let kept = k.export.get_or_insert_default();
-            kept.text = Some(how.text);
-            (kept.face, kept.code, kept.deck, kept.dots) = (how.face, how.code, how.deck, Some(how.dots));
-            if kind == Kind::Table {
-                kept.table = Some(how.book);
-            }
-        });
         self.make_export(cx);
         cx.notify();
     }
@@ -565,10 +579,6 @@ impl Viewer {
         let Some(sheet) = self.export.as_mut().filter(|s| s.form != form) else { return };
         sheet.form = form;
         sheet.page = 0;
-        let key = format!("{:?}", sheet.kind);
-        crate::on(|k| {
-            k.export.get_or_insert_default().forms.insert(key, form.key().into());
-        });
         self.set_export(|_| {}, cx);
     }
 
@@ -720,11 +730,11 @@ impl Viewer {
     pub(crate) fn export_to(&mut self, chosen: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(made) = self.export_ready() else { return };
         let Some(sheet) = self.export.as_ref() else { return };
-        let (form, lock) = (sheet.form, sheet.lock.clone());
+        let (kind, form, how, lock) = (sheet.kind, sheet.form, sheet.how.clone(), sheet.lock.clone());
         let many = matches!(made.file, File::Pictures(_)) && made.len() > 1;
         let to = if many { chosen.with_extension("") } else { core::finished(&chosen, sheet.ext()) };
-        let folder = to.parent().map(PathBuf::from);
-        crate::on(|k| k.export.get_or_insert_default().folder = folder);
+        // Offered to the next text with no file of its own.
+        let folder = to.parent().map(PathBuf::from).filter(|_| self.pane().is_none());
         self.close_export(window, cx);
         self.say_making(t("Exporting…"), cx);
         let wrote = cx.background_spawn(async move {
@@ -737,6 +747,14 @@ impl Viewer {
                 v.making = None;
                 match wrote {
                     Ok(file) => {
+                        // Only now: one looked at and let be leaves nothing.
+                        crate::on(|k| {
+                            let kept = k.export.get_or_insert_default();
+                            kept.made(kind, form, &how);
+                            if let Some(folder) = folder {
+                                kept.folder = Some(folder);
+                            }
+                        });
                         let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         cx.emit(ViewerEvent::Made { words: tf("Exported {name}", &[("name", &name)]), file });
                     }
@@ -759,8 +777,8 @@ impl Viewer {
         .detach();
     }
 
-    /// The file through the system's printing, as the sheet last set it: what
-    /// the sheet shows where it is out and shows pages of paper.
+    /// The file through the system's printing: what the sheet shows where it
+    /// is out and shows pages of paper, else as the sheet would open.
     pub fn print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.making.is_some() || self.reader_forbids(Forbid::Print, cx) {
             return;
@@ -1537,7 +1555,31 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, forms, Form, Kind};
+    use super::{fit, forms, make::Dress, make::How, Form, Kept, Kind, Source, Viewer};
+    use std::sync::Arc;
+
+    /// A file made on its side, with its notes, some of its pages and another
+    /// face leaves the next one plain, with the form, the paper and the
+    /// fineness the person chose. One only looked at leaves nothing.
+    #[test]
+    fn a_file_made_leaves_the_next_one_plain() {
+        let dress = Dress { look: super::core::Look { words: Vec::new(), code: Vec::new(), fallbacks: Vec::new(), accent: String::new(), link: String::new() }, inks: Arc::new(gpui_component::highlighter::HighlightTheme { name: String::new(), appearance: gpui_component::ThemeMode::Light, style: Default::default() }), links: Arc::new(super::core::Beside), title: String::new(), region: "letter" };
+        let source = Source::Text { text: "words".into(), path: "/a.md".into(), kind: Kind::Text };
+        let mut kept = Kept::default();
+        let mut how: How = Viewer::how(&source, &dress, &kept);
+        (how.text.paper, how.text.landscape, how.deck.layout, how.pages, how.face, how.dots) = ("a5".into(), true, "notes".into(), "1-3".into(), "Optima".into(), 300);
+        assert_eq!(kept.form(Kind::Text, &forms(Kind::Text, "md")), Some(Form::Pdf));
+        kept.made(Kind::Text, Form::Picture, &how);
+        let next = Viewer::how(&source, &dress, &kept);
+        assert_eq!((next.text.paper.as_str(), next.text.landscape, next.deck.layout.as_str(), next.pages.as_str(), next.face.as_str(), next.dots), ("a5", false, "slides", "", "", 300));
+        assert_eq!(kept.form(Kind::Text, &forms(Kind::Text, "md")), Some(Form::Picture));
+        // One that is written as this kind already has no such form.
+        kept.made(Kind::Deck, Form::PowerPoint, &how);
+        assert_eq!(kept.form(Kind::Deck, &forms(Kind::Deck, "pptx")), Some(Form::Pdf));
+        // What an earlier version kept is read, and no more made of it.
+        let old: Kept = serde_json::from_str(r#"{"forms":{"Deck":"picture"},"deck":{"layout":"notes","hidden":true},"text":{"paper":"a4","landscape":true},"face":"Optima","dots":96,"folder":"/x"}"#).unwrap();
+        assert_eq!((old.dots, Viewer::how(&source, &dress, &old).deck.layout.as_str()), (Some(96), "slides"));
+    }
 
     #[test]
     fn what_a_file_is_already_is_not_offered() {

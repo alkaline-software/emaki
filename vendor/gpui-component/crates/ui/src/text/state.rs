@@ -852,6 +852,16 @@ fn parse_content(
     }
 }
 
+/// The runs of text a markdown view draws of `text`, in the order it paints them, each as `TextFind` looks through it: for an application that finds words in texts it has not drawn, on any thread. A match is in one run. (Studio addition.)
+pub fn rendered_runs(text: &str, extensions: &MarkdownExtensions) -> Vec<String> {
+    let options = UpdateOptions { baseline: None, revision: 0, pending_text: text.to_string(), append: false, mode: ParseMode::Replace, markdown_extensions: Arc::new(extensions.clone()) };
+    let mut runs = Vec::new();
+    if let Ok(content) = parse_content(TextViewFormat::Markdown, ParsedContent::default(), &options) {
+        content.document.blocks.iter().for_each(|block| block.runs(&mut runs));
+    }
+    runs
+}
+
 fn parse_unguarded(
     format: TextViewFormat,
     mut content: ParsedContent,

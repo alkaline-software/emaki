@@ -31,6 +31,7 @@ use crate::widgets::{choice_pill, float_shadow, swallow_click, Press};
 
 mod body;
 mod deck;
+pub(crate) mod disk;
 mod doc;
 mod links;
 mod find;
@@ -61,6 +62,7 @@ mod beside;
 
 pub(crate) use body::*;
 pub use body::is_picture;
+pub use disk::OnDisk;
 pub use given::Side;
 pub(crate) use find::{FindAll, FindCase, FindRegex, FindWhole};
 pub(crate) use doc::{dialect_of, has_formula, same_rope, DocCanvas, Held};
@@ -79,6 +81,9 @@ pub(crate) const PANE_CONTEXT: &str = "Pane";
 pub(crate) const FIND_CONTEXT: &str = "PaneFind";
 
 actions!(pane, [FindNextHere, FindPreviousHere, FindClose, CheckSpelling]);
+
+/// A line of the code editor, as a share of its letters' size: 20 points at 13.
+const CODE_LINE: f32 = 1.54;
 
 /// The strip at the code editor's right edge its scrollbar and its marks
 /// stand in.
@@ -100,13 +105,13 @@ pub enum PaneEvent {
     /// The file this tab shows is at another path now: moved by another
     /// program, saved under another name, or the picture stepped to.
     Moved { to: PathBuf },
-    /// The file is gone from the disk with nothing in it unsaved.
-    Gone,
-    /// What the window's strip draws of the file changed.
+    /// What the window's strip draws of the file changed: its changes, and
+    /// how the disk stands to it (`Pane::on_disk`).
     Changed,
     /// It has no place yet: the window asks for one.
     SaveAs,
-    /// A save that waited on its formatter is over, written or not.
+    /// A save that waited on its formatter, or asked which version to keep, is
+    /// over, written or not.
     Saved,
     /// What is to be watched on the disk for it is another.
     Watch,
@@ -195,9 +200,12 @@ pub struct Pane {
     /// The person was last writing in the file, so its rendered side has the
     /// keyboard when it is turned back to.
     wrote_here: bool,
+    /// The keyboard is a question's or a name's for a moment (`lends_keys`).
+    lent: bool,
     /// How many changes were typed in it (`typed`).
     typed: u64,
     left_at: Pixels,
+    turned: Option<turn::Came>,
     /// Where the file was left, still to be gone back to, and on the way there.
     left: crate::left::Left,
     going: left::Going,
@@ -223,6 +231,13 @@ pub struct Pane {
     /// the settings say.
     reading_only: bool,
     sizes: Option<(f32, f32)>,
+    /// How large its words are against that, for as long as it is open, and what
+    /// is held still while a gesture turns it (`pane/zoom.rs`).
+    larger: f32,
+    held_under: Option<zoom::Under>,
+    /// The language it was said to be in at its foot, kept with its place
+    /// (`spelling.rs`).
+    pub(crate) tongue: Option<&'static str>,
     /// How much of the page's foot something of the product's covers.
     foot_covered: f32,
     /// Only to be looked at (`pane/looked.rs`), and how large a picture is.
@@ -249,7 +264,13 @@ pub struct Pane {
     reading_view: std::cell::RefCell<Option<Entity<FileDoc>>>,
     pub(crate) focus: FocusHandle,
     pub focus_due: bool,
-    conflict: Option<Option<std::time::SystemTime>>,
+    /// The disk has another version than the changes here were made to, or
+    /// nothing any more; the question a save asks of it, and the version it was
+    /// answered may be written over (`pane/disk.rs`).
+    newer: bool,
+    gone: bool,
+    clash: Option<disk::Clash>,
+    over: Option<std::time::SystemTime>,
     pictures: Entity<crate::pictures::Kept>,
     // -- a Word document
     pub(crate) word: Option<crate::written::Office<crate::word::WordPane>>,
@@ -383,7 +404,9 @@ impl Pane {
             }),
         ];
         let left = crate::left::Left::of(path);
-        let raw = left::Place::of(&left).and_then(|p| p.raw).unwrap_or(cfg.raw);
+        let was = left::Place::of(&left);
+        let tongue = was.as_ref().and_then(|p| Some(file_core::check::choice(p.language.as_deref()?)));
+        let raw = was.and_then(|p| p.raw).unwrap_or(cfg.raw);
         Self {
             path: path.to_path_buf(),
             untitled: None,
@@ -411,8 +434,10 @@ impl Pane {
             raw,
             turn: None,
             wrote_here: false,
+            lent: false,
             typed: 0,
             left_at: px(0.),
+            turned: None,
             left,
             going: Default::default(),
             editor: None,
@@ -426,6 +451,9 @@ impl Pane {
             place_due: None,
             reading_only: false,
             sizes: None,
+            larger: 1.,
+            held_under: None,
+            tongue,
             foot_covered: 0.,
             looked: false,
             enlarged: None,
@@ -442,7 +470,10 @@ impl Pane {
             reading_view: Default::default(),
             focus: cx.focus_handle(),
             focus_due: true,
-            conflict: None,
+            newer: false,
+            gone: false,
+            clash: None,
+            over: None,
             pictures: crate::pictures::Kept::new(cx),
             word: None,
             word_scroll: None,
@@ -549,6 +580,8 @@ impl Pane {
     /// for it goes, and it keeps its place.
     pub fn behind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = false;
+        // A question of a file no longer in view is let be.
+        self.keeps(disk::Keeps::Neither, window, cx);
         self.html_web_sync(window, cx);
         if let Some(reader) = self.reader.clone() {
             reader.update(cx, |r, cx| r.away(cx));
@@ -629,8 +662,13 @@ impl Pane {
 
     /// What a scroller of the pane's own says of itself to the window's
     /// router.
-    fn name_scrollers(&self, cx: &App) {
-        let Some(word) = self.word_here() else { return self.scrollers.name(&self.scroller()) };
+    fn name_scrollers(&self, cx: &Context<Self>) {
+        let Some(word) = self.word_here() else {
+            return match self.sizes_words() {
+                true => self.scrollers.name_zoom(&self.scroller(), self.words_wheel(cx)),
+                false => self.scrollers.name(&self.scroller()),
+            };
+        };
         let to = word.downgrade();
         self.scrollers.name_zoom(
             &self.scroller(),
@@ -669,6 +707,9 @@ impl Pane {
     pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_scale = window.scale_factor();
         self.sync_deck(window, cx);
+        if self.newer && !self.dirty(cx) {
+            self.tick(cx);
+        }
         // Before the rendered editor is made to follow the text, so that a letter
         // typed next is typed in what was taken in; and after, for a file whose
         // editor is made just now.
@@ -903,6 +944,10 @@ pub(crate) struct FileEditor {
     /// The marks drawn under those, a collection of the editor's
     /// decorations, made at the first marks.
     pub(crate) spell_marks: Option<gpui_component::input::TextDecorationCollection>,
+    /// What the text was told to be in, once it was, and the language each part of
+    /// it from a byte on is checked in.
+    pub(crate) told: Option<file_core::tongue::Told>,
+    pub(crate) spoken: Vec<(usize, Option<&'static str>)>,
 }
 
 /// How long `show_file` waits on a file's reading before letting the
@@ -1126,6 +1171,7 @@ impl Pane {
             reader.update(cx, |r, cx| r.look_again(cx));
         }
         self.view = Some(view.clone());
+        self.same_words(&view, cx);
         if word {
             self.show_word(path, cx);
         } else {
@@ -1212,7 +1258,7 @@ impl Pane {
         if !self.focus_due || !self.showing() || matches!(self.view.as_ref().map(|v| &v.body), Some(FileBody::Reading)) {
             return;
         }
-        self.focus_due = false;
+        (self.focus_due, self.lent) = (false, false);
         let Some(v) = self.view.as_ref() else { return };
         let written = self.writes_here();
         // A file with nothing in it is there to be written in; one with
@@ -1259,7 +1305,6 @@ impl Pane {
             let turned = self.view.as_ref().is_some_and(|v| shows_two_ways(v) && v.source.is_some());
             if self.editor.as_ref().is_some_and(|ed| ed.path != self.path || !(turned || ed.dirty(cx))) && !matches!(self.view.as_ref().map(|v| &v.body), Some(FileBody::Reading)) {
                 self.editor = None;
-                self.conflict = None;
             }
             return;
         };
@@ -1298,11 +1343,9 @@ impl Pane {
                     (ed.key, ed.saved, ed.mtime) = (want.key, want.saved.map(Held::new), want.mtime);
                     ed.marks_due = true;
                 }
-                self.conflict = None;
                 return;
             }
         }
-        self.conflict = None;
         let language = editor_language(want.lang);
         // What was typed and not saved is back, over the file it was typed
         // over.
@@ -1362,7 +1405,7 @@ impl Pane {
         })
         .detach();
         let path = want.path.clone();
-        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, lined_up, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check: None, check_at_caret: true, check_rev: 0, spell_marks: None });
+        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, lined_up, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check: None, check_at_caret: true, check_rev: 0, spell_marks: None, told: None, spoken: Vec::new() });
         self.read_base(path, cx);
         self.check_soon(cx);
         self.grammar_check(language, cx);
@@ -1446,9 +1489,9 @@ impl Pane {
 
     /// The file of the tab showing looked at: as it comes to be shown, as
     /// the system says it changed (`Shell::look`) and as the window comes to
-    /// the front. It is read again when it has changed on the disk, followed
-    /// where another program moved it, and closed where it is gone with
-    /// nothing in it unsaved.
+    /// the front. It is read again when it has changed on the disk, and followed
+    /// where another program moved it. Gone, its words stay, and it is read
+    /// again once it is back.
     pub fn tick(&mut self, cx: &mut Context<Self>) {
         if self.untitled.is_some() || self.reading {
             return;
@@ -1464,10 +1507,14 @@ impl Pane {
                     self.held = std::fs::File::open(&path).ok().map(|f| (path.clone(), f));
                 }
                 let now = meta.modified().ok();
-                if now.is_some() && now != v.mtime {
+                // Its changes taken back since, what the disk had meanwhile is
+                // still to be read.
+                let left = self.newer && !self.dirty(cx);
+                if now.is_some() && (now != v.mtime || left) {
                     self.read(&path, cx);
                     cx.notify();
                 }
+                self.look_at_disk(cx);
             }
             Err(_) => self.went(path, cx),
         }
@@ -1479,7 +1526,7 @@ impl Pane {
     /// as a backup, and making it anew: followed at once, the tab went with the
     /// backup, and what was typed was saved into that. Still gone, the tab
     /// follows it where its own handle says it went; with nowhere to follow it
-    /// to, the tab goes, unless something in it is not saved.
+    /// to, it is gone, and what was in it stays.
     fn went(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -1490,10 +1537,7 @@ impl Pane {
                 } else if let Some(to) = this.where_it_went(&path) {
                     this.moved(to, cx);
                 } else {
-                    this.held = None;
-                    if !this.dirty(cx) {
-                        cx.emit(PaneEvent::Gone);
-                    }
+                    this.is_gone(cx);
                 }
             });
         })
@@ -1542,6 +1586,7 @@ impl Pane {
             c.path = to.clone();
         }
         self.held = None;
+        self.gone = false;
         if let Some(want) = self.editor_want() {
             if let Some(ed) = self.editor.as_mut() {
                 ed.key = want.key;
@@ -1634,10 +1679,11 @@ fn in_trash(path: &Path) -> bool {
 }
 
 impl Pane {
-    /// How wide a text's column stands in this much room.
-    fn column(room: f32) -> f32 {
+    /// How wide a text's column stands in this much room: made larger, the page
+    /// grows with its words, and they break where they did.
+    fn column(&self, room: f32) -> f32 {
         let page = crate::page();
-        (room - 2. * page.sides).max(80.).min(page.words)
+        (room - 2. * page.sides).max(80.).min(page.words * self.larger)
     }
 
     /// How far the middle of the page is from the window's, in a window `w`
@@ -1656,8 +1702,8 @@ impl Pane {
         }
         match self.view.as_ref().map(|v| &v.body) {
             // As it is written too: turned over, its tools stay.
-            Some(_) if self.plain_page() => crate::size::aside(w - beside, beside, Self::column(w - beside)),
-            Some(FileBody::Markdown(_)) => crate::size::aside(w - beside, beside, Self::column(w - beside)),
+            Some(_) if self.plain_page() => crate::size::aside(w - beside, beside, self.column(w - beside)),
+            Some(FileBody::Markdown(_)) => crate::size::aside(w - beside, beside, self.column(w - beside)),
             _ => 0.,
         }
     }
@@ -1691,7 +1737,7 @@ impl Pane {
         if !words || page.ground.is_some() {
             return None;
         }
-        let column = Self::column(w);
+        let column = self.column(w);
         let left = crate::size::left(w, self.beside, column).max(page.sides).round();
         let (from, to) = (left - crate::size::GUTTER, left + column + crate::size::GUTTER);
         (from >= crate::size::SIDE && to <= w - crate::size::SIDE).then_some((from, to))
@@ -1739,7 +1785,7 @@ impl Pane {
                     });
                 }
             };
-            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).on_secondary_click(menu);
+            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).line_height(px((self.cfg.editor * CODE_LINE).round())).on_secondary_click(menu);
             let editor = if self.plain_page() { self.plain_set(editor, ed.lined_up, sides, cx) } else { editor };
             self.sublime_wrap(editor.into_any_element(), cx)
         })
@@ -1779,7 +1825,7 @@ impl Pane {
         let pad_y = if grid { 0. } else if prose { page.top } else { FILE_PAD.1 };
         let pad_x = if grid || prose { 0. } else { FILE_PAD.0.min(f32::from(w) * 0.04) };
         // Under the tools, clear of the panel beside it (`size.rs`).
-        let column = Self::column(f32::from(w));
+        let column = self.column(f32::from(w));
         let left = crate::size::left(f32::from(w), self.beside, column).max(page.sides).round();
         let (pad_l, pad_r) = if prose { (left, (f32::from(w) - left - column).max(0.)) } else { (pad_x, pad_x) };
         let room = (f32::from(w) - pad_l - pad_r - 1.).max(120.).round();
@@ -1960,11 +2006,15 @@ impl Pane {
             // The code editor scrolls by its own count: the router is told
             // where it is and what moves it.
             let state = ed.state.downgrade();
+            let zoom = self.words_wheel(cx);
             let wheel = move |e: &ScrollEvent, window: &mut Window, cx: &mut App| {
+                if crate::scroll::command(&e.modifiers) {
+                    return zoom(e, window, cx);
+                }
                 let _ = state.update(cx, |s, cx| s.scroll_wheel(e, window, cx));
             };
             let at = self.editor_at.clone();
-            self.scrollers.name_own(at, Rc::new(wheel));
+            self.scrollers.name_own_zoom(at, Rc::new(wheel));
         }
         let context = if self.runs_cells() { format!("{PANE_CONTEXT} {}", running::CONTEXT) } else { PANE_CONTEXT.to_string() };
         self.offers_keys(v_flex().key_context(context.as_str()).size_full(), cx)
@@ -1984,6 +2034,7 @@ impl Pane {
                 }
             }))
             .on_click(|_, window, cx| swallow_click(window, cx))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.words_pinched(e, cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| crate::ask_host(crate::Asked::Pressed { file: this.path.clone() }, cx)))
             // What is only read, whole: from ⌘A with no press in it first,
             // and from its menu.
@@ -2010,7 +2061,7 @@ impl Pane {
             .on_action(cx.listener(|this, _: &FindClose, window, cx| {
                 if this.line_out() {
                     this.line_shut(false, window, cx);
-                } else if this.find_card_out() {
+                } else if this.text_card_out() {
                     this.text_find_close(window, cx);
                 } else {
                     cx.propagate();

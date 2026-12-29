@@ -107,6 +107,9 @@ pub(crate) enum FigureEvent {
     Bad(String),
     /// How tall it is may be another.
     Measured,
+    /// A pinch over it, which makes the whole text larger: it takes the pointer from
+    /// what is under it.
+    Pinch(PinchEvent),
     /// A menu of what is in its frame.
     Inside(Point<Pixels>, Vec<(&'static str, crate::menu::MenuDo)>, Entity<Pane>),
 }
@@ -120,8 +123,11 @@ pub(crate) struct Facts {
     pub own: (f32, f32),
     /// How tall its words are, once they were laid out.
     words: Cell<f32>,
-    /// Its width as a drag has it.
+    /// Its width as a drag has it, of its own points.
     hold: Cell<Option<f32>>,
+    /// How large the text it stands in is made (`Pane::larger`): it is made so
+    /// with the words, and what is said of its width stays what is written.
+    by: Rc<Cell<f32>>,
 }
 
 /// Where one stands in the room its line has.
@@ -158,6 +164,17 @@ impl Facts {
     }
 
     pub fn place(&self, room: f32) -> Place {
+        let by = self.by.get();
+        // A card's words are as large as the window's, and a sound's player.
+        if by == 1. || matches!(self.what, What::Card(_) | What::Clip { film: false }) {
+            return self.at_one(room);
+        }
+        let Place { x, w, h } = self.at_one(room / by);
+        Place { x: (x * by).round(), w: (w * by).round().min(room), h: (h * by).round() }
+    }
+
+    /// Where it stands with nothing made larger.
+    fn at_one(&self, room: f32) -> Place {
         let across = self.lone.across.unwrap_or_default();
         let (w, h) = match self.what {
             What::Picture | What::Frame(Frames::Pages) | What::Clip { film: true } => {
@@ -175,7 +192,7 @@ impl Facts {
             }
             What::Frame(frames) => {
                 let head = if frames == Frames::Table { HEAD } else { 2. * WORDS_PAD.1 };
-                let words = self.words.get();
+                let words = self.words.get() / self.by.get();
                 (room, if words > 0. { (words + head).clamp(WORDS.0, WORDS.1).round() } else { UNREAD })
             }
             What::Clip { film: false } => (room.min(460.), clip::SOUND_H),
@@ -195,12 +212,13 @@ impl Facts {
 
     /// Its width against its own, in whole percent.
     fn share(&self, room: f32) -> u32 {
-        (self.place(room).w / self.own.0.max(1.) * 100.).round() as u32
+        (self.at_one(room / self.by.get()).w / self.own.0.max(1.) * 100.).round() as u32
     }
 
     /// The width that shows it at its own size: none asked where that is what
     /// none gives.
     pub(crate) fn hundred(&self, room: f32) -> Option<Width> {
+        let room = room / self.by.get();
         (self.natural(room) < self.own.0 - 0.5 && self.own.0 <= room).then(|| Width::Px(self.own.0.round() as u32))
     }
 }
@@ -343,7 +361,7 @@ impl Figure {
         };
         // What is known is of the link, and two of one link may be cards of two sizes.
         let what = lone.card.map_or(known.what, What::Card);
-        let facts = Rc::new(Facts { what, lone, own: known.own, words: Cell::new(known.words), hold: Default::default() });
+        let facts = Rc::new(Facts { what, lone, own: known.own, words: Cell::new(known.words), hold: Default::default(), by: Rc::new(Cell::new(1.)) });
         let mut me = Figure {
             held: Rc::new(RefCell::new(facts.clone())),
             facts,
@@ -390,7 +408,7 @@ impl Figure {
                             Ok(read) => {
                                 if let Some(own) = read.first {
                                     let f = this.facts.clone();
-                                    this.set_facts(Facts { what: f.what, lone: f.lone.clone(), own, words: f.words.clone(), hold: Default::default() });
+                                    this.set_facts(Facts { what: f.what, lone: f.lone.clone(), own, words: f.words.clone(), hold: Default::default(), by: f.by.clone() });
                                 }
                                 if let Body::File(Some(pane)) = &this.body {
                                     pane.update(cx, |p, cx| p.frame_again(read, cx));
@@ -403,7 +421,12 @@ impl Figure {
                                         let (me, from, url) = (me.clone(), from.clone(), url.to_string());
                                         cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.emit(FigureEvent::Link(url, from)))));
                                     });
-                                    let pane = cx.new(|cx| Pane::framed(&file, read, follows, scrollers, window, cx));
+                                    let by = this.facts.by.get();
+                                    let pane = cx.new(|cx| {
+                                        let mut pane = Pane::framed(&file, read, follows, scrollers, window, cx);
+                                        pane.words_to(by, None, cx);
+                                        pane
+                                    });
                                     this._subs = vec![cx.observe(&pane, |_, _, cx| cx.notify()), cx.subscribe(&pane, Self::heard)];
                                     this.body = Body::File(Some(pane));
                                 }
@@ -436,6 +459,18 @@ impl Figure {
         }
     }
 
+    /// The text it stands in is made so much larger, and what is in it with it.
+    pub(crate) fn set_larger(&mut self, by: f32, cx: &mut Context<Self>) {
+        if self.facts.by.replace(by) != by {
+            cx.notify();
+        }
+        if let Body::File(Some(pane)) = &self.body {
+            if pane.read(cx).larger() != by {
+                pane.update(cx, |p, cx| p.words_to(by, None, cx));
+            }
+        }
+    }
+
     fn set_facts(&mut self, facts: Facts) {
         self.facts = Rc::new(facts);
         *self.held.borrow_mut() = self.facts.clone();
@@ -455,7 +490,7 @@ impl Figure {
         if self.facts.lone != lone {
             let f = &self.facts;
             let what = lone.card.map_or(f.what, What::Card);
-            let facts = Facts { what, lone, own: f.own, words: f.words.clone(), hold: Default::default() };
+            let facts = Facts { what, lone, own: f.own, words: f.words.clone(), hold: Default::default(), by: f.by.clone() };
             self.set_facts(facts);
             cx.notify();
         }
@@ -554,6 +589,7 @@ impl Figure {
             _ => down,
         };
         let w = (d.was.w + by).clamp(self.facts.least().min(d.was.w), self.room.get()).round();
+        let w = w / self.facts.by.get();
         if self.facts.hold.get() != Some(w) {
             self.facts.hold.set(Some(w));
             cx.emit(FigureEvent::Measured);
@@ -563,8 +599,8 @@ impl Figure {
 
     fn dropped(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.drag.take() else { return };
-        if let Some(w) = self.facts.hold.take().filter(|w| (w - d.was.w).abs() >= 1.) {
-            let width = if w >= self.room.get() - 0.5 { Width::Share(100) } else { Width::Px(w as u32) };
+        if let Some(w) = self.facts.hold.take().filter(|w| (w * self.facts.by.get() - d.was.w).abs() >= 1.) {
+            let width = if w * self.facts.by.get() >= self.room.get() - 0.5 { Width::Share(100) } else { Width::Px(w.round() as u32) };
             self.write(|l| l.width = Some(width), cx);
         }
         cx.emit(FigureEvent::Measured);
@@ -1108,6 +1144,12 @@ impl Render for Figure {
                     }))
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.pointed(ev.position, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+                    // A PDF's own pages are made larger in their frame.
+                    .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                        if this.pane().is_none_or(|p| p.read(cx).reader.is_none()) {
+                            cx.emit(FigureEvent::Pinch(e.clone()));
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|_, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         cx.emit(FigureEvent::Pick { keep: false });
@@ -1140,7 +1182,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn facts(what: What, own: (f32, f32), line: &str) -> Facts {
-        Facts { what, lone: file_core::notes::lone(line, true).unwrap(), own, words: Cell::new(0.), hold: Default::default() }
+        Facts { what, lone: file_core::notes::lone(line, true).unwrap(), own, words: Cell::new(0.), hold: Default::default(), by: Rc::new(Cell::new(1.)) }
     }
 
     #[test]
@@ -1156,6 +1198,20 @@ mod tests {
         assert_eq!((f.share(600.), f.hundred(600.)), (200, None));
         // A tall one shown short of its size asks for it by its width.
         assert_eq!(facts(What::Picture, (500., 1000.), "![a](a.png)").hundred(600.), Some(Width::Px(500)));
+    }
+
+    #[test]
+    fn what_stands_in_a_text_made_larger_is_made_so_with_it() {
+        let f = facts(What::Picture, (200., 100.), "![a](a.png)");
+        f.by.set(2.);
+        assert_eq!(f.place(600.), Place { x: 0., w: 400., h: 200. });
+        // What is said of its width stays, and it is never wider than the words.
+        assert_eq!((f.share(600.), f.hundred(600.)), (100, None));
+        assert_eq!(f.place(300.).w, 300.);
+        let card = facts(What::Card(CardSize::Medium), (1., 1.), "![a](a.png)");
+        let own = card.place(600.);
+        card.by.set(2.);
+        assert_eq!(card.place(600.), own);
     }
 
     #[test]

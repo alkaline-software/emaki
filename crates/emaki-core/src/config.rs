@@ -111,8 +111,14 @@ pub struct AppConfig {
     /// The composer draws its markdown as it is typed: strong words
     /// heavy, code on a plate, the marks left in.
     pub live_markdown: bool,
-    /// The language they are checked in; see `check::LANGUAGES`.
-    pub writing_language: String,
+    /// The language they are checked in: `auto`, told from the text, or one of
+    /// `check::LANGUAGES`.
+    #[serde(default)]
+    pub check_language: String,
+    /// The same as it was kept until there was `auto`. Read once (`Config::load`)
+    /// and written no more.
+    #[serde(skip_serializing)]
+    writing_language: Option<String>,
     /// A file saved from the file's pane is put in its language's form
     /// first, where the language has a formatter (`format`: R, by Air).
     /// Kept under a name of its own in the file: `format_on_save` was
@@ -177,7 +183,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, notify: false, dock_count: true, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), margin_controls: "handles".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, check_language: crate::check::AUTO.0.into(), writing_language: None, format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, notify: false, dock_count: true, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), margin_controls: "handles".into(), shortcuts: Default::default() }
     }
 }
 
@@ -253,6 +259,17 @@ impl TextSizes {
 }
 
 impl AppConfig {
+    /// As the app runs with it, whichever version wrote it. American English stood
+    /// in a file from before `auto` with nobody having chosen it.
+    fn settle(&mut self) {
+        let was = self.writing_language.take();
+        self.check_language = match self.check_language.as_str() {
+            "" => was.map_or(crate::check::AUTO.0, |was| crate::check::choice_before(&was)),
+            now => crate::check::choice(now),
+        }
+        .into();
+    }
+
     /// The sizes text is set at: the preset's, or each place's own.
     pub fn text_sizes(&self) -> TextSizes {
         TextSizes::preset(&self.chat_size).unwrap_or_else(|| self.sizes.unwrap_or(TextSizes::MEDIUM).clamped())
@@ -431,8 +448,14 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> Config {
+    fn on_disk() -> Config {
         let mut cfg: Config = paths::read_as(&paths::config_file());
+        cfg.app.settle();
+        cfg
+    }
+
+    pub fn load() -> Config {
+        let mut cfg = Config::on_disk();
         // A picture kept in the data folder before it moved is in the
         // moved folder now.
         cfg.app.avatar = paths::relocate_legacy(&cfg.app.avatar);
@@ -457,8 +480,28 @@ impl Config {
     /// Change the file on disk without writing back the environment
     /// overrides `load` applies to what it returns.
     pub fn edit(change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
-        let mut on_disk: Config = paths::read_as(&paths::config_file());
+        let mut on_disk = Config::on_disk();
         change(&mut on_disk);
         on_disk.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn a_language_nobody_chose_is_told_from_the_text() {
+        let read = |json: &str| {
+            let mut app: AppConfig = serde_json::from_str(json).unwrap();
+            app.settle();
+            app
+        };
+        let of = |json: &str| read(json).check_language;
+        assert_eq!((of("{}"), of(r#"{"writing_language":"en-US"}"#), of(r#"{"writing_language":"fr"}"#)), ("auto".into(), "auto".into(), "fr".into()));
+        // Chosen since, American English stays, and what is not known does not.
+        assert_eq!((of(r#"{"writing_language":"fr","check_language":"en-US"}"#), of(r#"{"check_language":"tlh"}"#)), ("en-US".into(), "auto".into()));
+        let written = serde_json::to_string(&read(r#"{"writing_language":"fr"}"#)).unwrap();
+        assert!(!written.contains("writing_language") && of(&written) == "fr");
     }
 }

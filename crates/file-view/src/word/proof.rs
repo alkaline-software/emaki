@@ -55,13 +55,14 @@ fn each<'a>(items: &'a [Placed], see: &mut dyn FnMut(StoryRef, &'a At, &'a ParaL
 fn blocks(text: &str, pl: &ParaLayout, own: &'static str) -> Vec<Block> {
     // What no cluster stands for is not on the page.
     let mut read: Vec<(std::ops::Range<usize>, &'static str)> = Vec::new();
+    let mut runs = proof::Runs::new(text, own);
     for c in &pl.clusters {
         let Some(st) = pl.styles.get(c.style as usize) else { continue };
         let rc = &st.rc;
         if !matches!(c.kind, ClKind::Text | ClKind::Space) || rc.no_proof || rc.hidden || rc.link.is_some() || rc.del.is_some() || crate::office_faces::monospaced(&rc.font) {
             continue;
         }
-        let Some(language) = proof::spoken(rc.lang.as_deref(), own) else { continue };
+        let Some(language) = runs.of(rc.lang.as_deref()) else { continue };
         match read.last_mut() {
             Some((r, l)) if r.end == c.start && *l == language => r.end = c.end,
             _ => read.push((c.start..c.end, language)),
@@ -125,10 +126,7 @@ impl WordPane {
                 each(items, &mut |story, path, pl, (l0, l1), (x, y, turn)| {
                     let Some(top) = pl.lines.get(l0).map(|l| l.top) else { return };
                     let caret = caret.filter(|c| c.story == story && c.path == *path).map(|c| c.off);
-                    let mut languages: Vec<&'static str> = pl.styles.iter().filter_map(|s| proof::spoken(s.rc.lang.as_deref(), own)).collect();
-                    languages.sort_unstable();
-                    languages.dedup();
-                    for language in languages {
+                    for (language, _) in file_core::check::LANGUAGES {
                         for i in self.proofed.marks.drawn(&(story, path.clone(), language), caret) {
                             for li in l0..l1 {
                                 let Some(line) = pl.lines.get(li) else { continue };

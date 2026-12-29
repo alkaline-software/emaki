@@ -187,10 +187,12 @@ impl Pane {
     }
 
     pub(super) fn sized(&self, settings: &Rc<Settings>) -> Rc<Settings> {
-        match self.sizes {
-            Some((preview, editor)) => Rc::new(Settings { preview, editor, ..(**settings).clone() }),
-            None => settings.clone(),
+        let (preview, editor) = self.sizes.unwrap_or((settings.preview, settings.editor));
+        let (preview, editor) = (zoom::sized(preview, self.larger), zoom::sized(editor, self.larger));
+        if (preview, editor) == (settings.preview, settings.editor) {
+            return settings.clone();
         }
+        Rc::new(Settings { preview, editor, ..(**settings).clone() })
     }
 
     /// How much of the page's foot something of the product's covers, over it: the
@@ -306,6 +308,43 @@ impl Pane {
             self.find_end(cx);
             self.finder.open = false;
             cx.notify();
+        }
+    }
+
+    // -- the find's own card, worked by the product -----------------------------
+
+    /// ⌘F, and ⌥⌘F with `replace`: the card out with the words selected in its
+    /// field, else those last looked for, and the keyboard there. Asked again from
+    /// that field it goes, as the button does. In every kind of file.
+    pub fn find_card(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_key(replace, window, cx);
+    }
+
+    /// The card out for these words, the page at the first of them and the keyboard
+    /// where it is: a text opened from a search. One still being read is looked
+    /// through once it is.
+    pub fn find_card_for(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_end(cx);
+        (self.finder.open, self.finder.asked) = (false, None);
+        self.finder.words.clone().update(cx, |s, cx| s.set_value(words.to_string(), window, cx));
+        (self.finder.open, self.finder.from_here) = (true, true);
+        cx.notify();
+    }
+
+    /// Whether the card is out.
+    pub fn find_card_out(&self, cx: &App) -> bool {
+        self.finding(cx)
+    }
+
+    /// The card away, as another file comes to the front. The keyboard is left alone
+    /// unless it was in the card.
+    pub fn find_card_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_card_out() && !self.text_find_held(window, cx) {
+            self.find_end(cx);
+            self.finder.open = false;
+            cx.notify();
+        } else if self.finding(cx) {
+            self.find_shut(window, cx);
         }
     }
 

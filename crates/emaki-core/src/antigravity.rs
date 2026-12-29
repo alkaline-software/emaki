@@ -359,8 +359,10 @@ pub fn catalog(cwd: &str) -> Result<Catalog, DriverError> {
         return Err(DriverError("the Antigravity CLI is not driven on another computer yet".into()));
     }
     let mut cmd = agy_command(&["models"], cwd)?;
-    cmd.stdin(Stdio::null());
-    let out = cmd.output().map_err(|e| DriverError(format!("could not run agy models: {e}")))?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = cmd.spawn().map_err(|e| DriverError(format!("could not run agy models: {e}")))?;
+    crate::brief::note(&child);
+    let out = child.wait_with_output().map_err(|e| DriverError(format!("could not run agy models: {e}")))?;
     let models = models_from_lines(&String::from_utf8_lossy(&out.stdout));
     if models.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);

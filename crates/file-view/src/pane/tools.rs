@@ -551,6 +551,40 @@ impl Pane {
         true
     }
 
+    /// ⇧⌘V: the clipboard's words with none of their looks, where the keyboard is
+    /// in the file's own words. False with it in a field.
+    pub(crate) fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(word) = self.word_here() {
+            return word.update(cx, |w, cx| w.paste_plain_key(window, cx));
+        }
+        if let Some(deck) = self.deck().cloned() {
+            return deck.update(cx, |d, cx| d.paste_plain_key(window, cx));
+        }
+        if let Some(grid) = self.grid().cloned() {
+            return grid.update(cx, |s, cx| s.paste_plain_key(window, cx));
+        }
+        if let Some(editor) = self.canvas().filter(|e| e.read(cx).keyboard().is_focused(window)) {
+            editor.update(cx, |e, cx| e.paste_plain(cx));
+            return true;
+        }
+        let Some(state) = self.editor.as_ref().filter(|ed| ed.saved.is_some() && !self.reading_only).map(|ed| ed.state.clone()) else { return false };
+        if !state.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        // Nothing is made of an address or a picture here, as Paste does before the
+        // editor hears it (`paste_files`, `raw_link`).
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
+            state.update(cx, |s, cx| match s.caret_count() {
+                1 => {
+                    let at = s.selected_range();
+                    s.replace_bytes(at.clone(), &text, at.start + text.len(), window, cx);
+                }
+                _ => EntityInputHandler::replace_text_in_range(s, None, &text, window, cx),
+            });
+        }
+        true
+    }
+
     /// Words put in at the caret, whichever way the file shows.
     pub(crate) fn type_in(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid().cloned() {

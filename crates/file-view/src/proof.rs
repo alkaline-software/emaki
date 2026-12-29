@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use gpui::*;
 use gpui_component::ActiveTheme as _;
-use file_core::check::{self, Issue, Kind};
+use file_core::check::{self, Issue, Kind, AUTO};
+use file_core::tongue;
 
 use crate::i18n::{phrase, t};
 use crate::menu::{Entry, MenuDo};
@@ -84,8 +85,7 @@ impl Known {
 
 /// The language of the settings, or none where nothing is checked.
 fn asked(cfg: &Settings) -> Option<&'static str> {
-    let of = cfg.writing.as_ref()?;
-    Some(check::LANGUAGES.iter().find(|(key, _)| key == of).map_or("en-US", |(key, _)| *key))
+    Some(check::choice(cfg.writing.as_ref()?))
 }
 
 /// The settings as they are now: at the start and at every change.
@@ -100,7 +100,60 @@ pub fn follow(cfg: &Settings, cx: &mut App) {
     }
 }
 
-/// The language writing is checked in; none where it is not checked.
+/// What the system is set to, asked once: an app is told of another only as it
+/// starts.
+pub(crate) fn here() -> &'static tongue::Here {
+    static HERE: std::sync::OnceLock<tongue::Here> = std::sync::OnceLock::new();
+    HERE.get_or_init(|| {
+        let region = crate::sys::locale();
+        let region = region.split(['_', '-', '@']).skip(1).find(|p| p.len() == 2).unwrap_or("").to_string();
+        // For a probe, `en-AU,fr`: a Mac in another of its languages.
+        let languages = crate::env("LANGUAGES").map_or_else(crate::sys::languages, |all| all.to_string_lossy().split(',').map(str::to_string).collect());
+        tongue::Here { languages, region }
+    })
+}
+
+/// Whether a language is to be told from the words.
+pub fn is_auto(language: &str) -> bool {
+    language == AUTO.0
+}
+
+/// The language some words are checked in where `own` is the one asked for: told
+/// from them where that is Automatic. None for one there is no check of.
+pub fn settled(own: &'static str, words: &str) -> Option<&'static str> {
+    if is_auto(own) { tongue::tell_one(words, here(), crate::sys::tongue_of) } else { Some(own) }
+}
+
+/// The language of each run of a paragraph, by what it says it is in: what says
+/// nothing is told from the whole paragraph, once.
+pub(crate) struct Runs<'a> {
+    words: &'a str,
+    own: &'static str,
+    told: Option<Option<&'static str>>,
+}
+
+impl<'a> Runs<'a> {
+    pub(crate) fn new(words: &'a str, own: &'static str) -> Self {
+        Runs { words, own, told: None }
+    }
+
+    pub(crate) fn of(&mut self, tag: Option<&str>) -> Option<&'static str> {
+        let of = spoken(tag, self.own)?;
+        if !is_auto(of) {
+            return Some(of);
+        }
+        *self.told.get_or_insert_with(|| settled(of, self.words))
+    }
+}
+
+/// A language's name by its tag, in the window's own.
+pub(crate) fn name_of(tag: &str) -> SharedString {
+    let named = check::choices().find(|(key, _)| *key == tag).or_else(|| TAGS.iter().copied().find(|(key, _)| key.eq_ignore_ascii_case(tag))).map(|(_, name)| t(name).into());
+    named.or_else(|| crate::sys::tongue_name(tag).map(Into::into)).unwrap_or_else(|| tag.to_string().into())
+}
+
+/// The language writing is checked in, `check::AUTO` among them; none where it is
+/// not checked.
 pub fn language(cx: &App) -> Option<&'static str> {
     cx.try_global::<Proof>().and_then(|p| p.language)
 }
@@ -108,14 +161,15 @@ pub fn language(cx: &App) -> Option<&'static str> {
 /// The language a table's cells are marked in; none until the person asks for
 /// the marks (`Kept::tables_checked`), whatever texts have. A check asked for
 /// (F7) reads a table all the same.
-pub fn language_of_tables(cx: &App) -> Option<&'static str> {
+pub fn language_of_tables() -> Option<&'static str> {
     let of = crate::kept().tables_checked?;
-    Some(check::LANGUAGES.iter().find(|(key, _)| *key == of).map_or_else(|| language_asked(cx), |(key, _)| *key))
+    // Marks asked for before there was Automatic were in a language nobody chose.
+    Some(check::choice_before(&of))
 }
 
-/// The language to check in where the person asks for a check: the settings' own, or, where nothing is checked as it is written, the window's, and English where there is no check of that.
+/// The language to check in where the person asks for a check: the settings' own, and the text's where nothing is checked as it is written.
 pub fn language_asked(cx: &App) -> &'static str {
-    language(cx).or_else(|| spoken(Some(crate::i18n::lang()), "en-US")).unwrap_or("en-US")
+    language(cx).unwrap_or(AUTO.0)
 }
 
 /// What an answer goes by: another count, and what was made is made again.
@@ -232,6 +286,11 @@ impl Block {
         blank(&mut self.mask, range);
     }
 
+    /// The text with what is no prose blanked.
+    pub fn mask(&self) -> &str {
+        &self.mask
+    }
+
     pub fn is_blank(&self) -> bool {
         !self.mask.chars().any(char::is_alphabetic)
     }
@@ -294,7 +353,8 @@ pub const TAGS: [(&str, &str); 14] = [
 
 /// The language a run says it is in, as the check has it: the settings' own
 /// where it says nothing, or is of East Asia, whose Latin words are the
-/// writer's other language. None for one there is no check of.
+/// writer's other language, which `own` may leave to be told (`AUTO`). None for
+/// one there is no check of.
 pub fn spoken(tag: Option<&str>, own: &'static str) -> Option<&'static str> {
     let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else { return Some(own) };
     let base = |t: &str| t.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
@@ -739,5 +799,27 @@ mod tests {
         assert_eq!(spoken(Some("fr-FR"), "en-US"), Some("fr"));
         assert_eq!(spoken(Some("zh-CN"), "en-US"), Some("en-US"));
         assert_eq!(spoken(Some("pl-PL"), "en-US"), None);
+        // Told from the words, one that says what it is in is let say it.
+        assert_eq!((spoken(Some("en-GB"), "auto"), spoken(None, "auto"), spoken(Some("zh-CN"), "auto")), (Some("en-GB"), Some("auto"), Some("auto")));
+        let french = "Il était tard et la pluie ne cessait pas, alors nous sommes restés dans la maison.";
+        let mut runs = Runs::new(french, "auto");
+        assert_eq!((runs.of(None), runs.of(Some("de-DE"))), (Some("fr"), Some("de")));
+    }
+
+    /// The system's own telling, in what a person has: a text in two languages, one
+    /// of a language there is no check of, and a Chinese one with English in it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_tells_a_language() {
+        let here = tongue::Here { languages: vec!["en-US".into()], region: "US".into() };
+        let of = |all: &[&str]| {
+            let (told, each) = tongue::tell(all, &here, crate::sys::tongue_of);
+            (told.tag, each)
+        };
+        let french = "Il était tard et la pluie ne cessait pas, alors nous sommes restés dans la maison.";
+        let english = "The guide said that the harbour would be closed until the morning came.";
+        assert_eq!(of(&["Le voyage", french, english]), ("fr".into(), vec![Some("fr"), Some("fr"), Some("en-GB")]));
+        assert_eq!(of(&["Era tardi e la pioggia non smetteva, così siamo rimasti in casa a leggere il giornale."]), ("it".into(), vec![None]));
+        assert_eq!(of(&["昨天晚上下了很大的雨，我们没有出门。这个 model 的 output 不对。"]), ("zh-Hans".into(), vec![Some("en-US")]));
     }
 }

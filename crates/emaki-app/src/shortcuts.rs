@@ -63,7 +63,7 @@ static WINDOW: [Group; 4] = [
             Command { id: "outline", name: phrase("Outline"), keys: "secondary-shift-o", aliases: &[], editor: false, action: || Box::new(ToggleOutline) },
             Command { id: "layout", name: phrase("Layout Switch"), keys: "secondary-shift-l", aliases: &[], editor: false, action: || Box::new(ToggleAgent) },
             Command { id: "changes", name: phrase("Git Changes"), keys: "secondary-shift-g", aliases: &[], editor: false, action: || Box::new(ToggleChanges) },
-            Command { id: "raw", name: phrase("Editor Switch"), keys: "secondary-shift-v", aliases: &[], editor: false, action: || Box::new(file_view::ToggleRaw) },
+            Command { id: "raw", name: phrase("Editor Switch"), keys: "secondary-alt-s", aliases: &[], editor: false, action: || Box::new(file_view::ToggleRaw) },
         ],
     ),
     (
@@ -111,6 +111,7 @@ static WINDOW: [Group; 4] = [
 const TAKEN: &[(&str, &str)] = &[
     ("secondary-c", phrase("Copy")),
     ("secondary-v", phrase("Paste")),
+    ("secondary-shift-v", phrase("Paste as Plain Text")),
     ("secondary-x", phrase("Cut")),
     ("secondary-a", phrase("Select All")),
     ("secondary-z", phrase("Undo")),

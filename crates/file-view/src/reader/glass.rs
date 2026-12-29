@@ -6,11 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::i18n::phrase;
 
-/// How the magnifier was last set, kept for every file.
+/// The magnifier's shape and width, kept for every file.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Glass {
-    zoom: f32,
     /// How wide it is, in points.
     wide: f32,
     square: bool,
@@ -18,9 +17,13 @@ pub(crate) struct Glass {
 
 impl Default for Glass {
     fn default() -> Self {
-        Glass { zoom: 2., wide: 220., square: false }
+        Glass { wide: 220., square: false }
     }
 }
+
+/// How many times larger it shows as it comes out. Another size was for what
+/// was being looked at, and goes with it.
+const PLAIN: f32 = 2.;
 
 const ZOOMS: [(&str, f32); 5] = [("1.5×", 1.5), ("2×", 2.), ("3×", 3.), ("4×", 4.), ("6×", 6.)];
 const WIDTHS: [(&str, f32); 3] = [(phrase("Small"), 150.), (phrase("Medium"), 220.), (phrase("Large"), 340.)];
@@ -38,10 +41,23 @@ pub enum Lens {
 }
 
 /// The magnifier while it is out: where the pointer is over the pages, where it is.
-#[derive(Default)]
 pub(super) struct Magnifying {
     pub(super) on: bool,
     pub(super) at: Option<Point<Pixels>>,
+    zoom: f32,
+}
+
+impl Default for Magnifying {
+    fn default() -> Self {
+        Magnifying { on: false, at: None, zoom: PLAIN }
+    }
+}
+
+impl Magnifying {
+    /// Away, and as it was at first for when it is out again.
+    fn end(&mut self) -> bool {
+        std::mem::take(self).on
+    }
 }
 
 /// One as it is drawn in this frame, from the view's corner.
@@ -133,7 +149,8 @@ impl Reader {
     /// The magnifier out, or away.
     pub(crate) fn magnify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.contact_away(None, cx);
-        self.magnifying.on = !self.magnifying.on && self.is_open();
+        let was = self.magnifying.end();
+        self.magnifying.on = !was && self.is_open();
         let view = self.roll.0.view.get();
         let at = window.mouse_position();
         // Asked for by a key it is there at once where the pointer is, and by its button once that comes back over the pages.
@@ -143,15 +160,14 @@ impl Reader {
     }
 
     pub(super) fn unmagnify(&mut self) -> bool {
-        self.magnifying.at = None;
-        std::mem::take(&mut self.magnifying.on)
+        self.magnifying.end()
     }
 
     /// What its button's arrow drops.
     pub(super) fn glass_menu(&self, under: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let now = places::kept().glass;
+        let (now, zoom) = (places::kept().glass, self.magnifying.zoom);
         let item = |name: &'static str, lens: Lens, on: bool| (name, MenuDo::Read(ReadDo::Lens(lens), on));
-        let mut items: Vec<_> = ZOOMS.iter().map(|(name, z)| item(name, Lens::Zoom(*z), now.zoom == *z)).collect();
+        let mut items: Vec<_> = ZOOMS.iter().map(|(name, z)| item(name, Lens::Zoom(*z), zoom == *z)).collect();
         items.push(("", MenuDo::Rule));
         items.extend(WIDTHS.iter().map(|(name, w)| item(t(name), Lens::Wide(*w), now.wide == *w)));
         items.push(("", MenuDo::Rule));
@@ -162,11 +178,11 @@ impl Reader {
 
     /// Set otherwise from there, which has it out.
     pub(super) fn lens(&mut self, to: Lens, cx: &mut Context<Self>) {
-        self.set_glass(|g| match to {
-            Lens::Zoom(z) => g.zoom = z,
-            Lens::Wide(w) => g.wide = w,
-            Lens::Square(on) => g.square = on,
-        }, cx);
+        match to {
+            Lens::Zoom(z) => self.magnifying.zoom = z,
+            Lens::Wide(w) => self.set_glass(|g| g.wide = w, cx),
+            Lens::Square(on) => self.set_glass(|g| g.square = on, cx),
+        }
         self.contact_away(None, cx);
         self.magnifying.on = true;
     }
@@ -185,7 +201,8 @@ impl Reader {
         if !self.magnifying.on || self.magnifying.at.is_none() {
             return false;
         }
-        self.set_glass(|g| g.zoom = (g.zoom * by.exp()).clamp(pdf::ZOOMS.0, pdf::ZOOMS.1), cx);
+        self.magnifying.zoom = (self.magnifying.zoom * by.exp()).clamp(pdf::ZOOMS.0, pdf::ZOOMS.1);
+        cx.notify();
         self.on_its_way(cx);
         true
     }
@@ -217,7 +234,7 @@ impl Reader {
             let wide = g.wide.min(f32::from(view.size.width) - 24.).max(60.);
             let tall = if g.square { wide * FLAT } else { wide };
             let at = Bounds::centered_at(at - view.origin, size(px(wide), px(tall)));
-            all.push((at, g.zoom, if g.square { px(12.) } else { px(wide / 2.) }, true));
+            all.push((at, self.magnifying.zoom, if g.square { px(12.) } else { px(wide / 2.) }, true));
         }
         if all.is_empty() && self.glass.is_empty() {
             return;
@@ -395,7 +412,18 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rgba, Sheet};
+    use super::{Glass, Magnifying, Rgba, Sheet, PLAIN};
+
+    /// How much it enlarges begins anew each time, and what was kept of it
+    /// before is read over; its width and its shape are kept.
+    #[test]
+    fn the_magnifier_begins_at_its_own_strength() {
+        let mut out = Magnifying { on: true, zoom: 6., ..Default::default() };
+        assert!(out.end() && !out.on && out.zoom == PLAIN);
+        let kept: Glass = serde_json::from_str(r#"{"zoom":6.0,"wide":340.0,"square":true}"#).unwrap();
+        assert_eq!(kept, Glass { wide: 340., square: true });
+        assert!(serde_json::to_value(kept).unwrap().get("zoom").is_none());
+    }
 
     #[test]
     fn a_picture_lies_where_it_is_put_and_no_further() {

@@ -462,15 +462,12 @@ impl Editor {
         true
     }
 
-    /// A paste that is more than its words where it falls: an address on words
-    /// selected is their link, a sheet's cells are a table.
+    /// A paste that is more than its words where it falls: a sheet's cells are a
+    /// table.
     pub(super) fn paste_as(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let (a, b) = self.sel.range();
         if self.plain || self.code_line(a.line).is_some() {
             return false;
-        }
-        if self.link_to(text, cx) {
-            return true;
         }
         match table_of(text).filter(|_| a == b && self.dialect.is_none() && self.cell_of(a).is_none() && self.analysis.html_block_at(a.line).is_none()) {
             Some(table) => {
@@ -479,6 +476,11 @@ impl Editor {
             }
             None => false,
         }
+    }
+
+    /// An address pasted on words selected is their link.
+    pub(super) fn link_pasted(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        !self.plain && self.link_to(text, cx)
     }
 
     /// The words selected made a link to the address `text` is, where it is one

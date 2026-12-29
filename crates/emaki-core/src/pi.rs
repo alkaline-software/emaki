@@ -71,6 +71,7 @@ pub fn catalog(harness: Harness, cwd: &str) -> Result<Catalog, DriverError> {
     }
     cmd.env_clear().envs(child_env()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| DriverError(format!("could not run {}: {e}", harness.name())))?;
+    crate::brief::note(&child);
     let said = ask(&mut child, &["get_state", "get_available_models", "get_commands"]);
     let _ = child.kill();
     let _ = child.wait();

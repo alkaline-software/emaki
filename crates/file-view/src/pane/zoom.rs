@@ -1,17 +1,179 @@
-//! The zoom of what has one of its own: ⌘+, ⌘− and ⌘0 go to the view that
-//! draws the pages or the table.
+//! The zoom of the file showing. ⌘+, ⌘− and ⌘0 go to the view that draws the
+//! pages or the table where there is one. Words, as they read and as they are
+//! written, are made larger here: against the size of the settings, which is
+//! 100%, for as long as the file is open. A pinch and ⌘ with the wheel turn the
+//! same, through `magnet.rs`, and what is under the fingers stays there.
 
 use super::*;
 
+/// The least and the most words are made of the size the settings have, and the
+/// one size a gesture holds at.
+const ENDS: (f32, f32) = (0.5, 4.);
+const NOTCHES: [f32; 1] = [1.];
+
+/// How many frames the code editor is put right in: it lays its lines out anew
+/// in the first, and says where they are after it.
+const FRAMES: u8 = 3;
+
+/// A row of the code editor held under the fingers: a place in it, how far down
+/// the row, and where in the window.
+pub(super) struct Under {
+    at: usize,
+    by: f32,
+    to: Point<Pixels>,
+    frames: u8,
+    since: std::time::Instant,
+}
+
+/// The size words are set in, so much larger, to an eighth of a point: a pinch
+/// goes through every size there is, and each one's letters are drawn once.
+pub(super) fn sized(size: f32, larger: f32) -> f32 {
+    if larger == 1. { size } else { (size * larger * 8.).round() / 8. }
+}
+
 impl Pane {
+    /// Whether what shows is words with no zoom of a view's own. A file in a
+    /// frame is as large as the text it stands in.
+    pub(crate) fn sizes_words(&self) -> bool {
+        self.framed.is_none() && !self.zooms() && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_) | FileBody::Code(..) | FileBody::Notebook(_) | FileBody::Html(_) | FileBody::Grid(_) | FileBody::Picture(..)))
+    }
+
+    /// How large the words are, of the size the settings have: for what a
+    /// product draws over them (`Host::over_words`).
+    pub fn larger(&self) -> f32 {
+        self.larger
+    }
+
+    /// The words so large. `about` a place where a gesture turns it, which stays
+    /// under the fingers; without one the line the eye is on stays.
+    pub(crate) fn words_to(&mut self, to: f32, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let to = to.clamp(ENDS.0, ENDS.1);
+        if to == self.larger {
+            return;
+        }
+        let by = to / self.larger;
+        if self.framed.is_none() {
+            self.hold_words(by, about, cx);
+        }
+        self.larger = to;
+        let settings = cx.default_global::<Panes>().settings.clone();
+        self.cfg = self.sized(&settings);
+        cx.notify();
+    }
+
+    fn words_step(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
+        let to = closer.map_or(1., |closer| crate::size::step(self.larger, closer, ENDS));
+        self.words_to(to, None, cx);
+    }
+
+    fn words_turned(&mut self, by: f32, about: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.sizes_words() {
+            return;
+        }
+        let to = match self.magnet.turn(self.larger, by, &NOTCHES, ENDS) {
+            crate::magnet::To::Notch(ix) => NOTCHES[ix],
+            crate::magnet::To::Size(z) => z,
+        };
+        self.words_to(to, Some(about), cx);
+    }
+
+    pub(super) fn words_pinched(&mut self, e: &PinchEvent, cx: &mut Context<Self>) {
+        self.words_turned(crate::magnet::by_pinch(e.delta), e.position, cx);
+    }
+
+    /// ⌘ and the wheel over the words, for the window's router.
+    pub(super) fn words_wheel(&self, cx: &Context<Self>) -> crate::scroll::Wheel {
+        let me = cx.weak_entity();
+        Rc::new(move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |p, cx| p.words_turned(crate::magnet::by_wheel(e), e.position, cx));
+        })
+    }
+
+    /// Before the words are `by` times as large: what is to stay where it is.
+    fn hold_words(&mut self, by: f32, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let view = self.scroll.bounds();
+        let written = self.raw || matches!(self.view.as_ref().map(|v| &v.body), Some(FileBody::Code(..)));
+        if let Some(editor) = self.rendered() {
+            // With no place of its own the editor holds the line the eye is on.
+            if let Some(at) = about.filter(|at| view.contains(at)) {
+                editor.update(cx, |e, _| e.hold_at(at));
+            }
+        } else if !written {
+            // What is only read is all made larger alike.
+            let at = about.map_or(px(0.), |at| at.y - view.top());
+            let now = self.scroll.offset();
+            self.scroll.set_offset(point(now.x, (at - (at - now.y) * by).min(px(0.))));
+        }
+        if written || self.has_beside() {
+            self.hold_written(by, about, cx);
+        }
+    }
+
+    /// The same for the text as it is written, alone or beside the words.
+    fn hold_written(&mut self, by: f32, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
+        let s = state.read(cx);
+        let (room, Some(line)) = (s.input_bounds(), s.line_height().filter(|h| *h > px(0.))) else { return };
+        let about = about.filter(|at| room.contains(at));
+        let fresh = |u: &Under| u.since.elapsed() < std::time::Duration::from_millis(260) && about.is_some_and(|at| (at.y - u.to.y).abs() < px(3.));
+        // The gesture goes on with the row it began on, or each event would lose
+        // a little of the way.
+        if !self.held_under.as_ref().is_some_and(fresh) {
+            let to = about.or_else(|| {
+                let (_, y) = self.raw_line(cx)?;
+                Some(point(room.left() + px(80.), y + px(1.)))
+            });
+            let to = to.unwrap_or_else(|| room.origin + point(px(80.), px(1.)));
+            let at = s.offset_at(to);
+            let top = s.range_to_bounds(&(at..at)).map_or(to.y, |b| b.top());
+            self.held_under = Some(Under { at, by: (to.y - top) / line, to, frames: 0, since: std::time::Instant::now() });
+        }
+        if let Some(under) = &mut self.held_under {
+            (under.frames, under.since) = (FRAMES, std::time::Instant::now());
+            // Where it will be if every row breaks where it did, for the very next
+            // frame; the ones after put right what broke elsewhere (`words_held`).
+            let (at, now) = (under.to.y - room.top(), s.scroll_offset());
+            let to = point(now.x, (at - (at - now.y) * by).min(px(0.)));
+            state.update(cx, |s, cx| s.set_scroll_offset(to, cx));
+        }
+    }
+
+    /// The row held put where it was, once the code editor has laid its lines
+    /// out. Called at every draw.
+    pub(super) fn words_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(under) = self.held_under.as_mut().filter(|u| u.frames > 0) else { return };
+        under.frames -= 1;
+        let (at, by, to) = (under.at, under.by, under.to.y);
+        if under.frames < FRAMES - 1 {
+            if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+                state.update(cx, |s, cx| {
+                    let (Some(b), Some(line)) = (s.range_to_bounds(&(at..at)), s.line_height()) else { return };
+                    let off = to - (b.top() + line * by);
+                    let (now, room) = (s.scroll_offset(), s.scroll_room().1);
+                    let y = (now.y + off).clamp(-room, px(0.));
+                    if (y - now.y).abs() > px(0.5) {
+                        s.set_scroll_offset(point(now.x, y), cx);
+                    }
+                });
+            }
+        }
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+    }
+
     /// Whether what shows is drawn larger and smaller by itself: pages,
-    /// a table and a web page. Words go by the size in the settings.
+    /// a table and a web page.
     pub(crate) fn zooms(&self) -> bool {
         !self.raw && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Picture(..) | FileBody::Grid(_) | FileBody::Word | FileBody::Deck | FileBody::Pdf | FileBody::Html(_)))
     }
 
     /// A step of the zoom, or with none as it was.
     pub(crate) fn zoom_step(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
+        if self.sizes_words() {
+            return self.words_step(closer, cx);
+        }
         if self.picture_zoom(closer, cx) {
             return;
         }
@@ -51,13 +213,6 @@ impl Pane {
             self.page_zoom(to);
         }
         cx.notify();
-    }
-
-    /// How large words are set, of the size they have before a person changes
-    /// it.
-    pub(crate) fn words_shown(&self) -> f32 {
-        let c = &self.cfg;
-        if !self.sized_to_read() { c.editor / c.whole.1.max(1.) } else { c.preview / c.whole.0.max(1.) }
     }
 
     /// Whether the file is words that are counted and checked: a text a person
@@ -172,7 +327,7 @@ fn uncoded(cells: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{broken, uncoded, untagged};
+    use super::{broken, sized, uncoded, untagged};
 
     #[test]
     fn a_break_parts_two_words() {
@@ -187,5 +342,10 @@ mod tests {
         assert_eq!(n(untagged("<html><head><title>No</title></head><body><!-- not this --><h1>Two words</h1><p>and <b>t</b>hree more</p><script>let a = '<b>';</script></body></html>")), 5);
         assert_eq!(n(untagged("a < b")), 1);
         assert_eq!(n(uncoded("Two words\n\n```python\nprint(1)\n```\n\nand three more\n````\n```\nx y\n````\nend")), 6);
+    }
+
+    #[test]
+    fn a_zoom_is_over_the_size_of_the_settings() {
+        assert_eq!((sized(16., 1.), sized(15.3, 1.), sized(16., 1.5), sized(13., 1.1)), (16., 15.3, 24., 14.25));
     }
 }

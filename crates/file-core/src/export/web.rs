@@ -22,7 +22,7 @@ pub(super) const CALLOUTS: &[(&str, &str)] = &[("note", "#2F6F9F"), ("tip", "#3F
 const LEAF_WIDTH: u32 = 1400;
 
 /// `s` with what HTML reads as markup written as entities.
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

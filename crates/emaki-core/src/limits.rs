@@ -119,6 +119,10 @@ pub fn session_context(session: &str) -> Option<SessionContext> {
 /// none of the person's settings (and so none of their hooks), and keeps
 /// no session. Blocks for as long as that takes, most of a second.
 pub fn account_usage() -> Result<Value, String> {
+    crate::brief::during(ask_account)
+}
+
+fn ask_account() -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     let bin = crate::driver::claude_binary().ok_or("no claude")?;
@@ -127,6 +131,7 @@ pub fn account_usage() -> Result<Value, String> {
     cmd.env_clear().envs(crate::driver::child_env());
     cmd.current_dir(paths::state_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("could not run claude: {e}"))?;
+    crate::brief::note(&child);
     let (to, from) = (child.stdin.take(), child.stdout.take());
     let (said, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

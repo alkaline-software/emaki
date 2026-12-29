@@ -154,6 +154,9 @@ pub enum UpdateEvent {
     Available { latest: String },
     CheckFailed(String),
     Downloading { done: u64, total: Option<u64> },
+    /// The installer is here, and waits to be put in place
+    /// (`apply_update`).
+    Fetched(PathBuf),
     Installing,
     /// The new app is running (or its installer is up); the window quits.
     Relaunch,
@@ -1165,7 +1168,7 @@ impl Hub {
         let hub = Arc::clone(self);
         let cwd = cwd.to_string();
         thread::spawn(move || {
-            let catalog = adapters::for_agent(agent).catalog(&cwd);
+            let catalog = emaki_core::brief::during(|| adapters::for_agent(agent).catalog(&cwd));
             hub.learn_options(agent, &cwd, catalog.options);
             if catalog.commands.is_empty() {
                 // Ask again next time rather than remember a failure.
@@ -2412,19 +2415,24 @@ impl Hub {
         });
     }
 
-    /// Fetch `version`'s installer for this machine and put it in place, on
-    /// a thread, reporting as it goes. Ends in `Relaunch` or `InstallFailed`.
+    /// Fetch `version`'s installer for this machine, on a thread, reporting as
+    /// it goes. Ends in `Fetched` or `InstallFailed`.
     pub fn install_update(self: &Arc<Self>, version: String) {
         let hub = Arc::clone(self);
         thread::spawn(move || {
             let progress = |done: u64, total: Option<u64>| hub.send(HubEvent::Update(UpdateEvent::Downloading { done, total }));
-            let file = match update::download(&version, &progress) {
-                Ok(f) => f,
-                Err(e) => {
-                    hub.send(HubEvent::Update(UpdateEvent::InstallFailed(e)));
-                    return;
-                }
-            };
+            hub.send(HubEvent::Update(match update::download(&version, &progress) {
+                Ok(file) => UpdateEvent::Fetched(file),
+                Err(e) => UpdateEvent::InstallFailed(e),
+            }));
+        });
+    }
+
+    /// Put a fetched installer in place, on a thread. Ends in `Relaunch` or
+    /// `InstallFailed`.
+    pub fn apply_update(self: &Arc<Self>, file: PathBuf) {
+        let hub = Arc::clone(self);
+        thread::spawn(move || {
             hub.send(HubEvent::Update(UpdateEvent::Installing));
             match update::install(&file) {
                 Ok(()) => hub.send(HubEvent::Update(UpdateEvent::Relaunch)),
@@ -2449,7 +2457,14 @@ impl Hub {
         let _ = archive::sweep(&adapters::index_all(200, &agents));
     }
 
+    /// Whether anything of ours runs behind a session.
+    pub fn runs_any(&self) -> bool {
+        self.drivers.lock().unwrap().values().any(|d| d.alive()) || self.terminals.lock().unwrap().values().any(|p| p.alive())
+    }
+
     pub fn stop_all(&self) {
+        // Those only being asked what they offer, too.
+        emaki_core::brief::end_all();
         let all: Vec<Arc<dyn Drive>> = self.drivers.lock().unwrap().drain().map(|(_, d)| d).collect();
         for d in all {
             d.stop();

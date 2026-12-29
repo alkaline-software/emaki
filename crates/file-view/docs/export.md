@@ -54,13 +54,13 @@ What a form has no use for is dimmed where it stands, so choosing a form moves n
 | A PDF | which pages, resolution |
 | A web page | page size, orientation, margins, resolution |
 
-A workbook opens with what its own sheet says of printing and the rest with how the last file of the kind was made (`Kept`, in the product's own `Host::keep`). What a sheet says stays the sheet's: a choice made here is not written in the workbook. With all the sheets, each keeps its own setup but for what was chosen anew (`How::over`). Comments are off until asked for, since they make every page smaller to stand beside it. The paper is the one the person's region prints on until another is chosen.
+A workbook opens with what its own sheet says of printing and every other file plainly (`Viewer::how`): slides alone, upright, at 100%, all the pages, whatever the last file was made as. How one file is laid out is for that file: a deck exported with its speaker's notes had the next one offered with them, even where nothing had been exported (December 29, 2026). What is kept is the form each kind was made into, the paper and the resolution, once a file was made (`Kept::made`, in the product's own `Host::keep`); a sheet looked at and closed leaves nothing. The place offered is the folder the file is in; a text with no file of its own has the folder the last such text was put in. What a sheet says stays the sheet's: a choice made here is not written in the workbook. With all the sheets, each keeps its own setup but for what was chosen anew (`How::over`). Comments are off until asked for, since they make every page smaller to stand beside it. The paper is the one the person's region prints on until another is chosen.
 
 While it works a thin line fills where the page's number stands, from a third of a second on; the pages of the last making stay until then. A failure says why in the same place, a Typst file's by its line. With the sheet gone, a file that takes longer to write or to set for the printer is said over the page's foot (`Viewer::making`). Once a file is written `ViewerEvent::Made` has the words and the file, and the product says them with a press that shows the file.
 
 ## Printing
 
-⌘P or Print…: the PDF by the choices last made, handed to the system's print panel (`sys::print_pdf`), which has the person's printers, pages and copies. From the sheet it is what the sheet shows, where that is pages. A PDF is printed as it is. Off a Mac the PDF opens in the system's viewer.
+⌘P or Print…: the PDF as the sheet would open, handed to the system's print panel (`sys::print_pdf`), which has the person's printers, pages and copies. From the sheet it is what the sheet shows, where that is pages. A PDF is printed as it is. Off a Mac the PDF opens in the system's viewer.
 
 `<PRODUCT>_PRINT_TO=<path>` writes the PDF there and puts up no panel, for a script.
 

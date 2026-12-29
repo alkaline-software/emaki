@@ -17,6 +17,7 @@ use gridcraft_model::Visibility;
 use crate::menu::Entry;
 use gridcraft_core::CellRef;
 use file_core::check::Issue;
+use file_core::tongue;
 
 /// A cell, by its sheet, its row and its column.
 type Key = (usize, u32, u32);
@@ -54,6 +55,9 @@ pub(super) struct Proofed {
     of: Option<Of>,
     /// What was right clicked: a cell's mark, or with no cell the field's.
     menu: Option<(Option<Key>, Marked)>,
+    /// The language the file's cells were found to be in, where that is told
+    /// from them.
+    tongue: Option<tongue::Told>,
 }
 
 /// A cell's words, where they are checked.
@@ -86,11 +90,45 @@ impl Proofed {
 }
 
 impl SheetPane {
+    /// The language the cells are marked in as asked, the file's own choice before
+    /// the setting's; none until marks are asked for.
+    pub(crate) fn checked_in(&self) -> Option<&'static str> {
+        proof::language_of_tables().map(|own| self.tongue.unwrap_or(own))
+    }
+
+    /// What was told of them, where it is to be told.
+    pub(crate) fn told_in(&self) -> Option<&tongue::Told> {
+        self.proofed.tongue.as_ref()
+    }
+
+    /// This file's cells are in that language, whatever others are.
+    pub(crate) fn speak(&mut self, language: &'static str, cx: &mut Context<Self>) {
+        (self.tongue, self.proofed.of) = (Some(language), None);
+        cx.notify();
+    }
+
+    /// The language of cells asked to be told, by all their words together: one
+    /// holds a name or two. Once told it stays, whichever cells are in view.
+    fn tell_cells<'a>(&mut self, own: &'static str, words: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+        if !proof::is_auto(own) {
+            return Some(own);
+        }
+        if !self.proofed.tongue.as_ref().is_some_and(|t| t.found) {
+            let mut all = String::new();
+            for w in words.take(400) {
+                all.push_str(w);
+                all.push('\n');
+            }
+            self.proofed.tongue = Some(tongue::tell(&[&all], proof::here(), crate::sys::tongue_of).0);
+        }
+        self.proofed.tongue.as_ref()?.check
+    }
+
     /// The marks of the cells in view brought up to date, and those of the
     /// words being written. Run at every draw; it reads the cells only when
     /// they are others.
     pub(super) fn proof_sync(&mut self, geo: &Geo, cx: &mut Context<Self>) {
-        let own = proof::language_of_tables(cx);
+        let own = self.checked_in();
         self.proof_field(own, cx);
         let Some(own) = own else {
             if self.proofed.of.take().is_some() {
@@ -104,13 +142,15 @@ impl SheetPane {
             return;
         }
         let ix = of.0 .2;
-        let mut blocks = Vec::new();
+        let mut words = Vec::new();
         for r in rows.into_iter().flatten() {
             for c in cols.iter().cloned().flatten() {
                 let Some(text) = read_in(&self.data, r, c).filter(|t| t.chars().filter(|c| c.is_alphabetic()).nth(1).is_some()) else { continue };
-                blocks.push(((ix, r, c), Block::of(text, own)));
+                words.push(((ix, r, c), text));
             }
         }
+        let own = self.tell_cells(own, words.iter().map(|(_, w)| w.as_str()));
+        let blocks = own.map(|own| words.into_iter().map(|(at, w)| (at, Block::of(w, own))).collect()).unwrap_or_default();
         self.proofed.of = Some(of);
         self.proofed.marks.look(blocks, |this: &mut Self| &mut this.proofed.marks, cx);
     }
@@ -122,11 +162,11 @@ impl SheetPane {
             Data::Book(b) => crate::office_faces::monospaced(&b.style_of(CellRef::new(r, c)).font.name),
         });
         let field = self.field.clone();
-        let own = own.filter(|_| !code && !field.read(cx).value().starts_with('='));
+        let own = own.filter(|_| !code && !field.read(cx).value().starts_with('=')).and_then(|own| self.tell_cells(own, std::iter::empty()));
         let looks = self.field_looks(cx);
         let mut held = std::mem::take(&mut self.proofed.field);
         held.dress(looks);
-        held.sync(&field, own.map_or(0, |_| 1), |_, line| Some(Block::of(line, own?)), |this: &mut Self| &mut this.proofed.field.marks, cx);
+        held.sync(&field, own.map_or(0, proof::stays_of), |_, line| Some(Block::of(line, own?)), |this: &mut Self| &mut this.proofed.field.marks, cx);
         self.proofed.field = held;
     }
 
@@ -258,7 +298,14 @@ impl Spells for SheetPane {
     }
 
     fn spell_blocks(&mut self, own: &'static str, _: &mut Context<Self>) -> Vec<(Told, Block)> {
-        told(&self.data, own)
+        let own = self.tongue.unwrap_or(own);
+        let mut all = told(&self.data, own);
+        let words: Vec<String> = all.iter().take(400).map(|(_, b)| b.text.clone()).collect();
+        match self.tell_cells(own, words.iter().map(String::as_str)) {
+            Some(own) => all.iter_mut().for_each(|(_, b)| b.language = own),
+            None => all.clear(),
+        }
+        all
     }
 
     fn spell_from(&self, blocks: &[(Told, Block)], _: &Window, _: &App) -> (usize, usize) {

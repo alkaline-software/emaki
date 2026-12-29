@@ -2528,6 +2528,15 @@
     "de": "Weiter (↩, ⌘G)",
     "es": "Siguiente (↩, ⌘G)"
   },
+  "Next (⇧↩, ⌘⇧G)": {
+    "zh-Hans": "下一个 (⇧↩, ⌘⇧G)",
+    "zh-Hant": "下一個 (⇧↩, ⌘⇧G)",
+    "ja": "次へ (⇧↩, ⌘⇧G)",
+    "ko": "다음 (⇧↩, ⌘⇧G)",
+    "fr": "Suivant (⇧↩, ⌘⇧G)",
+    "de": "Weiter (⇧↩, ⌘⇧G)",
+    "es": "Siguiente (⇧↩, ⌘⇧G)"
+  },
   "No GitHub sign-in seen": {
     "zh-Hans": "未发现 GitHub 登录",
     "zh-Hant": "未發現 GitHub 登入",
@@ -3184,6 +3193,15 @@
     "fr": "Précédent (⇧↩, ⌘⇧G)",
     "de": "Zurück (⇧↩, ⌘⇧G)",
     "es": "Anterior (⇧↩, ⌘⇧G)"
+  },
+  "Previous (↩, ⌘G)": {
+    "zh-Hans": "上一个 (↩, ⌘G)",
+    "zh-Hant": "上一個 (↩, ⌘G)",
+    "ja": "前へ (↩, ⌘G)",
+    "ko": "이전 (↩, ⌘G)",
+    "fr": "Précédent (↩, ⌘G)",
+    "de": "Zurück (↩, ⌘G)",
+    "es": "Anterior (↩, ⌘G)"
   },
   "Projects": {
     "zh-Hans": "项目",
@@ -4435,15 +4453,6 @@
     "fr": "Remplissez les deux pour obtenir la ligne à exécuter.",
     "de": "Gib beides ein, dann erscheint die Zeile zum Ausführen.",
     "es": "Escribe ambos para obtener la línea que ejecutar."
-  },
-  "Type to search prompts, replies, thoughts and tool calls across every session.": {
-    "zh-Hans": "输入以搜索所有会话中的 prompt、回复、thinking 和 tool call。",
-    "zh-Hant": "輸入以搜尋所有工作階段中的 prompt、回覆、thinking 和 tool call。",
-    "ja": "入力すると、すべてのセッションの prompt、返信、thinking、tool call を検索します。",
-    "ko": "입력하여 모든 세션의 prompt, 답장, thinking, tool call을 검색합니다.",
-    "fr": "Tapez pour rechercher dans les prompts, les réponses, le thinking et les tool calls de toutes les sessions.",
-    "de": "Tippe, um Prompts, Antworten, Thinking und Tool Calls in allen Sitzungen zu durchsuchen.",
-    "es": "Escribe para buscar prompts, respuestas, thinking y tool calls en todas las sesiones."
   },
   "Type your own answer": {
     "zh-Hans": "输入你自己的回答",
@@ -9629,15 +9638,6 @@
     "de": "Sichern unter …",
     "es": "Guardar como…"
   },
-  "{name} was deleted, and is closed.": {
-    "zh-Hans": "{name} 已被删除，现已关闭。",
-    "zh-Hant": "{name} 已被刪除，現已關閉。",
-    "ja": "{name} は削除されたため、閉じました。",
-    "ko": "{name}이(가) 삭제되어 닫았습니다.",
-    "fr": "{name} a été supprimé et est fermé.",
-    "de": "{name} wurde gelöscht und ist geschlossen.",
-    "es": "{name} se ha eliminado y se ha cerrado."
-  },
   "General": {
     "zh-Hans": "通用",
     "zh-Hant": "一般",
@@ -9925,5 +9925,131 @@
     "fr": "Plan et disposition",
     "de": "Gliederung und Layout",
     "es": "Esquema y diseño"
+  },
+  "{n} match": {
+    "zh-Hans": "{n} 处匹配",
+    "zh-Hant": "{n} 個符合項目",
+    "ja": "{n} 件一致",
+    "ko": "{n}개 일치",
+    "fr": "{n} résultat",
+    "de": "{n} Treffer",
+    "es": "{n} coincidencia"
+  },
+  "{n} matches": {
+    "zh-Hans": "{n} 处匹配",
+    "zh-Hant": "{n} 個符合項目",
+    "ja": "{n} 件一致",
+    "ko": "{n}개 일치",
+    "fr": "{n} résultats",
+    "de": "{n} Treffer",
+    "es": "{n} coincidencias"
+  },
+  "You:": {
+    "zh-Hans": "你：",
+    "zh-Hant": "你：",
+    "ja": "自分：",
+    "ko": "나:",
+    "fr": "Vous :",
+    "de": "Du:",
+    "es": "Tú:"
+  },
+  "{who}:": {
+    "zh-Hans": "{who}：",
+    "zh-Hant": "{who}：",
+    "ja": "{who}：",
+    "ko": "{who}:",
+    "fr": "{who} :",
+    "de": "{who}:",
+    "es": "{who}:"
+  },
+  "Tool call": {
+    "zh-Hans": "Tool call",
+    "zh-Hant": "Tool call",
+    "ja": "Tool call",
+    "ko": "Tool call",
+    "fr": "Tool call",
+    "de": "Tool Call",
+    "es": "Tool call"
+  },
+  "Subagent": {
+    "zh-Hans": "Subagent",
+    "zh-Hant": "Subagent",
+    "ja": "Subagent",
+    "ko": "Subagent",
+    "fr": "Subagent",
+    "de": "Subagent",
+    "es": "Subagent"
+  },
+  "{n} session is still working": {
+    "zh-Hans": "{n} 个会话仍在工作",
+    "zh-Hant": "{n} 個工作階段仍在執行",
+    "ja": "{n} 件のセッションが作業中です",
+    "ko": "세션 {n}개가 아직 작업 중입니다",
+    "fr": "{n} session travaille encore",
+    "de": "{n} Sitzung arbeitet noch",
+    "es": "{n} sesión sigue trabajando"
+  },
+  "{n} sessions are still working": {
+    "zh-Hans": "{n} 个会话仍在工作",
+    "zh-Hant": "{n} 個工作階段仍在執行",
+    "ja": "{n} 件のセッションが作業中です",
+    "ko": "세션 {n}개가 아직 작업 중입니다",
+    "fr": "{n} sessions travaillent encore",
+    "de": "{n} Sitzungen arbeiten noch",
+    "es": "{n} sesiones siguen trabajando"
+  },
+  "If you quit now, it stops where it is.": {
+    "zh-Hans": "现在退出，它会停在当前这一步。",
+    "zh-Hant": "現在結束，它會停在目前這一步。",
+    "ja": "いま終了すると、途中で止まります。",
+    "ko": "지금 종료하면 하던 데서 멈춥니다.",
+    "fr": "Si vous quittez maintenant, elle s’arrête là où elle en est.",
+    "de": "Wenn du jetzt beendest, bricht sie mittendrin ab.",
+    "es": "Si sales ahora, se detiene donde está."
+  },
+  "If you quit now, they stop where they are.": {
+    "zh-Hans": "现在退出，它们会停在当前这一步。",
+    "zh-Hant": "現在結束，它們會停在目前這一步。",
+    "ja": "いま終了すると、途中で止まります。",
+    "ko": "지금 종료하면 하던 데서 멈춥니다.",
+    "fr": "Si vous quittez maintenant, elles s’arrêtent là où elles en sont.",
+    "de": "Wenn du jetzt beendest, brechen sie mittendrin ab.",
+    "es": "Si sales ahora, se detienen donde están."
+  },
+  "Restarts when {n} session is done": {
+    "zh-Hans": "{n} 个会话完成后重新启动",
+    "zh-Hant": "{n} 個工作階段完成後重新啟動",
+    "ja": "{n} 件のセッションが終わると再起動します",
+    "ko": "세션 {n}개가 끝나면 다시 시작합니다",
+    "fr": "Redémarre quand {n} session a terminé",
+    "de": "Neustart, sobald {n} Sitzung fertig ist",
+    "es": "Se reinicia cuando termine {n} sesión"
+  },
+  "Restarts when {n} sessions are done": {
+    "zh-Hans": "{n} 个会话完成后重新启动",
+    "zh-Hant": "{n} 個工作階段完成後重新啟動",
+    "ja": "{n} 件のセッションが終わると再起動します",
+    "ko": "세션 {n}개가 끝나면 다시 시작합니다",
+    "fr": "Redémarre quand {n} sessions ont terminé",
+    "de": "Neustart, sobald {n} Sitzungen fertig sind",
+    "es": "Se reinicia cuando terminen {n} sesiones"
+  },
+  "Restart Now": {
+    "zh-Hans": "立即重启",
+    "zh-Hant": "立即重新啟動",
+    "ja": "今すぐ再起動",
+    "ko": "지금 다시 시작",
+    "fr": "Redémarrer",
+    "de": "Jetzt neu starten",
+    "es": "Reiniciar ahora"
+  },
+  "Quit": {
+    "zh-Hans": "退出",
+    "zh-Hant": "結束",
+    "ja": "終了",
+    "ko": "종료",
+    "fr": "Quitter",
+    "de": "Beenden",
+    "es": "Salir"
   }
 }

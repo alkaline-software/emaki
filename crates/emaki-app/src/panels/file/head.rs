@@ -212,6 +212,9 @@ impl Workbench {
         let shown = matches!(&v.shown, Shown::Pane(pane) if viewer.read(cx).pane() == Some(pane));
         let here = if shown { viewer.update(cx, |v, cx| v.acts(cx)) } else { ActsHere::default() };
         let dirty = !leaving && self.file_dirty(cx);
+        // Deleted by another program, with its words kept here: its name is
+        // struck where it stands.
+        let gone = matches!(&v.shown, Shown::Pane(pane) if pane.read(cx).on_disk(cx) == file_view::pane::OnDisk::Gone);
         // An SVG is a picture and a text, which are two panes here.
         let raw = if is_svg(&v.path) { Some(self.file_svg_raw) } else { here.raw };
 
@@ -255,7 +258,7 @@ impl Workbench {
         let folder_now = (left - name_w - GAP).min(folder_w).max(0.) * folders;
         let shows = cut(&name, name_w, |words| said(words, cx));
         // The path is said under the pointer where the row leaves some of it out.
-        let hint = (shows != name || (!folder.is_empty() && folder_now < folder_w)).then(|| v.rel.clone());
+        let hint = (gone || shows != name || (!folder.is_empty() && folder_now < folder_w)).then(|| if gone { format!("{}\n{}", t("No longer on disk"), v.rel) } else { v.rel.clone() });
 
         let act = |id: &'static str, icon: &'static str, words: &'static str| strip_button(id, icon, words, Lit::Off, true, &theme);
         let big = self.file_big;
@@ -346,7 +349,7 @@ impl Workbench {
                     .child(
                         h_flex()
                             .items_baseline()
-                            .child(div().w(px(name_w)).flex_shrink_0().overflow_hidden().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(shows))
+                            .child(div().w(px(name_w)).flex_shrink_0().overflow_hidden().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).when(gone, |d| d.line_through().text_color(theme.muted_foreground)).child(shows))
                             .when(folder_now > 1., |d| d.child(div().ml(px(GAP)).w(px(folder_now)).flex_shrink_0().truncate().opacity(folders).font_family(theme.mono_font_family.clone()).text_size(px(10.5)).text_color(theme.muted_foreground).child(folder)))
                             .children(part(there.size, wants.size, || div().pl(px(GAP)).text_size(px(10.5)).text_color(theme.muted_foreground).child(size).into_any_element())),
                     )

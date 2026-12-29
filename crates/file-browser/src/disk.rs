@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use serde::{Deserialize, Serialize};
+
 /// The person's home.
 pub fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -155,6 +157,64 @@ pub fn sort(entries: &mut [Entry]) {
     entries.sort_by_cached_key(|e| (!e.dir, natural_key(&e.name), e.name.clone()));
 }
 
+/// What a folder's things are put in order by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    #[default]
+    Name,
+    Size,
+    Date,
+}
+
+/// The order of what a folder holds: by what, and whether it runs the other way
+/// from the one it begins with, which is a person's first question of each: a
+/// name from A, the largest size, the newest date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Order {
+    pub by: By,
+    pub turned: bool,
+}
+
+impl Order {
+    /// Asked for once more it turns round; another begins its own way.
+    pub fn asked(self, by: By) -> Self {
+        Order { by, turned: self.by == by && !self.turned }
+    }
+
+    /// Whether what is less stands first.
+    pub fn climbs(self) -> bool {
+        (self.by == By::Name) != self.turned
+    }
+}
+
+/// The things of a folder in this order. By name the folders stand first, since
+/// a name is looked for by someone going through folders; by size or date they
+/// stand among the files, as the Finder has them, since the newest thing is
+/// looked for whatever it is. What the Finder does not show at all, a name that begins with a dot, stands
+/// after the rest. Where a folder is what is asked for (`folders`) those that
+/// can be chosen stand first and the files last. Two that are alike by their
+/// size or their date stand by name. `title` is what a thing is called.
+pub fn arrange(entries: &mut [Entry], order: Order, folders: bool, title: impl Fn(&Entry) -> String) {
+    entries.sort_by_cached_key(|e| {
+        let name = title(e);
+        (natural_key(&name), name)
+    });
+    match (order.by, order.turned) {
+        (By::Name, false) => {}
+        (By::Name, true) => entries.reverse(),
+        // A folder has no size, and stands as the least.
+        (By::Size, false) => entries.sort_by_key(|e| std::cmp::Reverse(e.size)),
+        (By::Size, true) => entries.sort_by_key(|e| e.size),
+        (By::Date, false) => entries.sort_by_key(|e| std::cmp::Reverse(e.modified)),
+        (By::Date, true) => entries.sort_by_key(|e| e.modified),
+    }
+    let dot = |e: &Entry| title(e).starts_with('.');
+    let first = folders || order.by == By::Name;
+    entries.sort_by_cached_key(|e| (first && !e.dir, dot(e)));
+}
+
 /// A name in pieces that order as a person reads it, the case aside: a
 /// run of digits by its number, so "file-2" is before "file-10", and a
 /// number before letters, as a Mac's Finder orders them.
@@ -163,7 +223,8 @@ pub fn natural_key(name: &str) -> Vec<(bool, u64, String)> {
     for c in name.chars() {
         let digit = c.is_ascii_digit();
         match out.last_mut() {
-            Some(last) if last.0 != digit => {}
+            // A piece of letters is true: digits after it begin another.
+            Some(last) if last.0 == digit => {}
             Some(last) => {
                 if digit {
                     last.1 = last.1.saturating_mul(10).saturating_add(c.to_digit(10).unwrap_or(0) as u64);
@@ -418,6 +479,34 @@ mod tests {
         let mut names = vec!["file-10.txt", "File-2.txt", "file-1.txt", "2024", "alpha", "file-02b"];
         names.sort_by_cached_key(|n| (natural_key(n), n.to_string()));
         assert_eq!(names, vec!["2024", "alpha", "file-1.txt", "File-2.txt", "file-02b", "file-10.txt"]);
+        // A number in a name says nothing of the letters before it.
+        let mut names = vec!["zebra", "b2.pdf", "papers", "b10.pdf"];
+        names.sort_by_cached_key(|n| natural_key(n));
+        assert_eq!(names, vec!["b2.pdf", "b10.pdf", "papers", "zebra"]);
+    }
+
+    #[test]
+    fn a_folder_is_put_in_the_order_asked_for() {
+        let e = |name: &str, dir: bool, modified: i64, size: u64| Entry { name: name.into(), dir, modified: Some(modified), size: (!dir).then_some(size) };
+        let mut all = vec![e(".zshrc", false, 99, 5), e("papers", true, 20, 0), e("b10.pdf", false, 10, 300), e("b2.pdf", false, 30, 100), e("Archive", true, 5, 0), e(".config", true, 98, 0), e("a.txt", false, 30, 300)];
+        let mut names = |order: Order, folders: bool| {
+            arrange(&mut all, order, folders, |e| e.name.clone());
+            all.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(" ")
+        };
+        let first = Order::default();
+        assert_eq!(names(first, false), "Archive papers .config a.txt b2.pdf b10.pdf .zshrc");
+        assert_eq!(names(first.asked(By::Name), false), "papers Archive .config b10.pdf b2.pdf a.txt .zshrc");
+        // The newest on top, and turned round the oldest.
+        let date = first.asked(By::Date);
+        assert_eq!(names(date, false), "a.txt b2.pdf papers b10.pdf Archive .zshrc .config");
+        assert_eq!(names(date.asked(By::Date), false), "Archive b10.pdf papers a.txt b2.pdf .config .zshrc");
+        assert_eq!(date.asked(By::Date).asked(By::Date), date);
+        // The largest on top, a folder as the least.
+        let size = date.asked(By::Size);
+        assert_eq!(names(size, false), "a.txt b10.pdf b2.pdf Archive papers .zshrc .config");
+        assert!((first.climbs(), date.climbs(), date.asked(By::Date).climbs()) == (true, false, true));
+        // Where a folder is asked for they stand first.
+        assert_eq!(names(date, true), "papers Archive .config a.txt b2.pdf b10.pdf .zshrc");
     }
 
     #[test]

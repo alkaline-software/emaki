@@ -98,16 +98,10 @@ impl Pane {
     /// The grid is written to its file. Whether it was.
     pub(crate) fn save_grid(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(sheet) = self.sheet.clone() else { return false };
-        let (path, mtime) = (sheet.read(cx).path.clone(), sheet.read(cx).mtime);
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        if on_disk != mtime && self.conflict != Some(on_disk) {
-            self.conflict = Some(on_disk);
-            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
+        let (path, name) = (sheet.read(cx).path.clone(), self.name());
+        if self.stopped(cx) {
             return false;
         }
-        self.conflict = None;
         let saved = sheet.update(cx, |s, cx| s.save(cx));
         match &saved {
             Ok(()) => self.grid_saved(&path, cx),

@@ -5867,15 +5867,6 @@
   "de": "{lang}-Code konnte nicht eingefärbt werden: {e}",
   "es": "No se pudo colorear el código {lang}: {e}"
  },
- "{name} changed on disk since it was opened. Save again to write over it.": {
-  "zh-Hans": "自打开以来，{name} 已在磁盘上被更改。再次存储即可覆盖。",
-  "zh-Hant": "自打開以來，{name} 已在磁碟上變更。再次儲存即可覆寫。",
-  "ja": "{name} は開いた後にディスク上で変更されました。上書きするにはもう一度保存してください。",
-  "ko": "{name}이(가) 열린 후 디스크에서 변경되었습니다. 덮어쓰려면 다시 저장하십시오.",
-  "fr": "{name} a été modifié sur le disque depuis son ouverture. Enregistrez de nouveau pour l’écraser.",
-  "de": "{name} wurde seit dem Öffnen auf dem Volume geändert. Sichere erneut, um es zu überschreiben.",
-  "es": "{name} ha cambiado en el disco desde que se abrió. Guarda de nuevo para sobrescribirlo."
- },
  "{name} could not be saved: {e}": {
   "zh-Hans": "无法存储 {name}：{e}",
   "zh-Hant": "無法儲存 {name}：{e}",
@@ -28636,5 +28627,68 @@
   "fr": "Aucun résultat",
   "de": "Keine Ergebnisse",
   "es": "Sin resultados"
+ },
+ "{name} was changed by another program": {
+  "zh-Hans": "{name} 已被其他程序更改",
+  "zh-Hant": "{name} 已被其他程式更改",
+  "ja": "{name} は別のプログラムによって変更されました",
+  "ko": "다른 프로그램이 {name}을(를) 변경했습니다",
+  "fr": "{name} a été modifié par un autre programme",
+  "de": "{name} wurde von einem anderen Programm geändert",
+  "es": "Otro programa ha modificado {name}"
+ },
+ "You have changes here that are not saved. Which version do you want to keep?": {
+  "zh-Hans": "你在这里的更改尚未存储。要保留哪个版本？",
+  "zh-Hant": "你在這裡的變更尚未儲存。要保留哪個版本？",
+  "ja": "ここには保存されていない変更があります。どちらのバージョンを残しますか？",
+  "ko": "여기에 저장하지 않은 변경 사항이 있습니다. 어느 버전을 유지하겠습니까?",
+  "fr": "Vous avez ici des modifications non enregistrées. Quelle version voulez-vous garder ?",
+  "de": "Du hast hier Änderungen, die nicht gesichert sind. Welche Version möchtest du behalten?",
+  "es": "Aquí tienes cambios sin guardar. ¿Qué versión quieres conservar?"
+ },
+ "Save Mine Under Another Name…": {
+  "zh-Hans": "将我的版本另存为…",
+  "zh-Hant": "將我的版本另存新檔…",
+  "ja": "自分のバージョンを別名で保存…",
+  "ko": "내 버전을 다른 이름으로 저장…",
+  "fr": "Enregistrer ma version sous…",
+  "de": "Meine Version sichern unter …",
+  "es": "Guardar mi versión como…"
+ },
+ "Keep My Version": {
+  "zh-Hans": "保留我的版本",
+  "zh-Hant": "保留我的版本",
+  "ja": "自分のバージョンを残す",
+  "ko": "내 버전 유지",
+  "fr": "Garder ma version",
+  "de": "Meine Version behalten",
+  "es": "Conservar mi versión"
+ },
+ "Use the Version on Disk": {
+  "zh-Hans": "使用磁盘上的版本",
+  "zh-Hant": "使用磁碟上的版本",
+  "ja": "ディスク上のバージョンを使う",
+  "ko": "디스크의 버전 사용",
+  "fr": "Utiliser la version sur le disque",
+  "de": "Version auf dem Volume verwenden",
+  "es": "Usar la versión del disco"
+ },
+ "Changed on disk": {
+  "zh-Hans": "磁盘上已更改",
+  "zh-Hant": "磁碟上已變更",
+  "ja": "ディスク上で変更あり",
+  "ko": "디스크에서 변경됨",
+  "fr": "Modifié sur le disque",
+  "de": "Auf dem Volume geändert",
+  "es": "Modificado en el disco"
+ },
+ "No longer on disk": {
+  "zh-Hans": "磁盘上已不存在",
+  "zh-Hant": "磁碟上已不存在",
+  "ja": "ディスク上にありません",
+  "ko": "디스크에 없음",
+  "fr": "Absent du disque",
+  "de": "Nicht mehr auf dem Volume",
+  "es": "Ya no está en el disco"
  }
 }

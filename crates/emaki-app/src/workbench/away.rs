@@ -187,7 +187,7 @@ pub(crate) fn answer_presses(cx: &App) {
         let key = r.tag.to_string();
         crate::in_main(cx, move |w, window, cx| {
             if w.refs.iter().any(|r| is_key(r, &key)) {
-                w.open_and_focus(&key, window, cx);
+                w.open_shown(&key, window, cx);
             } else {
                 // The index of a launch is not read yet.
                 w.pending_open = Some(key);

@@ -53,7 +53,7 @@ pub const PRINT: Command = Command { id: "print", name: phrase("Print…"), keys
 pub const VIEW: Group = (
     phrase("View"),
     &[
-        Command { id: "raw", name: phrase("Rendered or Raw"), keys: "secondary-shift-v", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleRaw) },
+        Command { id: "raw", name: phrase("Rendered or Raw"), keys: "secondary-alt-s", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleRaw) },
         Command { id: "contents", name: phrase("Navigation"), keys: "secondary-shift-o", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleContents) },
         Command { id: "wrap", name: phrase("Wrap Lines"), keys: "alt-z", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleWrap) },
         Command { id: "zoom-in", name: phrase("Zoom In"), keys: "secondary-=", aliases: &["secondary-+"], editor: false, action: || Box::new(crate::viewer::ZoomIn) },
@@ -270,10 +270,17 @@ fn context_of(c: &Command) -> Option<Rc<KeyBindingContextPredicate>> {
 /// The editor's commands the rendered editor has too, by their ids.
 const RENDERED: &[&str] = &["delete-line", "duplicate-line", "line-up", "line-down", "join-lines", "upper-case", "lower-case", "next-match", "all-matches", "caret-above", "caret-below", "find-selection"];
 
-/// Everywhere a command's keys are heard.
-fn contexts_of(c: &Command) -> Vec<Option<Rc<KeyBindingContextPredicate>>> {
+/// Whether keys are ⌘K or a chord it begins. In a text as it reads ⌘K is a
+/// link's, or the window's (`Host::link_key`): a chord bound there held either
+/// back for a second, to see whether more of it was coming.
+fn begins_with_k(keys: &str) -> bool {
+    clash("secondary-k", keys)
+}
+
+/// Everywhere a command's `keys` are heard.
+fn contexts_of(c: &Command, keys: &str) -> Vec<Option<Rc<KeyBindingContextPredicate>>> {
     let at = |context: &str| KeyBindingContextPredicate::parse(context).ok().map(Rc::new);
-    let rendered = RENDERED.contains(&c.id).then(|| at(crate::live::LIVE_CONTEXT));
+    let rendered = (RENDERED.contains(&c.id) && !begins_with_k(keys)).then(|| at(crate::live::LIVE_CONTEXT));
     // In its own field, where the same key puts it away.
     let field = (c.id == "go-to-line").then(|| at(crate::pane::FIND_CONTEXT));
     std::iter::once(context_of(c)).chain(rendered).chain(field).collect()
@@ -284,7 +291,7 @@ fn contexts_of(c: &Command) -> Vec<Option<Rc<KeyBindingContextPredicate>>> {
 /// after them (⌘⇧G's Find Previous over Changes and History) is asked
 /// first and may pass the key on.
 pub fn bindings(cx: &gpui::App) -> Vec<KeyBinding> {
-    let bind = |keys: &str, c: &Command| -> Vec<KeyBinding> { contexts_of(c).into_iter().filter_map(|at| KeyBinding::load(keys, (c.action)(), at, false, None, cx).ok()).collect() };
+    let bind = |keys: &str, c: &Command| -> Vec<KeyBinding> { contexts_of(c, keys).into_iter().filter_map(|at| KeyBinding::load(keys, (c.action)(), at, false, None, cx).ok()).collect() };
     let mut out = Vec::new();
     for c in commands() {
         let own = bind(&keys_of(c.id), c);
@@ -303,7 +310,7 @@ pub fn bindings(cx: &gpui::App) -> Vec<KeyBinding> {
 /// place and its rank. A product makes its menus again after it, for the
 /// keys they show.
 pub fn rebind(cx: &mut App) {
-    let ours = |b: &KeyBinding| commands().any(|c| b.action().partial_eq(&*(c.action)()) && contexts_of(c).iter().any(|at| b.predicate().as_deref() == at.as_deref()));
+    let ours = |b: &KeyBinding| commands().any(|c| b.action().partial_eq(&*(c.action)()) && contexts_of(c, "").iter().any(|at| b.predicate().as_deref() == at.as_deref()));
     let old: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
     let mut new = Vec::with_capacity(old.len());
     let mut placed = false;
@@ -484,5 +491,22 @@ mod tests {
         assert_eq!(press("k"), Some(Err(NEEDS)));
         assert_eq!(press("shift"), None);
         assert!(matches!(press("f6"), Some(Ok(_))));
+    }
+
+    /// ⌘K in a text as it reads is a link's or the window's, and is heard at once:
+    /// no chord there begins with it, whoever chose the keys.
+    #[test]
+    fn no_chord_begins_with_k_in_rendered_text() {
+        let live = at_live();
+        let there = |id: &str, keys: &str| contexts_of(command(id).unwrap(), keys).contains(&live);
+        assert!(!there("upper-case", "secondary-k secondary-u") && there("upper-case", "f6") && there("delete-line", "ctrl-shift-k"));
+        let k = Keystroke::parse_with_os("secondary-k", OS).unwrap();
+        let begun: Vec<_> = crate::host::key_bindings().into_iter().filter(|b| b.predicate() == live && b.match_keystrokes(std::slice::from_ref(&k)).is_some()).collect();
+        assert_eq!(begun.len(), 1);
+        assert!(begun[0].action().partial_eq(&crate::live::Link));
+    }
+
+    fn at_live() -> Option<Rc<KeyBindingContextPredicate>> {
+        KeyBindingContextPredicate::parse(crate::live::LIVE_CONTEXT).ok().map(Rc::new)
     }
 }

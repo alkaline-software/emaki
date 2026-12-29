@@ -20,6 +20,26 @@ use harper_core::{Dialect, Document};
 /// The languages on offer: the key kept in the settings, and its name.
 pub const LANGUAGES: &[(&str, &str)] = &[("en-US", "English (US)"), ("en-GB", "English (UK)"), ("es", "Spanish"), ("fr", "French"), ("de", "German")];
 
+/// The language told from the text itself (`tongue.rs`): the first of a product's
+/// choices, and what one that chose none has.
+pub const AUTO: (&str, &str) = ("auto", "Automatic");
+
+/// What a product offers to check writing in, `AUTO` first.
+pub fn choices() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(AUTO).chain(LANGUAGES.iter().copied())
+}
+
+/// The key of a choice as it is stored; one that is no longer known is `AUTO`.
+pub fn choice(stored: &str) -> &'static str {
+    choices().map(|(key, _)| key).find(|key| *key == stored).unwrap_or(AUTO.0)
+}
+
+/// The same from settings written before there was `AUTO`: American English stood
+/// in them with nobody having chosen it, and any other was chosen.
+pub fn choice_before(stored: &str) -> &'static str {
+    if stored == "en-US" { AUTO.0 } else { choice(stored) }
+}
+
 pub fn is_english(language: &str) -> bool {
     language.starts_with("en")
 }
@@ -46,7 +66,7 @@ pub struct Issue {
 /// A character of Chinese, Japanese or Korean, or of their punctuation:
 /// written with no space between it and a Latin word beside it
 /// ("model的事情"), so it ends that word as a space does.
-fn is_block(c: char) -> bool {
+pub(crate) fn is_block(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x303F | 0x3040..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }
 
@@ -116,6 +136,32 @@ fn english_checker() -> &'static Mutex<English> {
         let dictionary = FstDictionary::curated();
         Mutex::new(English { dictionary, american: None, british: None })
     })
+}
+
+/// How many words of a text only American English writes so, and how many only
+/// British: color and center, colour and centre. What both have (organize, which
+/// many in Britain write too) says nothing, and nor does a name.
+pub fn sides_of_english(text: &str) -> (u32, u32) {
+    use harper_core::spell::Dictionary as _;
+    use harper_core::DialectFlags;
+    static WORDS: OnceLock<Arc<FstDictionary>> = OnceLock::new();
+    let words = WORDS.get_or_init(FstDictionary::curated);
+    let (mut american, mut british) = (0, 0);
+    let mut letters: Vec<char> = Vec::with_capacity(32);
+    for word in text.split(|c: char| !c.is_alphabetic()) {
+        if word.len() < 4 || word.len() > 30 || !word.bytes().all(|b| b.is_ascii_lowercase()) {
+            continue;
+        }
+        letters.clear();
+        letters.extend(word.chars());
+        let Some(of) = words.get_word_metadata(&letters).map(|m| m.dialects) else { continue };
+        match (of.contains(DialectFlags::AMERICAN), of.contains(DialectFlags::BRITISH)) {
+            (true, false) => american += 1,
+            (false, true) => british += 1,
+            _ => {}
+        }
+    }
+    (american, british)
 }
 
 /// Whether a correction only joins or splits the words it replaces:

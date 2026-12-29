@@ -60,10 +60,18 @@ crates/emaki-app/         the window
   src/workbench/export_talk.rs  a conversation made into a file (docs/conversation.md, Export)
   src/workbench/notice.rs    a notice where there is no composer to say it under, and what is said of a setting or a link that did not go
   src/workbench/usage_page.rs  what was used: the page, and a session's card
+  src/workbench/drafts.rs    what is typed and not sent, on the disk (docs/composer.md, Plain text and drafts)
+  src/workbench/recall.rs    ↑ through the messages sent (docs/composer.md, Messages sent before)
+  src/workbench/finding.rs   ⌘F: when it looks, and the way to a match (docs/conversation.md, Find)
+  src/workbench/searching.rs ⌘K (docs/window.md, The search)
+  src/workbench/sizing.rs    ⌘+ in a conversation (docs/conversation.md, Its size)
+  src/workbench/showing.rs   where the session showing is in the sidebar, and the folders that open by themselves (docs/window.md, The sidebar)
+  src/workbench/quitting.rs  the sessions at work, before a quit and an update (docs/window.md, The menu bar, and no window)
   src/workbench/folder_home.rs  a panel's home beside another app: the folder's sessions over the composer (`docs/beside.md`)
   src/workbench/probe.rs     a probe copy steered while it runs, and its trace (docs/probing.md, A copy steered live)
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note
   src/transcript.rs          drawing rounds, tool cards, thoughts, subagents
+  src/found.rs               what a conversation shows, as ⌘F reads it, and the words it lights
   src/panels.rs              the files panel at a conversation's left, the folder's files as a tree, and the outline in its drawer at the conversation's left, an entry a round; the conversation's margins and their seams
   src/panels/file.rs         the file's pane, the host of file-view's viewer: what shows, the question before changes are lost, pictures, video and sound
   src/panels/file/head.rs    the head over it: the name, what is done to the file whole, and what gives way in a narrow pane

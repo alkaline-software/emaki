@@ -12,7 +12,7 @@ use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use file_core::math::Dialect;
 use emaki_core::model::*;
-use emaki_core::render_md::{clip, code_block, command_text, human_duration, patch_stat, pretty_args, render_patch};
+use emaki_core::render_md::{clip, code_block, human_duration, patch_stat};
 
 use crate::format::stamp;
 use crate::i18n::{count, t, tf};
@@ -21,9 +21,13 @@ use std::time::Duration;
 
 use std::collections::HashSet;
 
-use crate::workbench::{agent_color, agent_glyph, agent_icon, badge_str, file_kind, fit_thumb, human_size, swallow_click, Workbench, CONTENT_W, is_outgoing};
+use crate::workbench::{agent_color, agent_glyph, agent_icon, badge_str, file_kind, resized, talk, fit_thumb, human_size, swallow_click, Workbench, CONTENT_W, is_outgoing};
 
-const MAX_BODY: usize = 6000;
+pub(crate) const MAX_BODY: usize = 6000;
+/// How much of what a subagent was asked shows on its card, and of each
+/// prompt in its rounds.
+pub(crate) const MAX_TASK_PROMPT: usize = 700;
+pub(crate) const MAX_SUB_PROMPT: usize = 1200;
 /// An opened tool call shows at most this much before it scrolls inside
 /// its card, so one long output never takes the whole window.
 const MAX_BODY_H: Pixels = px(400.);
@@ -41,17 +45,13 @@ const ROUND_PAD: Pixels = px(24.);
 pub(crate) const EXPLAIN_FLIP: Duration = Duration::from_millis(160);
 /// The line under a prompt or a reply that shows on hover: the time and
 /// the copy button. It is always laid out at this height.
-const HOVER_ROW_H: Pixels = px(24.);
+const HOVER_ROW_H: f32 = 24.;
 
 /// A round of this many pieces or more is drawn as far as it is in view.
 const LONG_ROUND: usize = 30;
 /// A text no longer than this is read as it is first drawn (the vendored
 /// `MAX_SYNC_FULL_REPLACE_BYTES`), and one over it by a thread.
 const READ_AT_ONCE: usize = 4 * 1024;
-
-/// The match the find bar is on, as something to bring into view
-/// (`Workbench::reveal_now`).
-pub(crate) const FOUND: u8 = 9;
 
 /// One of the things under the agent's name in a round.
 enum Piece {
@@ -124,6 +124,10 @@ impl Render for ConversationList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((_, list)) = self.list.clone() else { return div().into_any_element() };
         self.marks.clear();
+        let finds = self.workbench.upgrade().map(|w| w.read(cx).finds.clone()).unwrap_or_default();
+        finds.begin();
+        let hold = self.workbench.upgrade().map(|w| w.read(cx).size_hold.clone()).unwrap_or_default();
+        hold.begin();
         // Where the rounds' words stand is taken again as they are laid out.
         if let Some(w) = self.workbench.upgrade() {
             w.read(cx).words_at.borrow_mut().clear();
@@ -133,12 +137,33 @@ impl Render for ConversationList {
         // How wide the list is, told before its items are made: a long
         // round goes by it (`render_pieces`).
         let wide = self.workbench.upgrade().map(|w| w.read(cx).list_w.clone()).unwrap_or_default();
+        // Once all of it is painted, where the match gone to stands is known.
+        let found = (finds.on() || hold.on()).then(|| {
+            let entity = self.workbench.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, _, cx| {
+                    if let Some(e) = entity.upgrade() {
+                        cx.defer(move |cx| {
+                            e.update(cx, |this, cx| {
+                                this.found_painted(cx);
+                                this.size_painted(cx);
+                            })
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
         let list = gpui::list(list, move |ix, window, cx| {
-            let _here = crate::ambient::Within::enter(Some(kept.clone()), marks.clone());
+            let _here = crate::ambient::Within::enter(Some(kept.clone()), marks.clone(), Some(finds.clone()));
             entity.upgrade().map(|e| e.update(cx, |this, cx| this.render_list_item(ix, window, cx))).unwrap_or_else(|| div().into_any_element())
         })
         .size_full();
-        div().size_full().relative().child(canvas(move |bounds, _, _| wide.set(bounds.size.width), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).child(list).into_any_element()
+        div().size_full().relative().child(canvas(move |bounds, _, _| wide.set(bounds.size.width), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).child(list).children(found).into_any_element()
     }
 }
 
@@ -177,7 +202,7 @@ pub(crate) fn chat_parse_options(opts: &mut markdown::ParseOptions) {
 /// takes a new revision, and the view reads its text again at every
 /// new revision: made at each draw, every text was parsed again every
 /// frame, and a selection was gone the moment the mouse let go.
-static CHAT_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensions> = std::sync::LazyLock::new(|| gpui_component::text::MarkdownExtensions::default().parse_options_with(chat_parse_options));
+pub(crate) static CHAT_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensions> = std::sync::LazyLock::new(|| gpui_component::text::MarkdownExtensions::default().parse_options_with(chat_parse_options));
 
 /// Quarto's syntax over markdown (fenced divs, attributes, raw blocks,
 /// shortcodes), read by the vendored `format/quarto.rs`. Made once, as
@@ -245,8 +270,11 @@ fn md_view_in(id: String, text: String, inline_mono: SharedString, chat: bool, q
     // block of code (the vendored `parse_content`).
     // In the conversation's list, kept with the list's other text.
     let kept = kept.or_else(crate::ambient::kept_here);
+    let find = find.or_else(|| crate::ambient::find_here(&id));
     let dark = theme.mode.is_dark();
     let code_bg = theme.muted;
+    // The conversation made larger or smaller, its code goes with it.
+    let code_px = code_px.or_else(|| resized().filter(|_| chat).map(|by| (f32::from(theme.mono_font_size) * by * 2.).round() / 2.));
     let border = theme.border;
     match state {
         Some(state) => TextView::new(&state).text(text),
@@ -386,8 +414,10 @@ pub(crate) fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Hsla { h: a.h + (b.h - a.h) * t, s: a.s + (b.s - a.s) * t, l: a.l + (b.l - a.l) * t, a: a.a + (b.a - a.a) * t }
 }
 
-fn mono_block(id: String, text: &str, lang: &str, cx: &App) -> impl IntoElement {
-    let (body, dropped) = clip(text, MAX_BODY);
+/// A text of the agent's or a tool's in a block of code, cut where it is very
+/// long, but for `whole`: a match past the cut is stood on.
+fn mono_block(id: String, text: &str, lang: &str, whole: bool, cx: &App) -> impl IntoElement {
+    let (body, dropped) = if whole { (text.to_string(), 0) } else { clip(text, MAX_BODY) };
     let mut md = code_block(&body, lang);
     if dropped > 0 {
         md.push_str(&format!("\n\n*{}*", count(dropped, "… {n} more line", "… {n} more lines")));
@@ -396,7 +426,7 @@ fn mono_block(id: String, text: &str, lang: &str, cx: &App) -> impl IntoElement 
 }
 
 /// The plan an `ExitPlanMode` call asks to go ahead with, as markdown.
-fn plan_of(call: &ToolCall) -> Option<&str> {
+pub(crate) fn plan_of(call: &ToolCall) -> Option<&str> {
     (call.name == "ExitPlanMode").then(|| call.input.get("plan").and_then(|v| v.as_str())).flatten().filter(|p| !p.trim().is_empty())
 }
 
@@ -481,8 +511,7 @@ impl Workbench {
         let is_last = ix + 1 == session.rounds.len();
         // The conversation's size from the settings: replies at it, the
         // prompt half a pixel under, thoughts two under.
-        let body_px = self.cfg.app.chat_px();
-        let prompt_mark = self.find_mark(ix, None);
+        let body_px = self.chat_px();
 
         // Under a prompt: when it was sent, and whose it was when it was
         // not the person's own. The duration, the tool calls and the tokens
@@ -520,10 +549,6 @@ impl Workbench {
                 .bg(theme.muted)
                 .text_size(px(body_px - 0.5))
                 .line_height(relative(1.55))
-                // A prompt the find bar matched wears the accent on its
-                // edge; the one the bar is on now, a full ring.
-                .when(prompt_mark == 1, |d| d.border_1().border_color(theme.primary.opacity(0.45)))
-                .when(prompt_mark == 2, |d| d.border_2().border_color(theme.primary))
                 // The tail at its foot, which says the bubble is from the
                 // right: a drawing of the bubble's own color, hanging
                 // past its edge.
@@ -546,14 +571,16 @@ impl Workbench {
                     bubble = bubble.child(row);
                 }
             } else if rnd.images > 0 {
-                bubble = bubble.child(div().text_size(px(11.5)).text_color(theme.muted_foreground).child(count(rnd.images as usize, "+ {n} pasted image", "+ {n} pasted images")));
+                bubble = bubble.child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).child(count(rnd.images as usize, "+ {n} pasted image", "+ {n} pasted images")));
             }
             if has_text && rnd.source == Source::Shell {
                 // A command run in the agent's shell, as it was typed in
                 // the composer: in the mono face, its mark in the link's
                 // ink, as the composer marks it.
                 let mark = HighlightStyle { color: Some(theme.link), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-                bubble = bubble.child(h_flex().font_family(theme.mono_font_family.clone()).text_size(px(body_px - 2.)).child(div().min_w_0().child(StyledText::new(format!("!{}", rnd.prompt)).with_highlights([(0..1, mark)]))));
+                let words = format!("!{}", rnd.prompt);
+                let words = self.finds.lit(&format!("sh-{ix}"), &words).unwrap_or_else(|| StyledText::new(words).with_highlights([(0..1, mark)]).into_any_element());
+                bubble = bubble.child(h_flex().font_family(theme.mono_font_family.clone()).text_size(px(body_px - 2.)).child(div().min_w_0().child(words)));
             } else if has_text {
                 // A command the prompt names (`/compact`, or a skill in a
                 // sentence) is set as inline code, so it wears the accent.
@@ -574,7 +601,7 @@ impl Workbench {
                     }
                     None => emaki_core::files::mark_mentions(&prompt, cwd),
                 };
-                bubble = bubble.child(chat_md_view_on(format!("p-{ix}"), prompt, theme.muted, cx));
+                bubble = bubble.child(self.size_hold.mark((ix, None), chat_md_view_on(format!("p-{ix}"), prompt, theme.muted, cx).into_any_element()));
             }
             // The time and the copy button show while the pointer is over
             // the prompt's row, as in the Claude app. Their line is always
@@ -591,11 +618,11 @@ impl Workbench {
                     h_flex()
                         .relative()
                         .child(words_at(&self.words_at))
-                        .h(HOVER_ROW_H)
+                        .h(talk(HOVER_ROW_H))
                         .gap(px(6.))
                         .pr(px(2.))
                         .items_center()
-                        .text_size(px(11.5))
+                        .text_size(talk(11.5))
                         .text_color(theme.muted_foreground)
                         // A message still in the queue says so, all the
                         // time: it is the one thing under a prompt worth
@@ -633,7 +660,7 @@ impl Workbench {
                 ),
             );
         } else {
-            column = column.child(h_flex().gap(px(8.)).text_size(px(11.)).text_color(theme.muted_foreground).children(who.map(|w| div().child(w))).child(div().child(sent)));
+            column = column.child(h_flex().gap(px(8.)).text_size(talk(11.)).text_color(theme.muted_foreground).children(who.map(|w| div().child(w))).child(div().child(sent)));
         }
 
         // A shell command's round is the command and what it printed,
@@ -742,12 +769,12 @@ impl Workbench {
                     .self_start()
                     .relative()
                     .child(words_at(&self.words_at))
-                    .h(HOVER_ROW_H)
+                    .h(talk(HOVER_ROW_H))
                     .mt(px(-4.))
                     .pl(px(17.))
                     .gap(px(6.))
                     .items_center()
-                    .text_size(px(11.5))
+                    .text_size(talk(11.5))
                     .text_color(theme.muted_foreground)
                     .opacity(over(group.clone()))
                     .child(self.copy_button(ix, true, cx))
@@ -760,7 +787,7 @@ impl Workbench {
                     .gap(px(8.))
                     // Each part where it is drawn: the name, the words in
                     // from it, the row under them.
-                    .child(h_flex().self_start().relative().child(words_at(&self.words_at)).gap(px(7.)).items_center().child(agent_icon(session.agent, px(15.), agent_color(session.agent, &theme))).child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(speaker)))
+                    .child(h_flex().self_start().relative().child(words_at(&self.words_at)).gap(px(7.)).items_center().child(agent_icon(session.agent, px(15.), agent_color(session.agent, &theme))).child(div().text_size(talk(12.5)).font_weight(FontWeight::SEMIBOLD).child(speaker)))
                     // The reply stops short of the column's right edge, where
                     // the prompt bubbles end: the two voices sit at different
                     // widths, as in the Claude app, and read apart at a glance.
@@ -789,7 +816,7 @@ impl Workbench {
         }
         let Some(kept) = self.detail.as_mut().map(|d| d.stretches.entry(ix).or_default().clone()) else { return div().into_any_element() };
         let theme = cx.theme();
-        let look = (self.cfg.app.chat_px().to_bits(), f32::from(window.rem_size()).to_bits(), theme.font_family.clone(), theme.mono_font_family.clone(), crate::i18n::lang());
+        let look = (self.chat_px().to_bits(), f32::from(window.rem_size()).to_bits(), theme.font_family.clone(), theme.mono_font_family.clone(), crate::i18n::lang());
         let of = pieces.iter().map(|piece| crate::stretch::Piece { key: piece.key(), steady: self.steady(ix, piece, session).map(|by| hash_of(&(by, &look))) }).collect();
         let (entity, session, within) = (cx.entity().downgrade(), session.clone(), crate::ambient::Within::later());
         let pictures = self.detail.as_ref().and_then(|d| d.pictures.clone());
@@ -813,17 +840,21 @@ impl Workbench {
     }
 
     fn render_piece(&mut self, ix: usize, piece: &Piece, session: &std::rc::Rc<Session>, cx: &mut Context<Self>) -> AnyElement {
+        let el = self.render_piece_in(ix, piece, session, cx);
+        self.size_hold.mark((ix, Some(piece.key())), el)
+    }
+
+    fn render_piece_in(&mut self, ix: usize, piece: &Piece, session: &std::rc::Rc<Session>, cx: &mut Context<Self>) -> AnyElement {
         match piece {
             Piece::Unread => {
                 let place = self.unread_y.clone();
                 canvas(move |bounds, _, _| place.set(Some(bounds.top())), |_, _, _, _| {}).w_full().h(px(0.)).into_any_element()
             }
-            Piece::Notice(text, variant) => self.render_notice(text, *variant, cx),
+            Piece::Notice(text, variant) => self.render_notice(None, text, *variant, cx),
             Piece::Run(start, end) => self.render_run(ix, *start, *end, session, cx),
             Piece::Item(jx) => {
-                let theme = cx.theme().clone();
                 let el = self.render_item(ix, *jx, &session.rounds[ix].items[*jx], &session.cwd, cx);
-                self.find_wrap(ix, *jx, el, &theme, cx)
+                self.found_whole(ix, *jx, el)
             }
         }
     }
@@ -838,24 +869,22 @@ impl Workbench {
             Piece::Unread => None,
             Piece::Notice(text, variant) => Some(hash_of(&(text, *variant as u8))),
             Piece::Run(start, end) => {
-                let mark = (*start..*end).any(|jx| self.find_mark(ix, Some(jx)) > 0);
                 let running = rnd.items[*start..*end].iter().any(|i| matches!(i, Item::Tool(c) if c.status == CallStatus::Pending));
-                (!running && !mark && !detail.open_runs.contains(&(ix, *start)) && self.fold_shut((1, ix, *start))).then_some(1)
+                (!running && !detail.open_runs.contains(&(ix, *start)) && self.fold_shut((1, ix, *start))).then_some(1)
             }
             // The match the find bar is on is brought into view from
             // wherever it stands.
-            Piece::Item(jx) if self.find_mark(ix, Some(*jx)) == 2 => None,
+            Piece::Item(jx) if self.find_here_is(ix, Some(*jx)) => None,
             Piece::Item(jx) => {
-                let mark = self.find_mark(ix, Some(*jx));
                 match &rnd.items[*jx] {
                     // The view reads a longer text, and a picture, after it
                     // is first drawn.
-                    Item::Text { md, uuid, ts } => (md.len() <= READ_AT_ONCE && !md.contains("![")).then(|| hash_of(&(mark, md.len(), uuid, ts))),
-                    Item::Thinking { .. } => (!detail.open_thoughts.contains(&(ix, *jx)) && self.fold_shut((2, ix, *jx))).then(|| hash_of(&mark)),
-                    Item::Notice { text, variant, .. } => Some(hash_of(&(mark, text, *variant as u8))),
+                    Item::Text { md, uuid, ts } => (md.len() <= READ_AT_ONCE && !md.contains("![")).then(|| hash_of(&(md.len(), uuid, ts))),
+                    Item::Thinking { .. } => (!detail.open_thoughts.contains(&(ix, *jx)) && self.fold_shut((2, ix, *jx))).then_some(1),
+                    Item::Notice { text, variant, .. } => Some(hash_of(&(text, *variant as u8))),
                     Item::Tool(call) => {
                         let shut = !detail.open_tools.contains(&(ix, *jx)) && self.fold_shut((0, ix, *jx)) && !detail.open_explanations.contains(&call.id);
-                        (shut && call.status != CallStatus::Pending && is_run_item(&rnd.items[*jx])).then(|| hash_of(&mark))
+                        (shut && call.status != CallStatus::Pending && is_run_item(&rnd.items[*jx])).then_some(1)
                     }
                 }
             }
@@ -869,14 +898,14 @@ impl Workbench {
     fn render_shell_output(&mut self, ix: usize, rnd: &Round, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let call = rnd.items.iter().find_map(Item::as_tool);
-        let quiet = |words: &'static str, color: Hsla| div().pt(px(4.)).pr(px(4.)).text_size(px(11.5)).text_color(color).child(words).into_any_element();
+        let quiet = |words: &'static str, color: Hsla| div().pt(px(4.)).pr(px(4.)).text_size(talk(11.5)).text_color(color).child(words).into_any_element();
         let Some(call) = call.filter(|c| c.status != CallStatus::Pending) else {
             // Running: what it has printed so far, read off the hidden
             // terminal's screen, in the block its output will have.
             let key = self.detail.as_ref().filter(|d| d.session.rounds.len() == ix + 1).map(|d| d.key.clone()).unwrap_or_default();
             return match self.shell_live.as_ref().filter(|(s, ..)| key.ends_with(&format!(":{s}"))) {
                 Some((_, text, false)) if text.is_empty() => quiet(t("no output"), theme.muted_foreground),
-                Some((_, text, _)) if !text.is_empty() => div().w_full().pt(px(4.)).text_size(px(12.5)).child(mono_block(format!("shell-out-{ix}"), text, "text", cx)).into_any_element(),
+                Some((_, text, _)) if !text.is_empty() => div().w_full().pt(px(4.)).text_size(talk(12.5)).child(mono_block(format!("shell-out-{ix}"), text, "text", false, cx)).into_any_element(),
                 _ => quiet(t("running…"), theme.link),
             };
         };
@@ -884,16 +913,17 @@ impl Workbench {
             return quiet(t("not run"), theme.muted_foreground);
         }
         let (out, err) = (call.stdout.trim_end(), call.stderr.trim_end());
+        let whole = self.detail.as_ref().is_some_and(|d| d.whole_bodies.contains(&(ix, 0)));
         if out.is_empty() && err.is_empty() {
             return quiet(t("no output"), theme.muted_foreground);
         }
-        let mut parts = v_flex().w_full().gap(px(8.)).text_size(px(12.5));
+        let mut parts = v_flex().w_full().gap(px(8.)).text_size(talk(12.5));
         if !out.is_empty() {
-            parts = parts.child(mono_block(format!("shell-out-{ix}"), out, "text", cx));
+            parts = parts.child(mono_block(format!("shell-out-{ix}"), out, "text", whole, cx));
         }
         if !err.is_empty() {
-            parts = parts.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child("stderr"));
-            parts = parts.child(mono_block(format!("shell-err-{ix}"), err, "text", cx));
+            parts = parts.child(div().text_size(talk(11.)).text_color(theme.muted_foreground).child("stderr"));
+            parts = parts.child(mono_block(format!("shell-err-{ix}"), err, "text", whole, cx));
         }
         let scroll = self.detail.as_mut().map(|d| d.body_scrolls.entry((ix, 0)).or_default().clone()).unwrap_or_default();
         let handle = scroll.handle.clone();
@@ -982,24 +1012,22 @@ impl Workbench {
             .child(Icon::new(if done { IconName::Check } else { IconName::Copy }).with_size(px(14.)).text_color(theme.muted_foreground))
     }
 
-    /// An item the find bar matched wears the same accent ring a matched
-    /// prompt does: a faint one for a hit, a full one for the hit the bar
-    /// is on. One look for every kind of hit; no tints, no edge bars.
-    fn find_wrap(&self, ix: usize, jx: usize, el: AnyElement, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
-        match self.find_mark(ix, Some(jx)) {
-            0 => el,
-            1 => div().w_full().rounded(px(10.)).px(px(6.)).py(px(3.)).ml(px(-6.)).border_1().border_color(theme.primary.opacity(0.45)).child(el).into_any_element(),
-            _ => div().relative().w_full().rounded(px(10.)).px(px(6.)).py(px(3.)).ml(px(-6.)).border_2().border_color(theme.primary).children(self.reveal_mark((FOUND, ix, jx), cx)).child(el).into_any_element(),
+    /// An item the find goes to with no words of it on the page to go to: it
+    /// is marked whole.
+    fn found_whole(&self, ix: usize, jx: usize, el: AnyElement) -> AnyElement {
+        match self.finds.item_mark(ix, Some(jx)) {
+            Some(mark) => div().relative().w_full().child(mark).child(el).into_any_element(),
+            None => el,
         }
     }
 
     fn render_item(&mut self, ix: usize, jx: usize, item: &Item, cwd: &str, cx: &mut Context<Self>) -> AnyElement {
-        let body_px = self.cfg.app.chat_px();
+        let body_px = self.chat_px();
         let open = |of: fn(&crate::workbench::Detail) -> &HashSet<(usize, usize)>| self.detail.as_ref().is_some_and(|d| of(d).contains(&(ix, jx)));
         match item {
             Item::Text { md, .. } => div().w_full().text_size(px(body_px)).line_height(relative(1.5)).child(chat_md_view(format!("t-{ix}-{jx}"), md.clone(), cx)).into_any_element(),
             Item::Thinking { md, seconds, .. } => self.render_thought(ix, jx, md, *seconds, open(|d| &d.open_thoughts), cx),
-            Item::Notice { text, variant, .. } => self.render_notice(text, *variant, cx),
+            Item::Notice { text, variant, .. } => self.render_notice(Some(format!("n-{ix}-{jx}")), text, *variant, cx),
             Item::Tool(call) => {
                 let (tool, sub) = (open(|d| &d.open_tools), open(|d| &d.open_subagents));
                 self.render_tool(ix, jx, call, tool, sub, cwd, cx)
@@ -1047,9 +1075,6 @@ impl Workbench {
         }
         kinds.sort_by(|a, b| b.1.cmp(&a.1));
         let tally = kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(" · ");
-        // A folded run with a find hit inside says so on its edge, so the
-        // hit is not invisible until the run is opened.
-        let run_mark = (start..end).map(|jx| self.find_mark(ix, Some(jx))).max().unwrap_or(0);
         let head = h_flex()
             .id(SharedString::from(format!("run-{ix}-{start}")))
             .w_full()
@@ -1059,8 +1084,6 @@ impl Workbench {
             .items_center()
             .rounded(px(10.))
             .bg(theme.muted)
-            .when(run_mark == 1 && !open, |d| d.border_1().border_color(theme.primary.opacity(0.45)))
-            .when(run_mark == 2 && !open, |d| d.border_2().border_color(theme.primary))
             .cursor_pointer()
             .bg(toward(theme.muted, theme.list_active, SharedString::from(format!("run-{ix}-{start}")))).child(hover_layer(light(SharedString::from(format!("run-{ix}-{start}")))))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1079,21 +1102,21 @@ impl Workbench {
             } else {
                 Icon::new(IconName::SquareTerminal).with_size(px(13.)).text_color(theme.muted_foreground).into_any_element()
             })
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).flex_shrink_0().child(count(calls, "{n} tool call", "{n} tool calls")))
-            .child(div().text_size(px(11.5)).text_color(theme.muted_foreground).flex_shrink_0().child(tally))
+            .child(div().text_size(talk(12.5)).font_weight(FontWeight::MEDIUM).flex_shrink_0().child(count(calls, "{n} tool call", "{n} tool calls")))
+            .child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).flex_shrink_0().child(tally))
             .child(match said {
-                Some(said) => div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).child(said),
-                None => div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(last_subject),
+                Some(said) => div().flex_1().min_w_0().truncate().text_size(talk(12.5)).text_color(theme.foreground).child(said),
+                None => div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(talk(11.5)).text_color(theme.muted_foreground).child(last_subject),
             })
-            .when(errors > 0, |d| d.child(div().text_size(px(11.5)).text_color(theme.danger).flex_shrink_0().child(tf("{n} failed", &[("n", &errors)]))))
-            .when(running, |d| d.child(div().text_size(px(11.5)).text_color(agent_color(session.agent, &theme)).flex_shrink_0().child(t("running…"))))
-            .when(!running && total_ms > 1500, |d| d.child(div().text_size(px(11.5)).text_color(theme.muted_foreground).flex_shrink_0().child(human_duration(total_ms))));
+            .when(errors > 0, |d| d.child(div().text_size(talk(11.5)).text_color(theme.danger).flex_shrink_0().child(tf("{n} failed", &[("n", &errors)]))))
+            .when(running, |d| d.child(div().text_size(talk(11.5)).text_color(agent_color(session.agent, &theme)).flex_shrink_0().child(t("running…"))))
+            .when(!running && total_ms > 1500, |d| d.child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).flex_shrink_0().child(human_duration(total_ms))));
         let mut v = v_flex().w_full().relative().child(head).children(self.reveal_mark((1, ix, start), cx));
         if let Some(fold) = self.fold_state((1, ix, start), open, cx) {
             let mut inner = v_flex().w_full().gap(px(6.)).pl(px(12.)).border_l_2().border_color(theme.border);
             for jx in start..end {
                 let el = self.render_item(ix, jx, &rnd.items[jx], &session.cwd, cx);
-                inner = inner.child(self.find_wrap(ix, jx, el, &theme, cx));
+                inner = inner.child(self.found_whole(ix, jx, el));
             }
             v = v.child(self.fold_wrap(fold, 6., inner.into_any_element(), cx));
         }
@@ -1183,7 +1206,7 @@ impl Workbench {
                         }
                     }),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     // A picture opens among the prompt's others, which
                     // the arrows then go through.
                     if is_image {
@@ -1203,7 +1226,7 @@ impl Workbench {
                     if is_image && image.is_none() && !p2.as_ref().is_some_and(|p| p.is_file()) {
                         return;
                     }
-                    this.preview_attachment(t2.clone(), p2.clone(), image, cx);
+                    this.preview_attachment(t2.clone(), p2.clone(), image, window, cx);
                 }))
                 .child(el)
         };
@@ -1260,7 +1283,10 @@ impl Workbench {
     /// text behind a rule that wraps like any paragraph, and the two
     /// notices that mean something happened to the session (compacted, an
     /// error) keep a tinted plate.
-    fn render_notice(&self, text: &str, variant: NoticeVariant, cx: &Context<Self>) -> AnyElement {
+    /// `id` is what the find bar knows its words by; the window's own lines
+    /// have none.
+    fn render_notice(&self, id: Option<String>, text: &str, variant: NoticeVariant, cx: &Context<Self>) -> AnyElement {
+        let words = |text: &str| id.as_ref().and_then(|id| self.finds.lit(id, text)).unwrap_or_else(|| text.to_string().into_any_element());
         let theme = cx.theme().clone();
         let face = theme.font_family.clone();
         if let Some(what) = variant.setting() {
@@ -1281,16 +1307,16 @@ impl Workbench {
                 .gap(px(7.))
                 .items_center()
                 .font_family(face)
-                .text_size(px(12.5))
+                .text_size(talk(12.5))
                 .child(Icon::default().path(icon).with_size(px(13.)).text_color(theme.muted_foreground))
                 .child(div().text_color(theme.muted_foreground).child(t(what).to_string()))
-                .child(div().text_color(theme.foreground).child(crate::workbench::tinted(text, &color)))
+                .child(div().text_color(theme.foreground).child(id.as_ref().and_then(|id| self.finds.lit(id, text)).unwrap_or_else(|| crate::workbench::tinted(text, &color).into_any_element())))
                 .into_any_element();
         }
-        let plate = |bg: Hsla, fg: Hsla, words: &str| h_flex().child(div().px(px(9.)).py(px(3.)).rounded(px(7.)).bg(bg).text_color(fg).font_family(face.clone()).text_size(px(12.)).child(words.to_string())).into_any_element();
+        let plate = |bg: Hsla, fg: Hsla, said: &str| h_flex().child(div().px(px(9.)).py(px(3.)).rounded(px(7.)).bg(bg).text_color(fg).font_family(face.clone()).text_size(talk(12.)).child(words(said))).into_any_element();
         match variant {
             NoticeVariant::Command => h_flex()
-                .child(div().px(px(8.)).py(px(2.)).rounded(px(6.)).bg(theme.muted).text_color(theme.foreground).font_family(theme.mono_font_family.clone()).text_size(px(12.)).child(text.to_string()))
+                .child(div().px(px(8.)).py(px(2.)).rounded(px(6.)).bg(theme.muted).text_color(theme.foreground).font_family(theme.mono_font_family.clone()).text_size(talk(12.)).child(words(text)))
                 .into_any_element(),
             // The line of this kind the core writes itself is in the
             // person's language; an agent's own words stay as they are.
@@ -1304,17 +1330,17 @@ impl Workbench {
                 .border_l_2()
                 .border_color(theme.border)
                 .font_family(face)
-                .text_size(px(12.5))
+                .text_size(talk(12.5))
                 .line_height(relative(1.45))
                 .text_color(theme.muted_foreground)
-                .child(text.to_string())
+                .child(words(text))
                 .into_any_element(),
         }
     }
 
     fn render_thought(&self, ix: usize, jx: usize, md: &str, seconds: f64, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let body_px = self.cfg.app.chat_px();
+        let body_px = self.chat_px();
         let label = if seconds >= 2.0 { tf("Thought for {time}", &[("time", &human_duration((seconds * 1000.0) as u64))]) } else { t("Thinking").to_string() };
         v_flex()
             .w_full()
@@ -1326,7 +1352,7 @@ impl Workbench {
                     .gap(px(6.))
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(talk(12.))
                     .text_color(theme.muted_foreground)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pin_scroll();
@@ -1360,7 +1386,7 @@ impl Workbench {
             if call.status == CallStatus::Pending && self.asked_below(false) {
                 return div().into_any_element();
             }
-            return self.render_question_call(call, cx);
+            return self.render_question_call(ix, jx, call, cx);
         }
         if let Some(plan) = plan_of(call) {
             if call.status == CallStatus::Pending && self.asked_below(true) {
@@ -1466,17 +1492,25 @@ impl Workbench {
                 // While it runs, what the agent says it is doing, in
                 // the page's own face; then the call itself.
                 .child(match call.saying() {
-                    Some(said) => div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).child(said),
-                    None => div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(12.)).text_color(theme.muted_foreground).child(subject),
+                    Some(said) => div().flex_1().min_w_0().truncate().text_size(talk(12.5)).text_color(theme.foreground).child(said),
+                    // The line the match is on is shown whole, however long.
+                    None => div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!self.finds.is_here(&format!("h-{ix}-{jx}")), |d| d.truncate())
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(talk(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(self.finds.lit(&format!("h-{ix}-{jx}"), &subject).unwrap_or_else(|| subject.into_any_element())),
                 })
-                .when(!stat.is_empty(), |d| d.child(div().font_family(theme.mono_font_family.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(stat)))
-                .when(!status_text.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(status_color).child(status_text)))
-                .when(!duration.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme.muted_foreground).child(duration)))
+                .when(!stat.is_empty(), |d| d.child(div().font_family(theme.mono_font_family.clone()).text_size(talk(11.5)).text_color(theme.muted_foreground).child(stat)))
+                .when(!status_text.is_empty(), |d| d.child(div().text_size(talk(11.5)).text_color(status_color).child(status_text)))
+                .when(!duration.is_empty(), |d| d.child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).child(duration)))
                 .when(can_explain, |d| d.child(pill)),
         );
         if ex_open && can_explain {
             let text = if explanation.is_empty() && !explaining { t("Nothing came back from the model. Click Explain again to retry.").to_string() } else { explanation };
-            let size = px(self.cfg.app.chat_px());
+            let size = px(self.chat_px());
             card = card.child(div().w_full().px(px(10.)).pb(px(8.)).child(explain_card(format!("ex-{ix}-{jx}"), text, explaining, size, cx)));
         }
         if let Some(fold) = fold {
@@ -1518,9 +1552,16 @@ impl Workbench {
     /// quoted under it. While it waits, the card says where the answer
     /// goes: the card under the conversation when a driver of ours holds
     /// it, the terminal otherwise.
-    fn render_question_call(&self, call: &ToolCall, cx: &mut Context<Self>) -> AnyElement {
+    fn render_question_call(&self, ix: usize, jx: usize, call: &ToolCall, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let qs = questions_of(&call.input);
+        // Its lines are numbered as the find bar reads them
+        // (`found::question_texts`).
+        let line = std::cell::Cell::new(0);
+        let words = |text: String| {
+            let k = line.replace(line.get() + 1);
+            self.finds.lit(&format!("q-{ix}-{jx}-{k}"), &text).unwrap_or_else(|| text.into_any_element())
+        };
         let pending = call.status == CallStatus::Pending;
         // The card under the conversation holds it: by the call's id, or,
         // for an agent whose wire names the call otherwise than its
@@ -1548,14 +1589,13 @@ impl Workbench {
                     .gap(px(8.))
                     .items_center()
                     .child(badge_str(t("question").into(), theme.primary.opacity(0.14), theme.link))
-                    .when(!state.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state))),
+                    .when(!state.is_empty(), |d| d.child(div().text_size(talk(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state))),
             )
             .children(qs.iter().map(|q| {
                 let answer = call.answers.iter().find(|(k, _)| *k == q.question).map(|(_, a)| a.clone()).unwrap_or_default();
                 // A label may itself hold a comma, so the answer is matched
                 // whole, and as a part only where several were allowed.
                 let chose = |label: &str| answer == label || (q.multi && answer.contains(label));
-                let typed = !answer.is_empty() && !q.options.iter().any(|(l, _)| chose(l));
                 v_flex()
                     .gap(px(5.))
                     .child(
@@ -1563,15 +1603,16 @@ impl Workbench {
                             .gap(px(8.))
                             .items_center()
                             .when(!q.header.is_empty(), |d| d.child(badge_str(q.header.clone(), theme.muted, theme.muted_foreground)))
-                            .child(div().flex_1().min_w_0().text_size(px(13.5)).child(q.question.clone())),
+                            .child(div().flex_1().min_w_0().text_size(talk(13.5)).child(words(q.question.clone()))),
                     )
                     .children(q.options.iter().map(|(label, detail)| {
                         let on = chose(label);
+                        let (label, said) = (words(label.clone()), words(detail.clone()));
                         h_flex()
                             .gap(px(8.))
                             .items_start()
                             .pl(px(2.))
-                            .text_size(px(12.5))
+                            .text_size(talk(12.5))
                             .text_color(if on || pending { theme.foreground } else { theme.muted_foreground })
                             .child(
                                 div()
@@ -1587,9 +1628,15 @@ impl Workbench {
                                     .justify_center()
                                     .when(on, |d| d.child(Icon::new(IconName::Check).with_size(px(10.)).text_color(theme.primary_foreground))),
                             )
-                            .child(div().min_w_0().child(label.clone()).when(!detail.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme.muted_foreground).child(detail.clone()))))
+                            .child(div().min_w_0().child(label).when(!detail.is_empty(), |d| d.child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).child(said))))
                     }))
-                    .when(typed, |d| d.child(div().pl(px(24.)).text_size(px(12.5)).child(format!("↳ {answer}"))))
+                    .map(|d| match crate::found::typed_answer(call, q) {
+                        Some(typed) => d.child(div().pl(px(24.)).text_size(talk(12.5)).child(words(typed))),
+                        None => {
+                            words(String::new());
+                            d
+                        }
+                    })
             }))
             .into_any_element()
     }
@@ -1619,9 +1666,9 @@ impl Workbench {
                     .gap(px(8.))
                     .items_center()
                     .child(badge_str(t("plan").into(), theme.primary.opacity(0.14), theme.link))
-                    .child(div().text_size(px(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state)),
+                    .child(div().text_size(talk(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state)),
             )
-            .child(div().w_full().text_size(px(self.cfg.app.chat_px())).line_height(relative(1.5)).child(chat_md_view(format!("plan-{ix}-{jx}"), plan.to_string(), cx)))
+            .child(div().w_full().text_size(px(self.chat_px())).line_height(relative(1.5)).child(chat_md_view(format!("plan-{ix}-{jx}"), plan.to_string(), cx)))
             .into_any_element()
     }
 
@@ -1637,7 +1684,11 @@ impl Workbench {
     fn render_tool_body(&mut self, ix: usize, jx: usize, call: &ToolCall, sub_open: bool, _cwd: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let data = &call.input;
-        let mut parts = v_flex().w_full().gap(px(8.)).text_size(px(12.5));
+        let mut parts = v_flex().w_full().gap(px(8.)).text_size(talk(12.5));
+        // The blocks it has, which the find bar looks through too.
+        let texts = crate::found::tool_texts(call);
+        let whole = self.detail.as_ref().is_some_and(|d| d.whole_bodies.contains(&(ix, jx)));
+        let block = |name: &str| texts.iter().find(|t| t.name == name).map(|t| mono_block(format!("{name}-{ix}-{jx}"), &t.text, t.lang, whole, cx));
         match call.tool_kind {
             ToolKind::Read => {
                 if call.result_images > 0 {
@@ -1669,55 +1720,33 @@ impl Workbench {
                                             move |this, ev: &MouseDownEvent, _, cx| this.attachment_menu(ev.position, file.clone().filter(|p| p.is_file()), Some(crate::workbench::Pic::Bytes(pic.clone())), cx)
                                         }),
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| this.preview_attachment(title.clone(), file.clone(), Some(image.clone()), cx)))
+                                    .on_click(cx.listener(move |this, _, window, cx| this.preview_attachment(title.clone(), file.clone(), Some(image.clone()), window, cx)))
                                     .child(img(self.small(ImageSource::from(t.image))).w(px(w)).h(px(h)).object_fit(ObjectFit::Contain))
                                     .child(tile_caption(w, caption, &theme)),
                             );
                         }
                         None => parts = parts.child(div().text_color(theme.muted_foreground).italic().child(t("loading the picture…"))),
                     }
-                } else if !call.result_text.trim().is_empty() {
-                    let lang = emaki_core::render_md::lang_for_path(data.get("file_path").and_then(|v| v.as_str()).unwrap_or(""));
-                    parts = parts.child(mono_block(format!("res-{ix}-{jx}"), &call.result_text, lang, cx));
+                } else {
+                    parts = parts.children(block("res"));
                 }
             }
             ToolKind::Bash => {
-                let command = command_text(data);
-                if !command.is_empty() {
-                    parts = parts.child(mono_block(format!("cmd-{ix}-{jx}"), &command, "bash", cx));
+                parts = parts.children(block("cmd"));
+                match block("out") {
+                    Some(out) => parts = parts.child(out),
+                    None if call.status == CallStatus::Ok => parts = parts.child(div().text_color(theme.muted_foreground).italic().child(t("no output"))),
+                    None => {}
                 }
-                let out = if !call.stdout.trim().is_empty() { call.stdout.clone() } else { call.result_text.clone() };
-                if !out.trim().is_empty() {
-                    parts = parts.child(mono_block(format!("out-{ix}-{jx}"), &out, "text", cx));
-                } else if call.status == CallStatus::Ok {
-                    parts = parts.child(div().text_color(theme.muted_foreground).italic().child(t("no output")));
-                }
-                if !call.stderr.trim().is_empty() {
-                    parts = parts.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child("stderr"));
-                    parts = parts.child(mono_block(format!("err-{ix}-{jx}"), &call.stderr, "text", cx));
+                if let Some(err) = block("err") {
+                    parts = parts.child(div().text_size(talk(11.)).text_color(theme.muted_foreground).child("stderr")).child(err);
                 }
             }
-            ToolKind::Edit => {
-                let diff = render_patch(&call.patch, 12);
-                if !diff.is_empty() {
-                    parts = parts.child(mono_block(format!("diff-{ix}-{jx}"), &diff, "diff", cx));
-                } else if !call.old_string.is_empty() || !call.new_string.is_empty() {
-                    parts = parts.child(mono_block(format!("diff-{ix}-{jx}"), &emaki_core::render_md::naive_diff(&call.old_string, &call.new_string, 80), "diff", cx));
-                } else if let Some(p) = data.get("patch").and_then(|v| v.as_str()) {
-                    parts = parts.child(mono_block(format!("diff-{ix}-{jx}"), p, "diff", cx));
-                }
-                if call.status == CallStatus::Error && !call.result_text.is_empty() {
-                    parts = parts.child(mono_block(format!("res-{ix}-{jx}"), &call.result_text, "text", cx));
-                }
-            }
-            ToolKind::Write => {
-                let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                let lang = emaki_core::render_md::lang_for_path(data.get("file_path").and_then(|v| v.as_str()).unwrap_or(""));
-                parts = parts.child(mono_block(format!("w-{ix}-{jx}"), content, lang, cx));
-            }
+            ToolKind::Edit => parts = parts.children(block("diff")).children(block("res")),
+            ToolKind::Write => parts = parts.children(block("w")),
             ToolKind::Task => {
                 if let Some(p) = data.get("prompt").or(data.get("description")).and_then(|v| v.as_str()) {
-                    let (snippet, _) = clip(p, 700);
+                    let (snippet, _) = clip(p, MAX_TASK_PROMPT);
                     parts = parts.child(div().pl(px(10.)).border_l_2().border_color(theme.border).text_color(theme.muted_foreground).child(chat_md_view(format!("tp-{ix}-{jx}"), snippet, cx)));
                 }
                 if !call.subagent.is_empty() {
@@ -1730,7 +1759,7 @@ impl Workbench {
                             .gap(px(6.))
                             .items_center()
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_size(talk(12.))
                             .text_color(theme.muted_foreground)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pin_scroll();
@@ -1752,17 +1781,14 @@ impl Workbench {
                         sub = sub.child(self.fold_wrap(fold, 8., nested.into_any_element(), cx));
                     }
                     parts = parts.child(sub);
-                } else if !call.result_text.is_empty() {
-                    parts = parts.child(mono_block(format!("res-{ix}-{jx}"), &call.result_text, "text", cx));
+                } else {
+                    parts = parts.children(block("res"));
                 }
             }
             _ => {
-                let args = pretty_args(data, 3000);
-                if !args.is_empty() {
-                    parts = parts.child(mono_block(format!("args-{ix}-{jx}"), &args, "json", cx));
-                }
-                if !call.result_text.trim().is_empty() {
-                    parts = parts.child(mono_block(format!("res-{ix}-{jx}"), &call.result_text, "text", cx));
+                parts = parts.children(block("args"));
+                if let Some(res) = block("res") {
+                    parts = parts.child(res);
                 } else if call.result_images > 0 {
                     parts = parts.child(div().text_color(theme.muted_foreground).italic().child(count(call.result_images as usize, "{n} image returned", "{n} images returned")));
                 }
@@ -1777,29 +1803,29 @@ impl Workbench {
         let theme = cx.theme().clone();
         let mut v = v_flex().w_full().gap(px(6.));
         if !sub.prompt.is_empty() {
-            let (snippet, _) = clip(&sub.prompt, 1200);
-            v = v.child(div().px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme.muted).text_size(px(12.)).child(chat_md_view_on(format!("sp-{ix}-{jx}-{k}"), snippet, theme.muted, cx)));
+            let (snippet, _) = clip(&sub.prompt, MAX_SUB_PROMPT);
+            v = v.child(div().px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme.muted).text_size(talk(12.)).child(chat_md_view_on(format!("sp-{ix}-{jx}-{k}"), snippet, theme.muted, cx)));
         }
         for (m, item) in sub.items.iter().enumerate() {
             match item {
                 Item::Text { md, .. } => {
-                    v = v.child(div().text_size(px(12.5)).line_height(relative(1.55)).child(chat_md_view(format!("st-{ix}-{jx}-{k}-{m}"), md.clone(), cx)));
+                    v = v.child(div().text_size(talk(12.5)).line_height(relative(1.55)).child(chat_md_view(format!("st-{ix}-{jx}-{k}-{m}"), md.clone(), cx)));
                 }
                 Item::Tool(c) => {
                     v = v.child(
                         h_flex()
                             .gap(px(6.))
-                            .text_size(px(11.5))
+                            .text_size(talk(11.5))
                             .text_color(theme.muted_foreground)
                             .child(div().flex_shrink_0().child(tool_badge(c, &theme)))
-                            .child(div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).child(c.subject.clone())),
+                            .child(div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).child(self.finds.lit(&format!("ss-{ix}-{jx}-{k}-{m}"), &c.subject).unwrap_or_else(|| c.subject.clone().into_any_element()))),
                     );
                 }
                 Item::Thinking { seconds, .. } => {
-                    v = v.child(div().text_size(px(11.5)).italic().text_color(theme.muted_foreground).child(if *seconds >= 2.0 { tf("thought for {time}", &[("time", &human_duration((seconds * 1000.0) as u64))]) } else { t("thinking").to_string() }));
+                    v = v.child(div().text_size(talk(11.5)).italic().text_color(theme.muted_foreground).child(if *seconds >= 2.0 { tf("thought for {time}", &[("time", &human_duration((seconds * 1000.0) as u64))]) } else { t("thinking").to_string() }));
                 }
                 Item::Notice { text, variant, .. } => {
-                    v = v.child(div().text_size(px(11.5)).text_color(theme.muted_foreground).child(match variant.setting() {
+                    v = v.child(div().text_size(talk(11.5)).text_color(theme.muted_foreground).child(match variant.setting() {
                         Some(what) => format!("{} {text}", t(what)),
                         None if *variant == NoticeVariant::Compact => t(text).to_string(),
                         None => text.clone(),

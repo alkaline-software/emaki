@@ -315,6 +315,15 @@ impl WordPane {
         open
     }
 
+    /// The same by its key, where the keyboard is on the pages.
+    pub(crate) fn paste_plain_key(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let here = self.focus.is_focused(window);
+        if here {
+            self.paste_plain(cx);
+        }
+        here
+    }
+
     pub(super) fn paste_plain(&mut self, cx: &mut Context<Self>) {
         self.paste_words(cx.read_from_clipboard().and_then(|i| i.text()), cx);
     }

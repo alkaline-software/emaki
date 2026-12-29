@@ -99,7 +99,7 @@ impl WordPane {
         }
         // Another app's words with their looks. What holds nothing to paste, or is not read, goes in as words.
         let depth = self.session.undo_depth();
-        let rich = rich::taken(item.text().as_deref());
+        let rich = crate::looks::taken(item.text().as_deref());
         // A spreadsheet's cells go in a table's own.
         if let Some((mut fragment, from)) = rich.as_ref().filter(|_| self.in_table()).and_then(|r| r.table()) {
             let mut with = self.session.doc.clone();
