@@ -30,6 +30,7 @@ mod layout;
 mod lines;
 mod markdown;
 mod rhythm;
+mod rows;
 mod tables;
 #[cfg(test)]
 pub(crate) mod trials;

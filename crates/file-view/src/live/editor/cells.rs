@@ -19,6 +19,7 @@ use gpui::*;
 use super::Editor;
 use crate::live::layout::{Cache, Grid, Row};
 use crate::live::lines::{Pos, Sel};
+use crate::live::rows::Breaks;
 use crate::live::markdown::{cell_ranges, Align, SpanKind, Table};
 use crate::live::tables::{body_start, Sheet};
 
@@ -306,6 +307,73 @@ impl Editor {
 
     pub(super) fn settled_sel(&self) -> Sel {
         if self.sel.is_caret() { Sel::caret(self.into_cell(self.sel.head)) } else { self.sel }
+    }
+
+    /// The `<br>`s of a line that are drawn as a line's end, as `Reader::para_ranges` breaks it: one that shows as it is written breaks nothing.
+    pub(super) fn breaks_on(&self, line: usize) -> Breaks {
+        let (Some(start), Some(spans)) = (self.analysis.line_starts.get(line).copied(), self.analysis.line_spans.get(line)) else { return Breaks::default() };
+        let breaks = spans.iter().map(|&ix| &self.analysis.spans[ix]).filter(|s| s.kind == SpanKind::Break).filter_map(|s| Some(s.range.start.checked_sub(start)?..s.range.end - start));
+        let mut breaks: Vec<_> = breaks.collect();
+        if !breaks.is_empty() {
+            let hidden = self.hidden_on(line);
+            breaks.retain(|b| hidden.iter().any(|h| h.start <= b.start && b.end <= h.end));
+            breaks.sort_by_key(|b| b.start);
+        }
+        Breaks(breaks)
+    }
+
+    /// The line `p` is on as it is drawn: a cell's, or what stands between two breaks of either.
+    pub(super) fn row_span(&self, p: Pos) -> (Pos, Pos) {
+        let within = match self.cell_of(p) {
+            Some(cell) => {
+                let (a, b) = self.cell_span(cell);
+                a.col..b.col
+            }
+            None => 0..self.doc.line(p.line).len(),
+        };
+        let row = self.breaks_on(p.line).row(within, p.col);
+        (Pos::new(p.line, row.start), Pos::new(p.line, row.end))
+    }
+
+    /// ⌥←: the word before, a drawn line's beginning holding it as a line's own does.
+    pub(super) fn word_before(&self, at: Pos) -> Pos {
+        if let Some(b) = self.breaks_on(at.line).before(at.col) {
+            return Pos::new(at.line, b.start);
+        }
+        let (from, _) = self.row_span(at);
+        let to = self.doc.word_left(at);
+        if at > from && from.col > 0 { to.max(from) } else { to }
+    }
+
+    /// ⌥→, as `word_before`.
+    pub(super) fn word_after(&self, at: Pos) -> Pos {
+        if let Some(b) = self.breaks_on(at.line).after(at.col) {
+            return Pos::new(at.line, b.end);
+        }
+        let (_, end) = self.row_span(at);
+        let to = self.doc.word_right(at);
+        if at < end { to.min(end) } else { to }
+    }
+
+    /// ⌥↑ and ⌥↓ from a line of a cell, or one with breaks in it: its end, then those of the next one that way in the cell, in the cell under or over it, and past the table. None where the lines of the text do.
+    pub(super) fn drawn_paragraph(&self, at: Pos, down: bool) -> Option<Pos> {
+        let edge = |p: Pos| { let (a, b) = self.row_span(p); if down { b } else { Pos::new(a.line, a.col.max(self.floor(a.line))) } };
+        let (cell, breaks) = (self.cell_of(at), self.breaks_on(at.line));
+        if cell.is_none() && breaks.0.is_empty() {
+            return None;
+        }
+        let here = edge(at);
+        if at != here {
+            return Some(here);
+        }
+        let next = if down { breaks.after(at.col).map(|b| b.end) } else { breaks.before(at.col).map(|b| b.start) };
+        if let Some(col) = next {
+            return Some(edge(Pos::new(at.line, col)));
+        }
+        let cell = cell?;
+        let row = if down { Some(cell.row + 1).filter(|r| self.table(cell.table).is_some_and(|t| *r < t.rows.len())) } else { cell.row.checked_sub(1) };
+        let (a, b) = self.cell_span(CellAt { row: row?, ..cell });
+        Some(edge(if down { a } else { b }))
     }
 
     /// The `<br>` a place stands inside or against, as a whole.

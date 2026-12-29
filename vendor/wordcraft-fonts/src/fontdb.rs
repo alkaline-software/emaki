@@ -312,6 +312,8 @@ struct CatalogEntry {
     style: String,
     legacy: String,
     local: Vec<LocalName>,
+    styles: Vec<LocalName>,
+    fixed: bool,
     /// A Chinese, Japanese or Korean font ([`FontFace::is_east_asian`]).
     east_asian: bool,
     path: std::path::PathBuf,
@@ -326,6 +328,10 @@ pub struct InstalledFace {
     pub legacy: String,
     /// The names of either in other languages.
     pub local: Vec<LocalName>,
+    /// Those of its style.
+    pub styles: Vec<LocalName>,
+    /// Its letters are all as wide as each other.
+    pub fixed: bool,
     pub weight: f32,
     pub italic: bool,
 }
@@ -590,31 +596,63 @@ fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
 
 /// The family's names in other languages: localized typographic family names (name ID 16) stand
 /// for `family`, localized legacy family names (name ID 1) for `id1` (or for `family` when the
-/// font has no typographic names). Bounded: a damaged font can list any number of records.
+/// font has no typographic names).
 fn local_names(f: &skrifa::FontRef<'_>, family: &str, id1: Option<&str>) -> Vec<LocalName> {
-    const MAX_NAMES: usize = 64;
-    const MAX_CHARS: usize = 128;
     let typographic = f.localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME).next().is_some();
     let legacy = if typographic { id1 } else { Some(family) };
+    let mut out = names_of(f, StringId::TYPOGRAPHIC_FAMILY_NAME, family);
+    out.extend(legacy.map(|english| names_of(f, StringId::FAMILY_NAME, english)).unwrap_or_default());
+    out.truncate(MAX_NAMES);
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|n| seen.insert((n.lang.clone(), n.name.clone())));
+    out
+}
+
+const MAX_NAMES: usize = 64;
+
+/// What one of a font's strings, `english` in English, is in other languages. Bounded: a damaged
+/// font can list any number of records.
+fn names_of(f: &skrifa::FontRef<'_>, id: StringId, english: &str) -> Vec<LocalName> {
+    let said = f.localized_strings(id).filter_map(|s| Some((s.language()?.to_ascii_lowercase(), s.chars().collect::<String>())));
     let mut out: Vec<LocalName> = Vec::new();
-    for (id, english) in [(StringId::TYPOGRAPHIC_FAMILY_NAME, Some(family)), (StringId::FAMILY_NAME, legacy)] {
-        let Some(english) = english else { continue };
-        for s in f.localized_strings(id) {
-            let Some(lang) = s.language().map(str::to_ascii_lowercase) else { continue };
-            if lang == "en" || lang.starts_with("en-") {
-                continue;
-            }
-            let name: String = s.chars().take(MAX_CHARS).collect::<String>().trim().to_string();
-            if name.is_empty() || name.eq_ignore_ascii_case(english) || out.iter().any(|n| n.lang == lang && n.name == name) {
-                continue;
-            }
-            if out.len() >= MAX_NAMES {
-                return out;
-            }
-            out.push(LocalName { lang, name, english: english.to_string() });
+    for (lang, name) in said.chain(macs_names(f, id)) {
+        let name: String = name.trim().chars().take(128).collect();
+        let known = lang == "en" || lang.starts_with("en-") || name.is_empty() || name.contains('\u{fffd}') || name.eq_ignore_ascii_case(english);
+        if known || out.iter().any(|n| n.lang == lang && n.name == name) {
+            continue;
         }
+        if out.len() >= MAX_NAMES {
+            break;
+        }
+        out.push(LocalName { lang, name, english: english.to_string() });
     }
     out
+}
+
+/// The names a font has in the letters the classic Mac wrote Chinese, Japanese and Korean in, which skrifa leaves out: LiSong Pro has 儷宋 Pro nowhere else. (Studio addition.)
+fn macs_names(f: &skrifa::FontRef<'_>, id: StringId) -> Vec<(String, String)> {
+    use skrifa::raw::TableProvider as _;
+    let Ok(table) = f.name() else { return Vec::new() };
+    let strings = table.string_data();
+    let of = |r: &skrifa::raw::tables::name::NameRecord| {
+        let (letters, lang) = match (r.platform_id(), r.encoding_id()) {
+            (1, 1) => (encoding_rs::SHIFT_JIS, "ja"),
+            (1, 2) => (encoding_rs::BIG5, "zh-hant"),
+            (1, 3) => (encoding_rs::EUC_KR, "ko"),
+            (1, 25) => (encoding_rs::GBK, "zh-hans"),
+            _ => return None,
+        };
+        let from = r.string_offset().to_u32() as usize;
+        let bytes = strings.as_bytes().get(from..from + r.length() as usize)?;
+        Some((lang.to_string(), letters.decode_without_bom_handling(bytes).0.into_owned()))
+    };
+    table.name_record().iter().filter(|r| r.name_id() == id).take(MAX_NAMES).filter_map(of).collect()
+}
+
+/// Whether every letter is as wide as every other, as the font itself says. (Studio addition.)
+fn fixed_pitch(f: &skrifa::FontRef<'_>) -> bool {
+    use skrifa::raw::TableProvider as _;
+    f.post().is_ok_and(|post| post.is_fixed_pitch() != 0)
 }
 
 /// A face's family and style names (the default instance's style for a variable font), and its
@@ -636,7 +674,7 @@ pub(crate) fn legacy_family(family: &str, style: &str) -> String {
 }
 
 /// The names of every face in the font file at `path`, reading only its table directories and
-/// `name` and `fvar` tables: a scan opens hundreds of font files, many of them megabytes long
+/// `name` and `fvar` tables and the head of `post`: a scan opens hundreds of font files, many of them megabytes long
 /// (CJK collections run to 20 MB and more). A variable font yields one entry per named instance,
 /// as it does loaded.
 #[cfg(not(target_arch = "wasm32"))]
@@ -667,19 +705,21 @@ fn file_face_names(path: &std::path::Path) -> Vec<Found> {
             let dir = read_at(start.into(), 12)?;
             let tables = u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?) as usize;
             let records = read_at(u64::from(start) + 12, tables * 16)?;
-            let mut table = |tag: &[u8; 4]| -> Option<Vec<u8>> {
+            let mut table = |tag: &[u8; 4], most: u32| -> Option<Vec<u8>> {
                 let rec = records.as_chunks::<16>().0.iter().find(|r| r.starts_with(tag))?;
                 let (offset, len) = (be32(rec, 8)?, be32(rec, 12)?);
                 if len > MAX_TABLE {
                     return None;
                 }
-                read_at(offset.into(), len as usize)
+                read_at(offset.into(), len.min(most) as usize)
             };
-            let name = table(b"name")?;
+            let name = table(b"name", MAX_TABLE)?;
             // Variable fonts: the named instances; OS/2: the code pages (East Asian fonts).
-            let mut tables: Vec<([u8; 4], Vec<u8>)> = table(b"OS/2").map(|t| (*b"OS/2", t)).into_iter().collect();
-            tables.extend(table(b"fvar").map(|t| (*b"fvar", t)));
+            let mut tables: Vec<([u8; 4], Vec<u8>)> = table(b"OS/2", MAX_TABLE).map(|t| (*b"OS/2", t)).into_iter().collect();
+            tables.extend(table(b"fvar", MAX_TABLE).map(|t| (*b"fvar", t)));
             tables.push((*b"name", name));
+            // Whether its letters are all as wide is in the first of `post`, before every glyph's name.
+            tables.extend(table(b"post", 32).map(|t| (*b"post", t)));
             // A font holding just those tables, to read them as the font itself would.
             let font = mini_font(&tables);
             Some(font_faces(&skrifa::FontRef::new(&font).ok()?, 0))
@@ -761,6 +801,11 @@ struct Found {
     legacy: String,
     /// The family's names in other languages ([`FontFace::local_names`]).
     local: Vec<LocalName>,
+    /// What an [`InstalledFace`] says besides; the scan's catalog keeps both.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    styles: Vec<LocalName>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fixed: bool,
     /// A Chinese, Japanese or Korean font ([`FontFace::is_east_asian`]); the scan's catalog keeps it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     east_asian: bool,
@@ -774,6 +819,7 @@ fn font_faces(f: &skrifa::FontRef<'_>, index: u32) -> Vec<Found> {
     let Some((family, style, id1)) = face_names(f) else { return vec![] };
     let local = local_names(f, &family, id1.as_deref());
     let east_asian = east_asian_font(f);
+    let fixed = fixed_pitch(f);
     let axes = f.axes();
     let mut named: Vec<Found> = Vec::new();
     for ni in f.named_instances().iter() {
@@ -786,13 +832,16 @@ fn font_faces(f: &skrifa::FontRef<'_>, index: u32) -> Vec<Found> {
         let legacy = legacy_family(&family, &style);
         // Name ID 1 names the default instance only: keep the names of the whole family.
         let local = local.iter().filter(|n| n.english.eq_ignore_ascii_case(&family)).cloned().collect();
-        named.push(Found { index, family: family.clone(), style, legacy, local, east_asian, coords });
+        let styles = names_of(f, ni.subfamily_name_id(), &style);
+        named.push(Found { index, family: family.clone(), style, legacy, local, styles, fixed, east_asian, coords });
     }
     if !named.is_empty() {
         return named;
     }
     let legacy = id1.filter(|n| !n.eq_ignore_ascii_case(&family)).unwrap_or_else(|| legacy_family(&family, &style));
-    vec![Found { index, family, style, legacy, local, east_asian, coords: Vec::new() }]
+    let own = f.localized_strings(StringId::TYPOGRAPHIC_SUBFAMILY_NAME).next().is_some();
+    let styles = names_of(f, if own { StringId::TYPOGRAPHIC_SUBFAMILY_NAME } else { StringId::SUBFAMILY_NAME }, &style);
+    vec![Found { index, family, style, legacy, local, styles, fixed, east_asian, coords: Vec::new() }]
 }
 
 /// Parse every face in `data` (a font file or collection); a variable font yields one face per
@@ -996,7 +1045,7 @@ impl FontDb {
         let mut seen = std::collections::HashSet::new();
         let all = self.read_catalog();
         let once = all.iter().filter(|c| seen.insert((c.family.to_lowercase(), norm(&c.style))));
-        once.map(|c| InstalledFace { family: c.family.clone(), style: c.style.clone(), legacy: c.legacy.clone(), local: c.local.clone(), weight: style_weight(&c.style), italic: style_italic(&c.style) }).collect()
+        once.map(|c| InstalledFace { family: c.family.clone(), style: c.style.clone(), legacy: c.legacy.clone(), local: c.local.clone(), styles: c.styles.clone(), fixed: c.fixed, weight: style_weight(&c.style), italic: style_italic(&c.style) }).collect()
     }
 
     /// The installed Chinese, Japanese and Korean families (English names), for the Font dialog's
@@ -1231,6 +1280,8 @@ impl FontDb {
                         style: f.style,
                         legacy: f.legacy,
                         local: f.local,
+                        styles: f.styles,
+                        fixed: f.fixed,
                         east_asian: f.east_asian,
                         path: p.clone(),
                     });

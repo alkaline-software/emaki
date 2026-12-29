@@ -61,7 +61,7 @@ pub(crate) use typing::address;
 
 actions!(
     live,
-    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Underline, Strike, Code, ToggleTask, Escape]
+    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, DeleteParagraphOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Underline, Strike, Code, ToggleTask, Escape]
 );
 
 /// The key context of the editor's element.
@@ -137,7 +137,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ];
     if cfg!(target_os = "macos") {
         keys.extend([
-            KeyBinding::new("ctrl-k", DeleteLineOn, c),
+            KeyBinding::new("ctrl-k", DeleteParagraphOn, c),
             KeyBinding::new("alt-up", ParagraphStart, c),
             KeyBinding::new("alt-down", ParagraphEnd, c),
             KeyBinding::new("alt-shift-up", SelectParagraphStart, c),
@@ -2077,11 +2077,17 @@ impl Editor {
                 LineKind::FenceOpen(_) | LineKind::FenceClose | LineKind::SetextUnderline | LineKind::Rule => {}
                 LineKind::TableFirst(t) | LineKind::TableRow(t) if a.line != b.line || self.cell_of(a).is_none() => {
                     let table = &self.analysis.tables[*t];
-                    if let Some(cells) = table.row_of(line).and_then(|r| table.rows.get(r)) {
-                        lines.push(cells.join("\t"));
+                    if let Some(cells) = table.row_of(line).and_then(|r| table.cells.get(r)) {
+                        // A row is one line where it is put, so a cell's lines are one.
+                        let (hidden, breaks) = (self.hidden_on(line), self.breaks_on(line));
+                        let cell = |c: &Range<usize>| breaks.read(c.start, c.end, |a, b| markdown::visible_part(text, a, b, &hidden)).replace('\n', " ").trim().to_string();
+                        lines.push(cells.iter().map(cell).collect::<Vec<_>>().join("\t"));
                     }
                 }
-                _ => lines.push(markdown::visible_part(text, from, to, &self.hidden_on(line))),
+                _ => {
+                    let hidden = self.hidden_on(line);
+                    lines.push(self.breaks_on(line).read(from, to, |a, b| markdown::visible_part(text, a, b, &hidden)));
+                }
             }
         }
         lines.join("\n")
@@ -2640,15 +2646,15 @@ impl Editor {
 
     /// ⌥⌦: to the end of the word after the caret.
     fn delete_word_on(&mut self, cx: &mut Context<Self>) {
-        self.delete_on(|e, at| e.doc.word_right(at), cx);
+        self.delete_on(|e, at| e.word_after(at), cx);
     }
 
-    /// To the line's end, and at the end over it.
-    fn delete_line_on(&mut self, cx: &mut Context<Self>) {
+    /// To the line's end, and at the end over it: the end of the row that is seen for ⌘⌦, and of the paragraph for ⌃K, as in the system's own text.
+    fn delete_line_on(&mut self, seen: bool, cx: &mut Context<Self>) {
         self.delete_on(
-            |e, at| {
-                let end = e.doc.line(at.line).len();
-                if at.col < end { Pos::new(at.line, end) } else { e.doc.next_grapheme(at) }
+            move |e, at| {
+                let (_, end) = if seen { e.drawn_row(at) } else { e.row_span(at) };
+                if at < end { end } else { e.forward_stop(at).unwrap_or_else(|| e.doc.next_grapheme(at)) }
             },
             cx,
         );
@@ -2699,7 +2705,7 @@ impl Editor {
             return;
         }
         let at = self.sel.head;
-        let from = self.in_this_cell(at, self.doc.word_left(at));
+        let from = self.in_this_cell(at, self.word_before(at));
         let from = if from.line == at.line { self.past_marker(from) } else { from };
         if from != at {
             self.replace_range(from, at, "", cx);
@@ -2731,7 +2737,13 @@ impl Editor {
             self.backspace(cx);
             return;
         }
-        let from = if at.col > 0 { self.past_marker(Pos::new(at.line, words.unwrap_or(0))) } else { self.doc.prev_grapheme(at) };
+        // The line that is seen, where the words wrap and where a `<br>` breaks them; at its beginning, what stands before it.
+        let (row, _) = self.drawn_row(at);
+        let from = match self.back_stop(at) {
+            Some(to) if at == row => to,
+            _ if at > row => self.past_marker(row.max(Pos::new(at.line, words.unwrap_or(0)))),
+            _ => self.doc.prev_grapheme(at),
+        };
         let from = self.in_this_cell(at, from);
         if from != at {
             self.replace_range(from, at, "", cx);
@@ -3084,7 +3096,7 @@ impl Editor {
         let p = if at.col <= floor {
             self.doc.word_left(Pos::new(at.line, 0))
         } else {
-            let q = self.doc.word_left(at);
+            let q = self.word_before(at);
             if q.line == at.line && q.col < floor { Pos::new(at.line, floor) } else { q }
         };
         self.preferred_x = None;
@@ -3092,7 +3104,7 @@ impl Editor {
     }
 
     fn word_right(&mut self, select: bool, cx: &mut Context<Self>) {
-        let p = self.past_marker(self.doc.word_right(self.past_marker(self.sel.head)));
+        let p = self.past_marker(self.word_after(self.past_marker(self.sel.head)));
         self.preferred_x = None;
         self.move_to(p, select, cx);
     }
@@ -3106,32 +3118,32 @@ impl Editor {
         let (_, qs) = quote_line(text).unwrap_or((0, 0));
         let content = list_line(&text[qs..]).map_or(qs, |i| qs + i.indent.len() + i.marker.len()).max(self.floor(at.line));
         let p = if at.col > content || self.floor(at.line) > 0 { content } else { 0 };
-        if let Some(cell) = self.cell_of(at) {
-            let (from, _) = self.cell_span(cell);
-            self.preferred_x = None;
-            self.move_to(from, select, cx);
-            return;
-        }
+        // Pressed again at a wrapped row's beginning, the whole line's.
+        let ((from, _), (first, _)) = (self.drawn_row(at), self.row_span(at));
+        let from = if at == from { first } else { from };
         self.preferred_x = None;
-        self.move_to(Pos::new(at.line, p), select, cx);
+        self.move_to(if from.col > 0 || self.cell_of(at).is_some() { from } else { Pos::new(at.line, p) }, select, cx);
+        // Where a row wraps, its beginning is the end of the one over it.
+        if from > first {
+            self.lower = Some(self.sel.head);
+        }
     }
 
     fn line_end(&mut self, select: bool, cx: &mut Context<Self>) {
-        let at = self.sel.head;
-        if let Some(cell) = self.cell_of(at) {
-            let (_, to) = self.cell_span(cell);
-            self.preferred_x = None;
-            self.move_to(to, select, cx);
-            return;
-        }
+        let ((_, to), (_, last)) = (self.drawn_row(self.sel.head), self.row_span(self.sel.head));
+        let to = if self.sel.head == to { last } else { to };
         self.preferred_x = None;
-        self.move_to(Pos::new(at.line, self.doc.line(at.line).len()), select, cx);
+        self.move_to(to, select, cx);
     }
 
     /// ⌥↑ and ⌥↓: the start of the paragraph's words or its end, and from
     /// there those of the next one that way, as a Mac's text goes.
     fn paragraph(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
         let at = self.sel.head;
+        if let Some(to) = self.drawn_paragraph(at, down) {
+            self.preferred_x = None;
+            return self.move_to(to, select, cx);
+        }
         let edge = |l: usize| Pos::new(l, if down { self.doc.line(l).len() } else { self.floor(l) });
         let here = edge(at.line);
         let blank = |l: &usize| self.doc.line(*l).trim().is_empty();
@@ -3579,6 +3591,22 @@ impl Editor {
         })
     }
 
+    /// The row the caret at `p` is on as it is drawn, where its line wraps and where a `<br>` breaks it: what ⌘←, ⌘→, ⌘⌫ and ⌘⌦ go by, as they do in the system's own text, in a field and in Word.
+    fn drawn_row(&self, p: Pos) -> (Pos, Pos) {
+        let (from, to) = self.row_span(p);
+        let cache = self.cache.borrow();
+        let row = cache.entries.get(p.line).and_then(|entry| match &*entry.row {
+            Row::Text(r) => r.flow.row_of(p.col, self.lower == Some(p)),
+            Row::Table(t) => t.cells.get(t.column_of(p.col))?.row_of(p.col, false),
+            _ => None,
+        });
+        match row {
+            // A layout from before the last change says nothing of this text.
+            Some((row, of)) if of.end == to.col && from.col <= of.start && row.start <= p.col && p.col <= row.end => (Pos::new(p.line, row.start.max(from.col)), Pos::new(p.line, row.end)),
+            _ => (from, to),
+        }
+    }
+
     /// The top and the foot of the words a place stands in, from the
     /// element's top: its row, or its cell.
     fn flow_span(&self, p: Pos, cache: &Cache) -> Option<(f32, f32)> {
@@ -4010,7 +4038,8 @@ impl Render for Editor {
             .on_action(self.own(cx, |this, _: &DeleteWordBack, _, cx| this.change_each(false, |e, _, cx| e.delete_word_back(cx), cx)))
             .on_action(self.own(cx, |this, _: &DeleteLineBack, _, cx| this.change_each(false, |e, _, cx| e.delete_line_back(cx), cx)))
             .on_action(self.own(cx, |this, _: &DeleteWordOn, _, cx| this.change_each(false, |e, _, cx| e.delete_word_on(cx), cx)))
-            .on_action(self.own(cx, |this, _: &DeleteLineOn, _, cx| this.change_each(false, |e, _, cx| e.delete_line_on(cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteLineOn, _, cx| this.change_each(false, |e, _, cx| e.delete_line_on(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteParagraphOn, _, cx| this.change_each(false, |e, _, cx| e.delete_line_on(false, cx), cx)))
             .on_action(self.own(cx, |this, _: &Left, _, cx| this.at_each(|e, cx| e.left(false, cx), cx)))
             .on_action(self.own(cx, |this, _: &Right, _, cx| this.at_each(|e, cx| e.right(false, cx), cx)))
             .on_action(self.own(cx, |this, _: &Up, _, cx| this.at_each(|e, cx| e.vertical(false, false, cx), cx)))
@@ -5121,6 +5150,9 @@ impl Editor {
     fn past_hidden(&self, p: Pos) -> Pos {
         let mut hidden = self.hidden_on(p.line);
         hidden.sort_by_key(|r| r.start);
+        // A break is no mark before a word: the word is the one that ends there.
+        let breaks = self.breaks_on(p.line);
+        hidden.retain(|r| !breaks.at(r.start));
         let col = hidden.iter().fold(p.col, |col, r| if r.start <= col && col < r.end { r.end } else { col });
         self.doc.clamp(Pos { line: p.line, col })
     }
@@ -5145,7 +5177,8 @@ impl Editor {
                 }
             }
             Grain::Line => match self.cell_of(p) {
-                Some(cell) => self.cell_span(cell),
+                Some(_) => self.row_span(p),
+                None if !self.breaks_on(p.line).0.is_empty() => self.row_span(p),
                 None => (Pos::new(p.line, 0), if p.line + 1 < self.doc.line_count() { Pos::new(p.line + 1, 0) } else { self.doc.end() }),
             },
         }

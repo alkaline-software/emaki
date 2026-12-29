@@ -293,7 +293,7 @@ pub(crate) fn listed() -> Vec<wordcraft_fonts::InstalledFace> {
     all.retain(|f| !f.family.starts_with('.') && !stands_in(&f.family));
     if let Some(db) = look_alikes() {
         let theirs: Vec<_> = wordcraft_fonts::word::STAND_INS.iter().filter(|(name, open)| db.has_family(open) && !all.iter().any(|f| f.family.eq_ignore_ascii_case(name) || f.legacy.eq_ignore_ascii_case(name))).collect();
-        all.extend(theirs.into_iter().map(|(name, _)| wordcraft_fonts::InstalledFace { family: name.to_string(), style: "Regular".into(), legacy: name.to_string(), local: Vec::new(), weight: 400., italic: false }));
+        all.extend(theirs.into_iter().map(|(name, _)| wordcraft_fonts::InstalledFace { family: name.to_string(), style: "Regular".into(), legacy: name.to_string(), local: Vec::new(), styles: Vec::new(), fixed: false, weight: 400., italic: false }));
     }
     all
 }

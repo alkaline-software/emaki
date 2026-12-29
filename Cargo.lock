@@ -17348,6 +17348,7 @@ dependencies = [
 name = "wordcraft-fonts"
 version = "0.6.0"
 dependencies = [
+ "encoding_rs",
  "harfrust 0.13.3",
  "kurbo",
  "log",

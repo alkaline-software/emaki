@@ -84,6 +84,7 @@ impl Pane {
                 let cells = cells.clone();
                 Some(Box::new(move || uncoded(&cells)))
             }
+            Some(FileBody::Markdown(_)) => self.text(cx).map(|text| Box::new(move || broken(text)) as Box<dyn FnOnce() -> String + Send>),
             _ => self.text(cx).map(|text| Box::new(move || text) as Box<dyn FnOnce() -> String + Send>),
         }
     }
@@ -104,6 +105,20 @@ impl Pane {
     pub(crate) fn carets_here(&self, cx: &App) -> usize {
         self.editor.as_ref().filter(|_| self.writes_here()).map_or(0, |e| e.state.read(cx).caret_count())
     }
+}
+
+/// A markdown text with a line's end for each `<br>`, which parts two words and is none.
+fn broken(text: String) -> String {
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find('<') {
+        let tag = rest[at..].find('>').map(|end| &rest[at..at + end + 1]).filter(|tag| tag[1..tag.len() - 1].trim_end_matches(['/', ' ']).eq_ignore_ascii_case("br"));
+        let (kept, put) = tag.map_or((at + 1, ""), |_| (at, "\n"));
+        out.push_str(&rest[..kept]);
+        out.push_str(put);
+        rest = &rest[at + tag.map_or(1, str::len)..];
+    }
+    if out.is_empty() { text } else { out + rest }
 }
 
 /// The words of a web page: what is between its tags, less what a browser does
@@ -157,7 +172,14 @@ fn uncoded(cells: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{uncoded, untagged};
+    use super::{broken, uncoded, untagged};
+
+    #[test]
+    fn a_break_parts_two_words() {
+        let n = |t: &str| wordcraft_doc::count_words(&broken(t.into()));
+        assert_eq!((n("one<br>two"), n("| a<BR />b<br/>c |"), n("one <br> two"), n("a < b and <u>c</u>")), (2, 3, 2, 4));
+        assert_eq!(broken("a < b <i>c".into()), "a < b <i>c");
+    }
 
     #[test]
     fn only_what_is_read_is_counted() {

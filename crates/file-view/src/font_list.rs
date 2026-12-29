@@ -24,6 +24,8 @@ pub struct Face {
     /// The family a file says for it.
     pub name: String,
     pub style: String,
+    /// The style as the person reads it: 常规体, where the family is by a name of its own letters too.
+    shown: String,
     pub bold: bool,
     pub italic: bool,
     weight: f32,
@@ -35,6 +37,8 @@ pub struct Family {
     pub name: String,
     pub shown: String,
     pub faces: Vec<Face>,
+    /// Office's own, with letters of one width.
+    fixed: bool,
     finds: Arc<Finds>,
 }
 
@@ -51,9 +55,9 @@ impl Family {
     }
 }
 
-/// The languages a person reads whose faces have names in letters of their own, the first first: the window's, then those the system is set to.
+/// The languages a person reads whose faces have names in letters of their own, the first first: those the system is set to, as in Office, and then the window's.
 fn reads() -> Vec<&'static str> {
-    let said = std::iter::once(crate::i18n::lang().to_string()).chain(crate::sys::languages());
+    let said = crate::sys::languages().into_iter().chain([crate::i18n::lang().to_string()]);
     let mut out: Vec<&'static str> = Vec::new();
     for kind in said.filter_map(|tag| kind_of(&tag)) {
         // Who reads Chinese in one hand reads it in the other.
@@ -110,11 +114,12 @@ impl Faces {
             let shown = native(local.iter(), reads).unwrap_or(&name).to_string();
             let faces = all.iter().map(|f| {
                 let theirs = of(&f.legacy);
-                let words: Vec<String> = [&name, &shown].iter().map(|n| format!("{n} {}", f.style)).chain([f.legacy.clone()]).chain(theirs.iter().map(|l| l.name.clone())).collect();
-                Face { name: f.legacy.clone(), style: f.style.clone(), bold: f.weight == 700. && style_says(&f.style, "bold"), italic: f.italic, weight: f.weight, finds: Arc::new(Finds::of(words.iter().map(String::as_str))) }
+                let style = if shown == name { &f.style } else { native(f.styles.iter(), reads).unwrap_or(&f.style) };
+                let words: Vec<String> = [&name, &shown].iter().flat_map(|n| [&f.style, style].map(|s| format!("{n} {s}"))).chain([f.legacy.clone()]).chain(theirs.iter().map(|l| l.name.clone())).collect();
+                Face { name: f.legacy.clone(), style: f.style.clone(), shown: style.to_string(), bold: f.weight == 700. && style_says(&f.style, "bold"), italic: f.italic, weight: f.weight, finds: Arc::new(Finds::of(words.iter().map(String::as_str))) }
             }).collect();
             let finds = Arc::new(Finds::of([name.as_str(), &shown].into_iter().chain(local.iter().map(|l| l.name.as_str()))));
-            Family { name, shown, faces, finds }
+            Family { name, shown, faces, fixed: all.iter().any(|f| f.fixed), finds }
         }).collect();
         // Those in letters of the person's own first, by how they sound, as Word has them.
         families.sort_by_cached_key(|f| {
@@ -168,7 +173,11 @@ pub fn faces() -> Arc<Faces> {
     }
     let installed = crate::office_faces::listed();
     let local = installed.iter().flat_map(|f| f.local.iter().cloned()).collect();
-    let faces = Arc::new(Faces::of(installed, &reads()).with_local(local));
+    let mut faces = Faces::of(installed, &reads()).with_local(local);
+    // Of the system's own its collections say which are in them.
+    let systems: HashSet<String> = wordcraft_fonts::FontDb::global().installed().into_iter().map(|f| f.family.to_lowercase()).collect();
+    faces.families.iter_mut().for_each(|f| f.fixed &= !systems.contains(&f.name.to_lowercase()));
+    let faces = Arc::new(faces);
     *listed = Some((key, faces.clone()));
     faces
 }
@@ -183,7 +192,7 @@ pub fn shown(name: &str) -> SharedString {
     let Some(faces) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.1.clone()) else { return name.to_string().into() };
     match faces.find(name) {
         Some((family, None)) => family.shown.clone().into(),
-        Some((family, Some(face))) if family.shown != family.name => format!("{} {}", family.shown, face.style).into(),
+        Some((family, Some(face))) if family.shown != family.name => format!("{} {}", family.shown, face.shown).into(),
         _ => name.to_string().into(),
     }
 }
@@ -246,15 +255,12 @@ impl Given {
     }
 }
 
-/// A list of faces: the machine's collections, those of the document's theme, those of the file, the last chosen, and all. `now` is the one in use, by the name its file says, and whether it is bold and italic.
+/// A list of faces: the machine's collections, each a card of its families, those of the document's theme, those of the file, the last chosen, and all. `now` is the one in use, by the name its file says, and whether it is bold and italic.
 pub fn list(now: Option<&str>, look: (bool, bool), theme: Vec<Given>, used: Vec<String>) -> (crate::office_ui::List, crate::office_ui::Sets) {
     let faces = faces();
     let mut rows: Vec<Row> = Vec::new();
-    let beside = |family: &Family| -> Option<Rc<Vec<Row>>> {
-        (family.faces.len() > 1).then(|| Rc::new(family.faces.iter().map(|f| Row { key: key_of(f), words: f.style.clone().into(), face: Some(f.name.clone().into()), look: (f.bold, f.italic), ..Default::default() }).collect()))
-    };
     let row = |name: &str, key: &str, stand: Stand| match faces.find(name) {
-        Some((family, None)) => Row { key: key.to_string().into(), words: family.shown.clone().into(), face: Some(family.plain().to_string().into()), stand, more: beside(family), ..Default::default() },
+        Some((family, None)) => family_row(family, key, stand),
         _ => Row { key: key.to_string().into(), words: shown(name), face: Some(name.to_string().into()), stand, ..Default::default() },
     };
     let head = |words: &str| Row { words: words.to_string().into(), stand: Stand::Head, ..Default::default() };
@@ -279,7 +285,7 @@ pub fn list(now: Option<&str>, look: (bool, bool), theme: Vec<Given>, used: Vec<
         rows.push(Row { finds: Some(family.finds.clone()), ..row(&family.name, family.plain(), Stand::Choice) });
         if family.faces.len() > 1 {
             // One face is come to by typing its weight.
-            rows.extend(family.faces.iter().map(|f| Row { key: key_of(f), words: format!("{} {}", family.shown, f.style).into(), face: Some(f.name.clone().into()), look: (f.bold, f.italic), stand: Stand::Found, finds: Some(f.finds.clone()), ..Default::default() }));
+            rows.extend(family.faces.iter().map(|f| Row { key: key_of(f), words: format!("{} {}", family.shown, f.shown).into(), face: Some(f.name.clone().into()), look: (f.bold, f.italic), stand: Stand::Found, finds: Some(f.finds.clone()), ..Default::default() }));
         }
     }
     let known = now.and_then(|n| faces.find(n));
@@ -292,14 +298,20 @@ pub fn list(now: Option<&str>, look: (bool, bool), theme: Vec<Given>, used: Vec<
     (crate::office_ui::List { rows, chosen, width: 280., entry: crate::office_ui::Entry::Filter }, crate::office_ui::Sets { face, sets: sets(&faces) })
 }
 
-/// The machine's collections, each with the keys of its families here.
-fn sets(faces: &Faces) -> Vec<(SharedString, Rc<HashSet<SharedString>>)> {
-    thread_local!(static SETS: std::cell::RefCell<Option<Vec<(String, Vec<String>)>>> = const { std::cell::RefCell::new(None) });
-    let all = SETS.with_borrow_mut(|sets| sets.get_or_insert_with(crate::sys::font_sets).clone());
-    all.into_iter()
-        .map(|(name, families)| (name.into(), Rc::new(families.iter().filter_map(|f| faces.find(f)).map(|(family, _)| family.plain().to_string().into()).collect::<HashSet<SharedString>>())))
-        .filter(|(_, families)| !families.is_empty())
-        .collect()
+/// A family as a row, with its faces in the card beside it.
+fn family_row(family: &Family, key: &str, stand: Stand) -> Row {
+    let faces = || Rc::new(family.faces.iter().map(|f| Row { key: key_of(f), words: f.shown.clone().into(), face: Some(f.name.clone().into()), look: (f.bold, f.italic), ..Default::default() }).collect());
+    Row { key: key.to_string().into(), words: family.shown.clone().into(), face: Some(family.plain().to_string().into()), stand, more: (family.faces.len() > 1).then(faces), ..Default::default() }
+}
+
+/// The machine's collections as Font Book has them now, each with its families here, in the list's order. One of every face with letters of one width has Office's own such faces too, as in Office: the system knows nothing of those.
+fn sets(faces: &Faces) -> Vec<(SharedString, Rc<Vec<Row>>)> {
+    let of = |set: crate::sys::FontSet| {
+        let named: HashSet<&str> = set.families.iter().filter_map(|f| faces.find(f)).map(|(family, _)| family.name.as_str()).collect();
+        let rows: Vec<Row> = faces.families.iter().filter(|f| named.contains(f.name.as_str()) || (set.fixed && f.fixed)).map(|f| family_row(f, f.plain(), Stand::Choice)).collect();
+        (SharedString::from(set.name), Rc::new(rows))
+    };
+    crate::sys::font_sets().into_iter().map(of).filter(|(_, rows)| !rows.is_empty()).collect()
 }
 
 #[cfg(test)]
@@ -308,7 +320,7 @@ mod tests {
 
     fn face(family: &str, style: &str, legacy: &str, local: &[(&str, &str, &str)]) -> InstalledFace {
         let weight = if style.contains("Bold") { 700. } else { 400. };
-        InstalledFace { family: family.into(), style: style.into(), legacy: legacy.into(), local: local.iter().map(|(lang, name, english)| LocalName { lang: (*lang).into(), name: (*name).into(), english: (*english).into() }).collect(), weight, italic: style.contains("Italic") }
+        InstalledFace { family: family.into(), style: style.into(), legacy: legacy.into(), local: local.iter().map(|(lang, name, english)| LocalName { lang: (*lang).into(), name: (*name).into(), english: (*english).into() }).collect(), styles: Vec::new(), fixed: false, weight, italic: style.contains("Italic") }
     }
 
     fn some() -> Faces {
@@ -332,6 +344,34 @@ mod tests {
         assert_eq!(asked("Georgia"), ("Georgia", None));
         // What is written where the family itself is chosen is a name Word finds.
         assert_eq!(faces.families.iter().map(|f| f.plain()).collect::<Vec<_>>(), ["TsangerJinKai02 W03", "Georgia", "MS Gothic"]);
+    }
+
+    /// A family by its name in the letters the person reads has its faces by theirs, where the font has them.
+    #[test]
+    fn a_style_is_read_as_its_family_is() {
+        let of = |reads: &[&str]| {
+            let mut songti = face("Songti SC", "Regular", "Songti SC", &[("zh-hans", "宋体-简", "Songti SC")]);
+            songti.styles = vec![LocalName { lang: "zh-hans".into(), name: "常规体".into(), english: "Regular".into() }];
+            let faces = Faces::of(vec![songti], reads);
+            (faces.families[0].shown.clone(), faces.families[0].faces[0].shown.clone(), faces.families[0].faces[0].style.clone())
+        };
+        assert_eq!(of(&["hans", "hant"]), ("宋体-简".into(), "常规体".into(), "Regular".into()));
+        assert_eq!(of(&["ja"]), ("Songti SC".into(), "Regular".into(), "Regular".into()));
+    }
+
+    /// Each collection of the machine's has every one of its families that is here, in the list's order.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_collection_is_the_machines() {
+        let faces = faces();
+        let listed = sets(&faces);
+        for set in crate::sys::font_sets() {
+            let here: Vec<&str> = set.families.iter().filter_map(|f| faces.find(f)).map(|(f, _)| f.plain()).collect();
+            let rows = listed.iter().find(|(name, _)| *name == set.name).map(|(_, rows)| rows.clone()).unwrap_or_default();
+            assert!(here.iter().all(|f| rows.iter().any(|r| r.key == *f)), "{}", set.name);
+            eprintln!("{}: {:?}", set.name, rows.iter().map(|r| r.words.as_ref()).collect::<Vec<_>>());
+        }
+        eprintln!("{:?}", faces.families.iter().map(|f| f.shown.as_str()).collect::<Vec<_>>());
     }
 
     #[test]

@@ -225,6 +225,17 @@ impl Flow {
         (p.x_of(row + 1), p.top + (row + 1) as f32 * self.line_h)
     }
 
+    /// The bytes of the wrapped row `col` is drawn on, and of the paragraph it is in; `lower` as in `caret_lower`.
+    pub fn row_of(&self, col: usize, lower: bool) -> Option<(Range<usize>, Range<usize>)> {
+        let p = self.para_of(col)?;
+        let (_, y) = if lower { self.caret_lower(col) } else { self.caret(col) };
+        let row = (((y - p.top) / self.line_h).round().max(0.) as usize).min(p.rows() - 1);
+        let middle = p.top + (row as f32 + 0.5) * self.line_h;
+        let from = if row == 0 { p.from } else { self.col_at(-1e6, middle) };
+        let to = if row + 1 == p.rows() { p.to } else { self.col_at(1e6, middle) };
+        Some((from..to.max(from), p.from..p.to))
+    }
+
     fn para_at(&self, y: f32) -> Option<&Para> {
         self.paras.iter().rev().find(|p| p.top <= y).or(self.paras.first())
     }

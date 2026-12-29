@@ -14,6 +14,8 @@ wuff = "0.2.9"
 unicode-bidi = "0.3"
 unicode-script = "0.5"
 log = "0.4"
+# The names of an old Mac font. (Studio addition.)
+encoding_rs = "0.8"
 
 # A font's file is mapped. (Studio addition.)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -978,17 +978,26 @@ pub fn caption_look() -> CaptionLook {
     CaptionLook::default()
 }
 
-/// The machine's collections of faces and the person's own, by their names as the system says them, each with its families. On the main thread.
+/// A collection of faces of Font Book's: its name as the system says it, its families, and whether it is of every face with letters of one width.
+pub struct FontSet {
+    pub name: String,
+    pub families: Vec<String>,
+    pub fixed: bool,
+}
+
+/// The machine's collections and the person's own, as they are now: Font Book may have changed one since. On the main thread.
 #[cfg(target_os = "macos")]
-pub fn font_sets() -> Vec<(String, Vec<String>)> {
+pub fn font_sets() -> Vec<FontSet> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSArray, NSString};
     let class = objc2::class!(NSFontCollection);
-    // SAFETY: AppKit's own class and what it answers with: names, a collection, its descriptors, and of each its family.
+    /// What the system calls letters of one width, among a face's traits.
+    const FIXED: u32 = 1 << 10;
+    // SAFETY: AppKit's own class and what it answers with: names, a collection, its descriptors, and of each its family and its traits.
     unsafe {
         let names: Option<Retained<NSArray<NSString>>> = objc2::msg_send![class, allFontCollectionNames];
-        let key = NSString::from_str("NSFontFamilyAttribute");
+        let (family, traits) = (NSString::from_str("NSFontFamilyAttribute"), NSString::from_str("NSCTFontTraitsAttribute"));
         let mut sets = Vec::new();
         for name in names.iter().flat_map(|n| n.iter()) {
             // All of them, the recent and the favorites are the system's own lists.
@@ -996,31 +1005,44 @@ pub fn font_sets() -> Vec<(String, Vec<String>)> {
                 continue;
             }
             let set: Option<Retained<AnyObject>> = objc2::msg_send![class, fontCollectionWithName: &*name];
-            let faces: Option<Retained<NSArray<AnyObject>>> = set.and_then(|set| objc2::msg_send![&*set, matchingDescriptors]);
+            let Some(set) = set else { continue };
+            let faces: Option<Retained<NSArray<AnyObject>>> = objc2::msg_send![&*set, matchingDescriptors];
+            let asked: Option<Retained<NSArray<AnyObject>>> = objc2::msg_send![&*set, queryDescriptors];
+            let fixed = asked.iter().flat_map(|a| a.iter()).any(|one| {
+                let attributes: Option<Retained<AnyObject>> = objc2::msg_send![&*one, fontAttributes];
+                let named: Option<Retained<AnyObject>> = attributes.as_ref().and_then(|a| objc2::msg_send![&**a, objectForKey: &*family]);
+                let of: Option<Retained<AnyObject>> = attributes.as_ref().and_then(|a| objc2::msg_send![&**a, objectForKey: &*traits]);
+                let symbolic: Option<Retained<objc2_foundation::NSNumber>> = of.and_then(|of| objc2::msg_send![&*of, objectForKey: &*NSString::from_str("NSCTFontSymbolicTrait")]);
+                named.is_none() && symbolic.is_some_and(|s| s.unsignedIntValue() == FIXED)
+            });
             let mut families: Vec<String> = Vec::new();
             for face in faces.iter().flat_map(|f| f.iter()) {
-                let family: Option<Retained<NSString>> = objc2::msg_send![&*face, objectForKey: &*key];
+                let family: Option<Retained<NSString>> = objc2::msg_send![&*face, objectForKey: &*family];
                 families.extend(family.map(|f| f.to_string()));
             }
             families.sort();
             families.dedup();
-            if !families.is_empty() {
-                sets.push((name.to_string(), families));
-            }
+            sets.push(FontSet { name: name.to_string(), families, fixed });
         }
         sets
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn font_sets() -> Vec<(String, Vec<String>)> {
+pub fn font_sets() -> Vec<FontSet> {
     Vec::new()
 }
 
-/// The languages the system is set to, by their tags, the first first.
+/// The languages the system is set to, by their tags, the first first. The window may be in another: an app given a language of its own is told of that one alone where it asks for the person's.
 pub fn languages() -> Vec<String> {
     #[cfg(target_os = "macos")]
-    return objc2_foundation::NSLocale::preferredLanguages().iter().map(|l| l.to_string()).collect();
+    {
+        use objc2_foundation::{NSArray, NSLocale, NSString, NSUserDefaults};
+        let system = NSUserDefaults::standardUserDefaults().persistentDomainForName(&NSString::from_str("NSGlobalDomain"));
+        let all = system.and_then(|of| of.objectForKey(&NSString::from_str("AppleLanguages"))).and_then(|all| all.downcast::<NSArray>().ok());
+        let all: Vec<String> = all.iter().flat_map(|all| all.iter()).filter_map(|l| l.downcast::<NSString>().ok().map(|l| l.to_string())).collect();
+        if all.is_empty() { NSLocale::preferredLanguages().iter().map(|l| l.to_string()).collect() } else { all }
+    }
     #[cfg(not(target_os = "macos"))]
     vec![locale()]
 }

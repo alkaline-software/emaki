@@ -376,6 +376,9 @@ pub fn fold_button(id: &'static str, icon: &'static str, words: impl Into<Shared
     strip_button(id, icon, words, lit, live, theme).child(anchor(anchors, id))
 }
 
+mod cards;
+use cards::Beside;
+
 /// A row of a list.
 #[derive(Clone, Default)]
 pub struct Row {
@@ -436,19 +439,8 @@ pub struct List {
 pub struct Sets {
     /// The key of the one face in use, among its family's.
     pub face: Option<SharedString>,
-    /// Collections, each with the keys of the rows in it: one chosen leaves those alone.
-    pub sets: Vec<(SharedString, Rc<std::collections::HashSet<SharedString>>)>,
-}
-
-/// The card beside a row that has one.
-struct Beside {
-    /// The row's key, and its place among those that show.
-    of: SharedString,
-    at: usize,
-    since: Instant,
-    /// The row of it the arrows are on.
-    lit: Option<usize>,
-    list: UniformListScrollHandle,
+    /// Collections, each with its families.
+    pub sets: Vec<(SharedString, Rc<Vec<Row>>)>,
 }
 
 #[derive(Clone)]
@@ -635,12 +627,12 @@ pub struct Picker {
     keys: Option<Subscription>,
     /// What has the keyboard again once a choice is made.
     back: Option<FocusHandle>,
-    /// A list of faces' own: its collections, the one chosen, and the card beside a family.
+    /// A list of faces' own: its collections, whether the arrows are on their row, and the cards beside it (`cards`), each of a row in the one before.
     sets: Sets,
-    within: Option<usize>,
-    beside: Option<Beside>,
+    top: bool,
+    beside: Vec<Beside>,
     /// The row the pointer went to, for as long as it takes to be meant.
-    due: Option<Task<()>>,
+    due: Option<(usize, Task<()>)>,
     _subs: [Subscription; 1],
 }
 
@@ -662,25 +654,21 @@ fn holds(row: &Row, chosen: Option<&SharedString>) -> bool {
     row.stand != Stand::Head && (row.key == *chosen || name(&row.key) || row.more.as_ref().is_some_and(|more| more.iter().any(|f| name(&f.key))))
 }
 
-/// Whether a face, by its key, is beside this row.
-fn has(row: &Row, face: &SharedString) -> bool {
-    row.more.as_ref().is_some_and(|more| more.iter().any(|f| f.key == *face))
-}
-
 impl Picker {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let entry = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe_in(&entry, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::Change => {
                 this.lit = 0;
-                (this.beside, this.due) = (None, None);
+                (this.top, this.due) = (false, None);
+                this.beside.clear();
                 this.list.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.enter(window, cx),
             _ => {}
         });
-        Picker { open: None, entry, lit: 0, cell: (0, 0), list: UniformListScrollHandle::new(), rows: ScrollHandle::new(), spot: None, name_line: NAME, keyed: false, keys: None, back: None, sets: Sets::default(), within: None, beside: None, due: None, _subs: [sub] }
+        Picker { open: None, entry, lit: 0, cell: (0, 0), list: UniformListScrollHandle::new(), rows: ScrollHandle::new(), spot: None, name_line: NAME, keyed: false, keys: None, back: None, sets: Sets::default(), top: false, beside: Vec::new(), due: None, _subs: [sub] }
     }
 
     /// Which card is out, if one is.
@@ -695,7 +683,7 @@ impl Picker {
             None => {}
             Some(Card::List(_)) => {
                 scrollers.name_over(&self.list.0.borrow().base_handle);
-                if let Some(b) = &self.beside {
+                for b in &self.beside {
                     scrollers.name_over(&b.list.0.borrow().base_handle);
                 }
             }
@@ -727,13 +715,14 @@ impl Picker {
         self.lit = 0;
         self.spot = None;
         self.keyed = false;
-        (self.sets, self.within, self.beside, self.due) = (Sets::default(), None, None, None);
+        (self.sets, self.top, self.beside, self.due) = (Sets::default(), false, Vec::new(), None);
         self.rows.set_offset(Point::default());
         if let Card::List(list) = &card {
             let at = list.rows.iter().filter(|r| r.stand != Stand::Found).position(|r| r.stand != Stand::Head && holds(r, list.chosen.as_ref()));
             self.lit = at.unwrap_or(0);
-            // About its middle, and from a whole row.
-            self.list.scroll_to_item(self.lit.saturating_sub(ROWS / 2), ScrollStrategy::Top);
+            // About its middle, and from a whole row. One of faces is seen from its top, as in Office: the theme's and the last chosen are there.
+            let from = if what.ends_with("-font") { 0 } else { self.lit.saturating_sub(ROWS / 2) };
+            self.list.scroll_to_item(from, ScrollStrategy::Top);
         }
         let boxed = BOXES.with_borrow(|all| all.get(what).cloned()).filter(|_| under.size.width >= px(BOX) && matches!(&card, Card::List(l) if l.entry != Entry::None));
         let typed = match &card {
@@ -794,12 +783,8 @@ impl Picker {
 
     fn pick(&mut self, key: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(what) = self.out() else { return };
-        // A collection leaves its own faces in the list, and the list open.
-        if let Some(set) = key.strip_prefix(SET) {
-            self.within = set.parse().ok();
-            (self.lit, self.beside, self.due) = (0, None, None);
-            self.list.scroll_to_item(0, ScrollStrategy::Top);
-            return cx.notify();
+        if key.starts_with(SETS) {
+            return self.press_set(&key, cx);
         }
         self.close(window, cx);
         cx.emit(Picked { what, key });
@@ -810,10 +795,8 @@ impl Picker {
         let typed = self.entry.read(cx).value().trim().to_string();
         let untouched = self.untouched(&typed);
         let typed = typed.to_lowercase();
-        let within = self.within.and_then(|w| self.sets.sets.get(w)).map(|(_, keys)| keys);
-        let there = |r: &Row| within.is_none_or(|keys| r.stand == Stand::Choice && keys.contains(&r.key) || r.stand == Stand::Found && list.rows.iter().any(|f| keys.contains(&f.key) && has(f, &r.key)));
         if list.entry != Entry::Filter || typed.is_empty() || untouched {
-            return (0..list.rows.len()).filter(|i| list.rows[*i].stand != Stand::Found && there(&list.rows[*i])).collect();
+            return (0..list.rows.len()).filter(|i| list.rows[*i].stand != Stand::Found).collect();
         }
         // Those that begin with it first, then those that have it.
         let how_well = |r: &Row| match &r.finds {
@@ -823,7 +806,7 @@ impl Picker {
                 words.contains(&typed).then(|| u8::from(!words.starts_with(&typed)))
             }
         };
-        let mut left: Vec<(u8, usize)> = list.rows.iter().enumerate().filter(|(_, r)| matches!(r.stand, Stand::Choice | Stand::Found) && there(r)).filter_map(|(i, r)| Some((how_well(r)?, i))).collect();
+        let mut left: Vec<(u8, usize)> = list.rows.iter().enumerate().filter(|(_, r)| matches!(r.stand, Stand::Choice | Stand::Found)).filter_map(|(i, r)| Some((how_well(r)?, i))).collect();
         // A family found has its faces beside it: they show by themselves where only they are found.
         let families: std::collections::HashSet<SharedString> = left.iter().filter_map(|(_, i)| list.rows[*i].more.as_ref()).flat_map(|more| more.iter().map(|f| f.key.clone())).collect();
         left.retain(|(_, i)| list.rows[*i].stand != Stand::Found || !families.contains(&list.rows[*i].key));
@@ -837,14 +820,18 @@ impl Picker {
         if self.untouched(&typed) && !self.keyed {
             return self.close(window, cx);
         }
+        let deep = self.deep_row();
+        if (self.top && deep.is_none()) || deep.as_ref().is_some_and(|r| r.key.starts_with(SETS)) {
+            self.go_beside(cx);
+            return cx.notify();
+        }
         let key = match self.open.as_ref().map(|o| &o.card) {
             Some(Card::List(list)) if list.entry == Entry::Value => (!typed.is_empty()).then(|| typed.into()),
             Some(Card::List(list)) => {
                 let left = self.left(list, cx);
-                let beside = self.beside.as_ref().and_then(|b| b.lit).and_then(|ix| self.beside_rows()?.get(ix).map(|r| r.key.clone()));
                 // As in Office, a face is asked for by its name though it is not here.
                 let own = || (left.is_empty() && !typed.is_empty() && self.faces()).then(|| typed.clone().into());
-                beside.or_else(|| left.get(self.lit).map(|i| &list.rows[*i]).filter(|r| r.stand != Stand::Head).map(|r| r.key.clone())).or_else(own)
+                deep.map(|r| r.key).or_else(|| left.get(self.lit).map(|i| &list.rows[*i]).filter(|r| r.stand != Stand::Head).map(|r| r.key.clone())).or_else(own)
             }
             Some(Card::Colors(_)) => hex(&typed).map(Into::into),
             _ => None,
@@ -856,26 +843,29 @@ impl Picker {
 
     /// ↑ and ↓ in a list with a field, taken before the field has them: with its words chosen it kept the first for itself.
     fn go(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.beside_rows();
-        if let Some((b, rows)) = self.beside.as_mut().filter(|b| b.lit.is_some()).zip(rows) {
-            let to = (b.lit.unwrap_or(0) as isize + by).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
-            b.lit = Some(to);
-            b.list.scroll_to_item(to, ScrollStrategy::Nearest);
+        if self.go_within(by) {
             return cx.notify();
         }
         let Some(Card::List(list)) = self.open.as_ref().map(|o| &o.card) else { return };
         let left = self.left(list, cx);
         // Past the names of the parts.
+        let first = left.iter().position(|i| list.rows[*i].stand != Stand::Head).unwrap_or(0);
+        let on_top = by < 0 && self.has_sets(cx) && (self.top || self.lit <= first);
+        if on_top || self.top {
+            (self.top, self.keyed) = (on_top, true);
+            self.lit = first;
+            self.beside.clear();
+            self.list.scroll_to_item(0, ScrollStrategy::Top);
+            return cx.notify();
+        }
         let mut to = self.lit as isize + by;
         while left.get(to.max(0) as usize).is_some_and(|i| list.rows[*i].stand == Stand::Head) && to >= 0 {
             to += by;
         }
-        if to < 0 {
-            to = if left.first().is_some_and(|i| list.rows[*i].stand == Stand::Head) { 1 } else { 0 };
-        }
+        let to = if to < 0 { first as isize } else { to };
         self.lit = (to as usize).min(left.len().saturating_sub(1));
         self.keyed = true;
-        self.beside = None;
+        self.beside.clear();
         self.list.scroll_to_item(self.lit, ScrollStrategy::Nearest);
         if list.entry == Entry::Value {
             let key = list.rows.get(self.lit).map(|r| r.key.clone()).unwrap_or_default();
@@ -921,12 +911,8 @@ impl Picker {
             // Beside a family the arrows are on, → goes to its weights and ← comes back: the field has them otherwise.
             Card::List(l) if l.entry != Entry::None => {
                 let took = match name {
-                    "left" if self.beside.as_ref().is_some_and(|b| b.lit.is_some()) => {
-                        self.beside = None;
-                        true
-                    }
-                    "right" if self.keyed && self.beside.as_ref().is_none_or(|b| b.lit.is_none()) => self.go_beside(cx),
-                    "right" => self.beside.as_ref().is_some_and(|b| b.lit.is_some()),
+                    "left" => self.go_back(),
+                    "right" if self.keyed || self.deep().is_some() => self.go_beside(cx) || self.deep().is_some(),
                     "up" | "down" => {
                         self.go(if name == "up" { -1 } else { 1 }, window, cx);
                         true
@@ -1023,47 +1009,6 @@ impl Picker {
         self.open.as_ref().is_some_and(|o| o.what.ends_with("-font"))
     }
 
-    fn beside_rows(&self) -> Option<Rc<Vec<Row>>> {
-        let of = &self.beside.as_ref()?.of;
-        if of.as_ref() == SETS {
-            return Some(Rc::new(self.sets.sets.iter().enumerate().map(|(ix, (name, _))| Row::new(format!("{SET}{ix}"), name.clone())).collect()));
-        }
-        let Card::List(list) = &self.open.as_ref()?.card else { return None };
-        list.rows.iter().find(|r| r.key == *of && r.more.is_some())?.more.clone()
-    }
-
-    /// The card beside the row at `at`, or none where the row has none.
-    fn show_beside(&mut self, of: Option<SharedString>, at: usize, cx: &mut Context<Self>) {
-        if self.beside.as_ref().map(|b| (&b.of, b.at)) == of.as_ref().map(|of| (of, at)) {
-            return;
-        }
-        self.beside = of.map(|of| Beside { of, at, since: Instant::now(), lit: None, list: UniformListScrollHandle::new() });
-        cx.notify();
-    }
-
-    /// → on a row with a card beside it: into that card.
-    fn go_beside(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Card::List(list)) = self.open.as_ref().map(|o| &o.card) else { return false };
-        let Some(row) = self.left(list, cx).get(self.lit).map(|i| list.rows[*i].clone()) else { return false };
-        if row.more.is_none() {
-            return false;
-        }
-        self.show_beside(Some(row.key), self.lit, cx);
-        if let Some(b) = self.beside.as_mut() {
-            b.lit = Some(0);
-        }
-        true
-    }
-
-    /// The pointer is on a row: its card comes, and another's goes, once it has stayed a moment. On its way into a card it crosses the rows between.
-    fn over(&mut self, of: Option<SharedString>, at: usize, cx: &mut Context<Self>) {
-        let wait = if self.beside.is_some() { 180 } else { 90 };
-        self.due = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-            let _ = this.update(cx, |this, cx| this.show_beside(of, at, cx));
-        }));
-    }
-
     fn row(&self, ix: usize, row: &Row, here: bool, lit: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         if row.stand == Stand::Head {
             return h_flex()
@@ -1071,8 +1016,9 @@ impl Picker {
                 .h(px(ROW))
                 .w_full()
                 .px(px(8.))
-                .pt(px(6.))
-                .when(ix > 0, |d| d.child(div().absolute().top_0().left(px(8.)).right(px(8.)).h(px(1.)).bg(theme.border)))
+                .pt(px(8.))
+                // Off the row over it, whose ground it would touch.
+                .when(ix > 0, |d| d.child(div().absolute().top(px(4.)).left(px(8.)).right(px(8.)).h(px(1.)).bg(theme.border)))
                 .text_size(px(11.))
                 .text_color(theme.muted_foreground)
                 .child(div().min_w_0().truncate().child(row.words.clone()));
@@ -1122,119 +1068,17 @@ impl Picker {
     }
 
     /// A row, its words in its own face, with what it does at the pointer.
-    fn whole_row(&self, at: usize, r: &Row, list: &List, lit: bool, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn whole_row(&self, at: usize, r: &Row, list: &List, (lit, parts): (bool, bool), theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut r = r.clone();
         r.face = r.face.filter(|f| !crate::font_list::of_drawings(f)).and_then(|f| crate::office_faces::family(&f, window));
-        let (of, open) = (r.more.is_some().then(|| r.key.clone()), self.beside.as_ref().is_some_and(|b| b.of == r.key && b.at == at));
+        let next = r.more.is_some().then(|| (r.clone(), at));
+        let open = self.shows(0, &r.key, at);
         let here = holds(&r, list.chosen.as_ref()) && (r.stand != Stand::Found || self.sets.face.as_ref() == Some(&r.key));
         let head = r.stand == Stand::Head;
         self.row(at, &r, here, lit || open, theme, cx)
-            // The sign keeps its place, so every row's words end at one line.
-            .when(self.faces() && !head, |d| d.child(div().w(px(12.)).flex_shrink_0().children(of.is_some().then(|| Icon::default().path("icons/chevron-right.svg").with_size(px(12.)).text_color(theme.muted_foreground)))))
-            .when(self.faces(), |d| d.on_hover(cx.listener(move |this, on: &bool, _, cx| if *on { this.over(of.clone(), at, cx) })))
-    }
-
-    /// Over a list of faces: the machine's collections, or the one it is kept to, which a press lets go.
-    fn sets_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.sets.sets.is_empty() {
-            return None;
-        }
-        let kept = self.within.and_then(|w| self.sets.sets.get(w)).map(|(name, _)| name.clone());
-        let open = self.beside.as_ref().is_some_and(|b| b.of.as_ref() == SETS);
-        let (wash, one) = (theme.foreground.opacity(0.07), kept.is_some());
-        let icon = |path: &'static str| Icon::default().path(path).with_size(px(12.)).flex_shrink_0().text_color(theme.muted_foreground);
-        Some(
-            h_flex()
-                .id("pick-sets")
-                .h(px(ROW))
-                .w_full()
-                .px(px(8.))
-                .gap(px(6.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .lights_or("pick-sets", open, wash, wash)
-                .child(div().flex_1().min_w_0().truncate().child(kept.unwrap_or_else(|| t("Font Collections").into())))
-                .child(icon(if one { "icons/x.svg" } else { "icons/chevron-right.svg" }))
-                .on_hover(cx.listener(move |this, on: &bool, _, cx| if *on { this.over((!one).then(|| SETS.into()), usize::MAX, cx) }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    swallow_click(window, cx);
-                    if one {
-                        this.within = None;
-                        (this.lit, this.beside, this.due) = (0, None, None);
-                        this.list.scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    } else {
-                        let open = this.beside.as_ref().is_some_and(|b| b.of.as_ref() == SETS);
-                        this.due = None;
-                        this.show_beside((!open).then(|| SETS.into()), usize::MAX, cx);
-                    }
-                })),
-        )
-    }
-
-    /// The card beside a row, and where it stands: at the list's right, or at its left where the window ends, its first row level with the one it is of.
-    fn beside_card(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui_component::scroll::ScrollableElement as _;
-        const WIDE: f32 = 190.;
-        let (b, rows) = (self.beside.as_ref()?, self.beside_rows()?);
-        let (seen, scrolled) = {
-            let state = self.list.0.borrow();
-            (state.base_handle.bounds(), state.base_handle.offset().y)
-        };
-        let view = window.viewport_size();
-        let sets = b.of.as_ref() == SETS;
-        let top = if sets { seen.top() - px(ROW + 5.) } else { seen.top() + scrolled + px(b.at as f32 * ROW) };
-        // Rolled out of the list, the row takes its card with it.
-        if !sets && (top + px(ROW / 2.) < seen.top() || top + px(ROW / 2.) > seen.bottom()) {
-            return None;
-        }
-        let shows = rows.len().min(((f32::from(view.height) - 40.) / ROW) as usize).min(ROWS);
-        let tall = shows as f32 * ROW + 12.;
-        let right = seen.right() + px(8.);
-        let left = if right + px(WIDE + 8.) > view.width { seen.left() - px(8. + WIDE) } else { right };
-        let top = (top - px(6.)).min(view.height - px(tall + 8.)).max(px(8.));
-        let bar = rows.len() > shows;
-        let handle = b.list.clone();
-        let list = {
-            let rows = rows.clone();
-            uniform_list(
-                "pick-beside",
-                rows.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
-                    let theme = cx.theme().clone();
-                    let (lit, face) = (this.beside.as_ref().and_then(|b| b.lit), this.sets.face.clone());
-                    range
-                        .filter_map(|at| {
-                            let mut r = rows.get(at)?.clone();
-                            r.face = r.face.filter(|f| !crate::font_list::of_drawings(f)).and_then(|f| crate::office_faces::family(&f, window));
-                            let here = face.as_ref() == Some(&r.key);
-                            Some(this.choice(("pick-beside-row", at), &r, here, lit == Some(at), &theme, cx))
-                        })
-                        .collect()
-                }),
-            )
-            .track_scroll(&handle)
-            .h(px(shows as f32 * ROW))
-        };
-        let (t, moving) = run(b.since, MENU_IN);
-        let card = div()
-            .id("pick-beside-card")
-            .occlude()
-            .w(px(WIDE))
-            .p(px(5.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_size(px(12.5))
-            .text_color(theme.popover_foreground)
-            .shadow(float_shadow(theme))
-            .opacity(t)
-            // Come to, it stays: the rows crossed on the way are not meant.
-            .on_hover(cx.listener(|this, on: &bool, _, _| if *on { this.due = None }))
-            .child(div().relative().child(div().when(bar, |d| d.pr(px(BAR))).child(list)).when(bar, |d| d.flashing_scrollbar(&handle.0.borrow().base_handle)))
-            .when(moving, |d| d.child(next_frame()));
-        Some(anchored().position(point(left, top)).child(card).into_any_element())
+            .when(parts && !head, |d| d.pl(px(8. + cards::IN)))
+            .when(self.faces() && !head, |d| d.child(Self::sign(next.is_some(), theme)))
+            .when(self.faces(), |d| d.on_hover(cx.listener(move |this, on: &bool, _, cx| if *on { this.over(0, next.clone(), cx) })))
     }
 
     fn list(&self, list: &List, under: Bounds<Pixels>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1243,9 +1087,9 @@ impl Picker {
         let n = left.len();
         let typing = self.entry.read(cx).value().trim().to_string();
         let none = (n == 0 && list.entry == Entry::Filter).then(|| if self.faces() { Row { words: crate::i18n::tf("Use {name}", &[("name", &typing)]).into(), key: typing.clone().into(), ..Default::default() } } else { Row { words: t("No Results").into(), stand: Stand::Head, ..Default::default() } });
-        // What is looked for is looked for in all of them, or in the collection chosen.
-        let looks = !typing.is_empty() && !self.untouched(&typing);
-        let sets = if looks && self.within.is_none() { None } else { self.sets_row(theme, cx) };
+        let sets = self.has_sets(cx).then(|| self.sets_row(theme, cx));
+        // The parts of the list have names, and their rows stand in from them.
+        let parts = self.faces() && left.first().is_some_and(|i| list.rows[*i].stand == Stand::Head);
         // As many as there is room for under the control, and no more than are taken in at once.
         let most = if self.faces() { FACES } else { ROWS };
         let room = f32::from(window.viewport_size().height - under.bottom()) - 30. - if sets.is_some() { ROW + 11. } else { 0. };
@@ -1258,7 +1102,7 @@ impl Picker {
             cx.processor(move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
                 let theme = cx.theme().clone();
                 let Some(Open { card: Card::List(list), .. }) = this.open.as_ref() else { return Vec::new() };
-                range.filter_map(|at| left.get(at).and_then(|i| list.rows.get(*i)).map(|r| this.whole_row(at, r, list, (typed || this.keyed) && at == lit && this.beside.as_ref().is_none_or(|b| b.lit.is_none()), &theme, window, cx))).collect()
+                range.filter_map(|at| left.get(at).and_then(|i| list.rows.get(*i)).map(|r| this.whole_row(at, r, list, ((typed || this.keyed) && at == lit && !this.top && this.deep().is_none(), parts), &theme, window, cx))).collect()
             }),
         )
         .track_scroll(&self.list)
@@ -1266,7 +1110,7 @@ impl Picker {
         let rows = div().relative().child(div().when(bar, |d| d.pr(px(BAR))).child(rows)).when(bar, |d| d.flashing_scrollbar(&self.list.0.borrow().base_handle));
         let lacks = self.open.as_ref().filter(|o| o.what.ends_with("-font")).and(list.chosen.as_ref()).and_then(|name| self.lacks(name, theme, cx));
         v_flex().w(px(list.width)).p(px(5.)).gap(px(5.)).when(typed && self.open.as_ref().is_none_or(|o| o.boxed.is_none()), |d| d.child(self.field(theme)))
-            .children(sets.map(|sets| v_flex().gap(px(5.)).child(sets).when(n > 0 && self.within.is_none(), |d| d.child(div().h(px(1.)).mx(px(8.)).bg(theme.border)))))
+            .children(sets.map(|sets| v_flex().gap(px(5.)).child(sets).when(n > 0, |d| d.child(div().h(px(1.)).mx(px(8.)).bg(theme.border)))))
             .when(n > 0, |d| d.child(rows))
             .children(none.map(|r| self.row(0, &r, false, true, theme, cx)))
             .children(lacks)
@@ -1545,7 +1389,7 @@ impl Render for Picker {
         let t = if open.going { 1. - t } else { t };
         let at = point(open.under.left(), open.under.bottom() + px(4.));
         let going = open.going;
-        let beside = if going { None } else { self.beside_card(&theme, window, cx) };
+        let beside = if going { Vec::new() } else { self.cards_beside(&theme, window, cx) };
         let card = body
             .id("pick-card")
             .occlude()
