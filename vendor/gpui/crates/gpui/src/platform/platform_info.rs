@@ -43,7 +43,11 @@ pub enum PlatformTarget {
 
 impl PlatformInfo {
     /// Whether the host operating system is macOS.
+    ///
+    /// (Studio addition.) An iPhone and an iPad are Macs here: what asks is the
+    /// choice between Command and Control, and a keyboard joined to an iPad has
+    /// Command, which arrives as one.
     pub fn is_mac(self) -> bool {
-        self.os == OperatingSystem::Mac
+        matches!(self.os, OperatingSystem::Mac | OperatingSystem::Ios)
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::i18n::phrase;
-use gpui_component::{h_flex, Sizable as _};
+use gpui_component::h_flex;
 use search::{PageText, Query};
 
 /// How many pages are read at a time for it.
@@ -386,7 +386,7 @@ impl Reader {
             })).into_any_element()];
         let top = h_flex()
             .gap(px(2.))
-            .child(div().w(px(field)).child(gpui_component::input::Input::new(&self.find_input).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(field)).child(crate::widgets::find_input(&self.find_input).suffix(div().pl(px(6.)).text_size(px(crate::touch::by(11., 13.))).text_color(theme.muted_foreground).child(figure))))
             .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("pdf-find-previous", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("pdf-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))

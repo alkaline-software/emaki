@@ -312,11 +312,21 @@ impl Flow {
         out
     }
 
-    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    /// The words, those a find found (`found`, from and to on the line) in the
+    /// text's own ink: code's or a link's cannot be read on the find's colors.
+    pub fn paint(&self, origin: Point<Pixels>, found: &[(usize, usize)], ink: Hsla, window: &mut Window, cx: &mut App) {
         for p in &self.paras {
+            let mut line = None;
+            for (from, to) in found {
+                let (a, b) = ((*from).max(p.from), (*to).min(p.to));
+                if a < b {
+                    line = Some(line.as_ref().unwrap_or(&p.line).inked(p.shown.to_shown(a)..p.shown.to_shown(b), ink));
+                }
+            }
+            let line = line.as_ref().unwrap_or(&p.line);
             let at = point(origin.x, origin.y + px(p.top));
             let bounds = (self.align != TextAlign::Left).then(|| Bounds::new(at, size(px(self.width), px(self.height))));
-            let _ = p.line.paint(at, px(self.line_h), self.align, bounds, window, cx);
+            let _ = line.paint(at, px(self.line_h), self.align, bounds, window, cx);
             for (range, formula, color) in &p.maths {
                 self.paint_formula(p, range, formula, *color, origin, window, cx);
             }
@@ -1439,7 +1449,7 @@ impl<'a> Reader<'a> {
                 ListKind::Bullet => {
                     let rem = f32::from(window.rem_size());
                     let long = if m.depth == 0 { BULLET_LONG.0 } else { BULLET_LONG.1 };
-                    widgets.push(Widget::Bullet { x: inset - BULLET_IN * rem, y: top_pad + line_h * BULLET_Y, w: long * rem });
+                    widgets.push(Widget::Bullet { x: inset - self.by(BULLET_IN * rem), y: top_pad + line_h * BULLET_Y, w: self.by(long * rem) });
                 }
                 ListKind::Ordered(n) => {
                     // The number as it is written. Typst's `+` and LaTeX's
@@ -1448,7 +1458,7 @@ impl<'a> Reader<'a> {
                     let number = if written.starts_with(|c: char| c.is_ascii_digit()) { written.to_string() } else { format!("{n}.") };
                     let run = TextRun { len: number.len(), font: self.font(&self.look.text_family, FontWeight::NORMAL, false), color: muted, background_color: None, underline: None, strikethrough: None };
                     let shaped = window.text_system().shape_line(number.into(), px(px_text), &[run], None);
-                    let x = inset - 6. - f32::from(shaped.width());
+                    let x = inset - self.by(6.) - f32::from(shaped.width());
                     widgets.push(Widget::Number { line: shaped, x, y: top_pad });
                 }
                 ListKind::Task(done) => {

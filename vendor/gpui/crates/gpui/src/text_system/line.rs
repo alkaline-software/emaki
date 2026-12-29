@@ -456,6 +456,24 @@ pub struct WrappedLine {
 }
 
 impl WrappedLine {
+    /// The same line with a range of it in another ink: its shapes are shared,
+    /// so nothing is laid out again. (Studio addition.)
+    pub fn inked(&self, range: std::ops::Range<usize>, ink: Hsla) -> Self {
+        let mut runs = Vec::with_capacity(self.decoration_runs.len() + 2);
+        let mut at = 0;
+        for run in &self.decoration_runs {
+            let (from, to) = (at, at + run.len as usize);
+            at = to;
+            let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
+            for (len, color) in [(a - from, run.color), (b.max(a) - a, ink), (to - b.max(a), run.color)] {
+                if len > 0 {
+                    runs.push(DecorationRun { len: len as u32, color, ..run.clone() });
+                }
+            }
+        }
+        Self { layout: self.layout.clone(), text: self.text.clone(), decoration_runs: runs }
+    }
+
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     pub fn len(&self) -> usize {
         self.layout.len()

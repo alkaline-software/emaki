@@ -1104,7 +1104,7 @@ impl WordPane {
             cx.stop_propagation();
             return;
         }
-        let word = k.key == "right" && !m.shift && (if cfg!(target_os = "macos") { m.platform } else { m.control }) && !m.alt;
+        let word = k.key == "right" && !m.shift && (if cfg!(any(target_os = "macos", target_os = "ios")) { m.platform } else { m.control }) && !m.alt;
         if word && self.take_gray(false, cx) {
             cx.stop_propagation();
             return;
@@ -1128,12 +1128,12 @@ impl WordPane {
         let named = name.len() > 1 && name != "space";
         // A letter with nothing held, or with what makes another letter
         // of it, is the input method's to type.
-        if !named && !cmd && !(m.control && !cfg!(target_os = "macos")) {
+        if !named && !cmd && !(m.control && !cfg!(any(target_os = "macos", target_os = "ios"))) {
             return;
         }
         self.drop_gray(cx);
         // A word of a script with no spaces is not one the engine finds.
-        let by_word = if cfg!(target_os = "macos") { m.alt && !cmd } else { cmd && !m.alt };
+        let by_word = if cfg!(any(target_os = "macos", target_os = "ios")) { m.alt && !cmd } else { cmd && !m.alt };
         let word = match name {
             "Left" | "Backspace" => Some(true),
             "Right" | "Delete" => Some(false),
@@ -1152,7 +1152,7 @@ impl WordPane {
         let extend = json!({"extend": m.shift});
         // A Mac moves by ⌘ to a line's ends and the document's, and by
         // ⌥ over words; the engine's own keys are Windows'.
-        let mac: Option<(&str, Value)> = if !cfg!(target_os = "macos") {
+        let mac: Option<(&str, Value)> = if !cfg!(any(target_os = "macos", target_os = "ios")) {
             None
         } else {
             match (name, m.platform, m.alt) {
@@ -1190,7 +1190,7 @@ impl WordPane {
             (true, "s" | "f" | "w" | "t" | "n" | "o" | "p" | "q" | "k" | "," | "=" | "-" | "0") => return,
             _ => {
                 let mut key = String::new();
-                for (on, word) in [(cmd, "Mod+"), (m.control && cfg!(target_os = "macos"), "Ctrl+"), (m.alt, "Alt+")] {
+                for (on, word) in [(cmd, "Mod+"), (m.control && cfg!(any(target_os = "macos", target_os = "ios")), "Ctrl+"), (m.alt, "Alt+")] {
                     if on {
                         key.push_str(word);
                     }

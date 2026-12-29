@@ -43,26 +43,26 @@ actions!(
 /// Studio: the panel's own keys for its three toggles, as VS Code has them.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-alt-c", ToggleMatchCase, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-alt-w", ToggleWholeWord, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-alt-r", ToggleRegex, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         KeyBinding::new("alt-c", ToggleMatchCase, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         KeyBinding::new("alt-w", ToggleWholeWord, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         KeyBinding::new("alt-r", ToggleRegex, Some(CONTEXT)),
         // Sublime Text's Find Next and Find Previous, as ↩ and ⇧↩ are.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-g", FindNext, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-shift-g", FindPrevious, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         KeyBinding::new("f3", FindNext, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         KeyBinding::new("shift-f3", FindPrevious, Some(CONTEXT)),
     ]);
 }

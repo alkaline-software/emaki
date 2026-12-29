@@ -471,7 +471,10 @@ impl Element for TextView {
             .child(state.clone())
             .refine_style(&self.style)
             .into_any_element();
+        // Studio: its runs ask what is found in them as they are laid out too.
+        UiGlobalState::global_mut(cx).text_view_state_stack.push(state.clone());
         let layout_id = el.request_layout(window, cx);
+        UiGlobalState::global_mut(cx).text_view_state_stack.pop();
         (layout_id, TextViewLayoutState { state, element: el })
     }
 
@@ -484,7 +487,9 @@ impl Element for TextView {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        UiGlobalState::global_mut(cx).text_view_state_stack.push(request_layout.state.clone());
         request_layout.element.prepaint(window, cx);
+        UiGlobalState::global_mut(cx).text_view_state_stack.pop();
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 

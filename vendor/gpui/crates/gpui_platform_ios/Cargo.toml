@@ -133,6 +133,7 @@ features = [
     "UIEvent",
     "UIGeometry",
     "UIGestureRecognizer",
+    "UIImage",
     "UIPanGestureRecognizer",
     "UIScreenEdgePanGestureRecognizer",
     "UIInterface",

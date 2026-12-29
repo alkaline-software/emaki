@@ -635,6 +635,16 @@ pub trait Platform: 'static {
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
 
+    /// (Studio addition.) What kinds of things the clipboard holds, for a menu
+    /// that offers to paste: where the system can say so without handing the
+    /// contents over, which it may ask the person's leave for, they are not read.
+    fn clipboard_kinds(&self) -> ClipboardKinds {
+        self.read_from_clipboard().map_or(ClipboardKinds::default(), |item| ClipboardKinds {
+            text: item.text().is_some_and(|text| !text.is_empty()),
+            other: item.entries.iter().any(|entry| !matches!(entry, ClipboardEntry::String(_))),
+        })
+    }
+
     /// Reads the clipboard, resolving once its contents are available.
     ///
     /// Most platforms read synchronously and return a ready task. Platforms
@@ -3381,6 +3391,22 @@ pub fn cursor_picture(style: CursorStyle) -> Option<CursorPicture> {
 pub struct ClipboardItem {
     /// The entries in this clipboard item.
     pub entries: Vec<ClipboardEntry>,
+}
+
+/// (Studio addition.) What [`Platform::clipboard_kinds`] says the clipboard has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardKinds {
+    /// Words.
+    pub text: bool,
+    /// A picture or files.
+    pub other: bool,
+}
+
+impl ClipboardKinds {
+    /// Whether there is anything to paste.
+    pub fn any(self) -> bool {
+        self.text || self.other
+    }
 }
 
 /// An error produced by [`Platform::read_from_clipboard_async`].

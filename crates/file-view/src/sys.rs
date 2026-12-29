@@ -351,7 +351,13 @@ pub fn clipboard_count() -> isize {
     objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "ios")]
+pub fn clipboard_count() -> isize {
+    // SAFETY: a plain question of the pasteboard, which reads nothing on it.
+    unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().changeCount() }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn clipboard_count() -> isize {
     0
 }
@@ -372,7 +378,40 @@ pub fn put_clipboard_looks(html: &str, rtf: &str) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The same on an iPhone, whose clipboard holds things, each in several forms:
+/// one added by itself would be a second thing, pasted after the words. So the
+/// one that was just put there is written again with these among its forms.
+#[cfg(target_os = "ios")]
+pub fn put_clipboard_looks(html: &str, rtf: &str) {
+    use objc2::{rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
+    let board = objc2_ui_kit::UIPasteboard::generalPasteboard();
+    let (mut kinds, mut forms): (Vec<Retained<NSString>>, Vec<Retained<AnyObject>>) = Default::default();
+    // SAFETY: plain questions of the pasteboard on the main thread, where a copy is made.
+    for kind in unsafe { board.pasteboardTypes() } {
+        let name = kind.to_string();
+        let form: Option<Retained<AnyObject>> = match name.as_str() {
+            "public.html" | "public.rtf" => None,
+            "public.utf8-plain-text" => unsafe { board.string() }.map(Into::into),
+            _ => board.dataForPasteboardType(&kind).map(Into::into),
+        };
+        if let Some(form) = form {
+            kinds.push(kind);
+            forms.push(form);
+        }
+    }
+    for (kind, text) in [("public.html", html), ("public.rtf", rtf)] {
+        if !text.is_empty() {
+            kinds.push(NSString::from_str(kind));
+            forms.push(NSData::with_bytes(text.as_bytes()).into());
+        }
+    }
+    let kinds: Vec<&NSString> = kinds.iter().map(|kind| &**kind).collect();
+    // SAFETY: a dictionary of the forms by their names, as UIKit asks for it.
+    unsafe { board.setItems(&NSArray::from_retained_slice(&[NSDictionary::from_retained_objects(&kinds, &forms)])) };
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn put_clipboard_looks(_html: &str, _rtf: &str) {}
 
 /// The HTML and the RTF on the clipboard, by whichever app, empty where there
@@ -386,7 +425,39 @@ pub fn clipboard_looks() -> (String, String) {
     unsafe { (text(NSPasteboardTypeHTML), text(NSPasteboardTypeRTF)) }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Read as the person pastes and at no other time: the system asks them before
+/// an app may read what another copied.
+#[cfg(target_os = "ios")]
+pub fn clipboard_looks() -> (String, String) {
+    use objc2_foundation::NSString;
+    let board = objc2_ui_kit::UIPasteboard::generalPasteboard();
+    let data = |kind: &str| board.dataForPasteboardType(&NSString::from_str(kind));
+    let html = data("public.html").map(|d| String::from_utf8_lossy(&d.to_vec()).into_owned()).unwrap_or_default();
+    if !html.trim().is_empty() {
+        return (html, String::new());
+    }
+    // An app that gives no HTML gives RTF, which the system reads.
+    (data("public.rtf").and_then(|rtf| html_of(&rtf)).unwrap_or_default(), String::new())
+}
+
+/// RTF as the system writes it in HTML.
+#[cfg(target_os = "ios")]
+fn html_of(rtf: &objc2_foundation::NSData) -> Option<String> {
+    use objc2::{runtime::AnyObject, AnyThread as _};
+    use objc2_foundation::{NSAttributedString, NSDictionary, NSRange};
+    use objc2_ui_kit::{NSAttributedStringDocumentFormats as _, NSDocumentTypeDocumentAttribute, NSDocumentTypeDocumentOption, NSHTMLTextDocumentType, NSRTFTextDocumentType};
+    // SAFETY: the names are UIKit's constants, each kind of document given by its
+    // own, and all of it on the main thread, where a paste is heard.
+    unsafe {
+        let from: &AnyObject = NSRTFTextDocumentType.as_ref();
+        let read = NSAttributedString::initWithData_options_documentAttributes_error(NSAttributedString::alloc(), rtf, &NSDictionary::from_slices(&[NSDocumentTypeDocumentOption], &[from]), None).ok()?;
+        let to: &AnyObject = NSHTMLTextDocumentType.as_ref();
+        let made = read.dataFromRange_documentAttributes_error(NSRange::new(0, read.length()), &NSDictionary::from_slices(&[NSDocumentTypeDocumentAttribute], &[to])).ok()?;
+        Some(String::from_utf8_lossy(&made.to_vec()).into_owned())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn clipboard_looks() -> (String, String) {
     Default::default()
 }

@@ -51,7 +51,7 @@ pub fn edit_items(selection: bool, focus: FocusHandle, cx: &App) -> Vec<(&'stati
         items.push((phrase("Cut"), MenuDo::Edit(EditDo::Cut, focus.clone())));
         items.push((phrase("Copy"), MenuDo::Edit(EditDo::Copy, focus.clone())));
     }
-    if cx.read_from_clipboard().is_some() {
+    if cx.clipboard_kinds().any() {
         items.push((phrase("Paste"), MenuDo::Edit(EditDo::Paste, focus.clone())));
     }
     if !items.is_empty() {

@@ -148,7 +148,7 @@ impl Editor {
             return;
         }
         if std::mem::take(&mut self.finger.wanted) {
-            let pastes = !self.locked() && cx.read_from_clipboard().is_some();
+            let pastes = !self.locked() && cx.clipboard_kinds().any();
             let choices = self.menu_choices(pastes);
             let Some(at) = self.menu_box().filter(|_| !choices.is_empty()) else { return };
             self.finger.shown_for = Some(self.sel);

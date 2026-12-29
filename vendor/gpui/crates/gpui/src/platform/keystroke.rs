@@ -175,7 +175,8 @@ impl Keystroke {
                 let os = os.ok_or_else(|| InvalidKeystrokeError {
                     keystroke: source.to_owned(),
                 })?;
-                if os == OperatingSystem::Mac {
+                // (Studio addition.) An iPad's joined keyboard has Command too.
+                if matches!(os, OperatingSystem::Mac | OperatingSystem::Ios) {
                     modifiers.platform = true;
                 } else {
                     modifiers.control = true;

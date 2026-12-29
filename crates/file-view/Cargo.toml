@@ -150,8 +150,8 @@ objc2-core-video = { version = "0.3", default-features = false, features = ["std
 objc2 = "0.6"
 block2 = "0.6"
 objc2-core-foundation = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSRange", "NSString"] }
-objc2-ui-kit = { version = "0.3", features = ["UIAction", "UIEditMenuInteraction", "UIImage", "UIInteraction", "UIMenu", "UIMenuElement", "UIResponder", "UITextChecker", "UITextLoupeSession", "UIView", "block2", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError", "NSRange", "NSString"] }
+objc2-ui-kit = { version = "0.3", features = ["NSAttributedString", "UIAction", "UIEditMenuInteraction", "UIImage", "UIInteraction", "UIMenu", "UIMenuElement", "UIPasteboard", "UIResponder", "UITextChecker", "UITextLoupeSession", "UIView", "block2", "objc2-core-foundation"] }
 raw-window-handle = "0.6"
 
 # A window of its own for the example (`examples/one_file.rs`).

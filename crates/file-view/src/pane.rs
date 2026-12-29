@@ -1768,7 +1768,7 @@ impl Pane {
                                     items.push((t("Cut"), MenuDo::Edit(EditDo::Cut, focus.clone())));
                                     items.push((t("Copy"), MenuDo::Edit(EditDo::Copy, focus.clone())));
                                 }
-                                if cx.read_from_clipboard().is_some() {
+                                if cx.clipboard_kinds().any() {
                                     items.push((t("Paste"), MenuDo::Edit(EditDo::Paste, focus.clone())));
                                 }
                                 if !items.is_empty() {

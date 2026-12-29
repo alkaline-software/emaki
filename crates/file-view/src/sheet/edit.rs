@@ -544,7 +544,7 @@ impl SheetPane {
     fn key_choosing(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
         let (cmd, book) = (m.secondary(cx), self.data.book().is_some());
-        let ctrl = m.control && cfg!(target_os = "macos");
+        let ctrl = m.control && cfg!(any(target_os = "macos", target_os = "ios"));
         let key = k.key.as_str();
         match key {
             "up" | "down" | "left" | "right" => {
@@ -664,7 +664,7 @@ impl SheetPane {
             "x" if cmd && book => self.menu_act("strike", window, cx),
             "v" if cmd => self.paste(m.shift || m.alt, cx),
             "z" if cmd => self.turn_back(m.shift, cx),
-            "y" if cmd && !cfg!(target_os = "macos") => self.turn_back(true, cx),
+            "y" if cmd && !cfg!(any(target_os = "macos", target_os = "ios")) => self.turn_back(true, cx),
             "d" if cmd && m.shift => self.menu_act("rows-twice", window, cx),
             "d" if cmd => self.menu_act("fill-down", window, cx),
             "r" if cmd && !m.shift => self.menu_act("fill-right", window, cx),

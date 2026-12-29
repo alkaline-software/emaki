@@ -2,7 +2,7 @@
 //! the words marked on its page, and putting others in their place. The
 //! looking is the engine's.
 
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 
 use super::*;
 use crate::widgets::{card_button, find_card};
@@ -286,7 +286,7 @@ impl WordPane {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.words).suffix(div().pl(px(6.)).text_size(px(crate::touch::by(11., 13.))).text_color(theme.muted_foreground).child(figure))))
             .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("word-find-up", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("word-find-down", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
@@ -294,8 +294,8 @@ impl WordPane {
         let under = self.find.with_open.then(|| {
             h_flex()
                 .gap(px(2.))
-                .pl(px(26.))
-                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .pl(px(crate::widgets::FIND_STEP))
+                .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.with)))
                 .child(b("word-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(b("word-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
         });
@@ -312,7 +312,7 @@ impl WordPane {
                     }
                 }))
                 .child(top)
-                .children(crate::widgets::find_options(apart, 26., options))
+                .children(crate::widgets::find_options(apart, crate::widgets::FIND_STEP, options))
                 .children(under)
                 .into_any_element(),
         )

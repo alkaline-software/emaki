@@ -323,7 +323,10 @@ impl Pane {
     /// behind it, at the pane's size; the reading view's headings, tables,
     /// strong words and room between blocks.
     pub(crate) fn doc_look(&self, cx: &App) -> live::Look {
-        look_at(self.cfg.preview, cx)
+        let mut look = look_at(self.cfg.preview, cx);
+        // The rooms round the words grow with them: a list's indent, a cell's, a plate's.
+        look.k = self.larger;
+        look
     }
 
     /// The lines the reading view draws, made again when the text or the
@@ -618,7 +621,7 @@ impl Pane {
         if selection {
             items.push((crate::i18n::phrase("Copy"), MenuDo::Edit(crate::menu::EditDo::Copy, focus.clone())));
         }
-        if cx.read_from_clipboard().is_some() && !locked {
+        if cx.clipboard_kinds().any() && !locked {
             items.push((crate::i18n::phrase("Paste"), MenuDo::Edit(crate::menu::EditDo::Paste, focus.clone())));
         }
         if !items.is_empty() {

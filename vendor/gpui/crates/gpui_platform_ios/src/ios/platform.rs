@@ -17,8 +17,9 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardEntry,
+    ClipboardItem, ClipboardKinds, ClipboardString, CursorStyle,
+    DummyKeyboardMapper, ForegroundExecutor, Image, ImageFormat, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowParams,
 };
@@ -26,12 +27,16 @@ use gpui_platform_apple::{
     AppleDispatcher, keychain, main_thread_marker,
     process_info::{self, ProcessInfoObserver},
 };
-use objc2::{MainThreadOnly, rc::Retained, runtime::ProtocolObject};
+use objc2::{
+    MainThreadOnly,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
+    NSArray, NSBundle, NSData, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
 use objc2_ui_kit::{
-    UIApplication, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
+    UIApplication, UIImage, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
     UIUserInterfaceStyle, UIViewController,
 };
 #[allow(deprecated)]
@@ -43,6 +48,86 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+/// (Studio addition.) What an app says of its own words, by the names the Mac's
+/// backend has for it, and the hash of the words it was said of.
+const TEXT_HASH: &str = "zed-text-hash";
+const METADATA: &str = "zed-metadata";
+
+fn metadata_of(pasteboard: &UIPasteboard, text: &str) -> Option<String> {
+    let kinds = NSArray::from_retained_slice(&[NSString::from_str(METADATA)]);
+    if !pasteboard.containsPasteboardTypes(&kinds) {
+        return None;
+    }
+    let read = |kind: &str| pasteboard.dataForPasteboardType(&NSString::from_str(kind)).map(|data| data.to_vec());
+    let hash = u64::from_be_bytes(read(TEXT_HASH)?.try_into().ok()?);
+    if hash != ClipboardString::text_hash(text) {
+        return None;
+    }
+    String::from_utf8(read(METADATA)?).ok()
+}
+
+/// (Studio addition.) The system's name for a kind of picture.
+fn kind_of(format: ImageFormat) -> Option<&'static str> {
+    Some(match format {
+        ImageFormat::Png => "public.png",
+        ImageFormat::Jpeg => "public.jpeg",
+        ImageFormat::Gif => "com.compuserve.gif",
+        ImageFormat::Webp => "org.webmproject.webp",
+        ImageFormat::Svg => "public.svg-image",
+        ImageFormat::Bmp => "com.microsoft.bmp",
+        ImageFormat::Tiff => "public.tiff",
+        _ => return None,
+    })
+}
+
+/// (Studio addition.) A photo's own kinds, which a photo copied by itself has
+/// alone, and which are no image by `hasImages`. Asked with nothing read.
+fn photo_on(pasteboard: &UIPasteboard) -> Option<&'static str> {
+    ["public.heic", "public.heif", "public.tiff"].into_iter().find(|kind| {
+        let kinds = NSArray::from_retained_slice(&[NSString::from_str(kind)]);
+        pasteboard.containsPasteboardTypes(&kinds)
+    })
+}
+
+fn has_picture(pasteboard: &UIPasteboard) -> bool {
+    photo_on(pasteboard).is_some() || unsafe { pasteboard.hasImages() }
+}
+
+/// (Studio addition.) The picture on the pasteboard, in the bytes it was copied
+/// in where gpui has a name for their kind, and else, a photo's HEIC among them,
+/// as a JPEG of it. Kept until something else is copied: a menu asks what there
+/// is to paste each time it opens, and a photo is some megabytes.
+fn copied_picture(pasteboard: &UIPasteboard) -> Option<ClipboardItem> {
+    thread_local! {
+        static LAST: RefCell<Option<(isize, Option<ClipboardItem>)>> = const { RefCell::new(None) };
+    }
+    if !has_picture(pasteboard) {
+        return None;
+    }
+    let count = unsafe { pasteboard.changeCount() };
+    if let Some((_, item)) = LAST.with_borrow(|last| last.clone().filter(|(at, _)| *at == count)) {
+        return item;
+    }
+    let kept = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::Webp];
+    let as_copied = kept.into_iter().find_map(|format| {
+        let data = pasteboard.dataForPasteboardType(&NSString::from_str(kind_of(format)?))?;
+        Some((format, data.to_vec()))
+    });
+    let picture = as_copied.or_else(|| {
+        let read = photo_on(pasteboard).and_then(|kind| {
+            UIImage::imageWithData(&*pasteboard.dataForPasteboardType(&NSString::from_str(kind))?)
+        });
+        let image = read.or_else(|| unsafe { pasteboard.image() })?;
+        let data = image.jpeg_representation(0.92)?;
+        Some((ImageFormat::Jpeg, data.to_vec()))
+    });
+    let item = picture
+        .filter(|(_, bytes)| !bytes.is_empty())
+        .map(|(format, bytes)| ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
+    LAST.set(Some((count, item.clone())));
+    item
+}
 
 pub struct IosPlatform(Rc<IosPlatformState>);
 
@@ -439,16 +524,66 @@ impl Platform for IosPlatform {
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
         let pasteboard = UIPasteboard::generalPasteboard();
-        if let Some(text) = item.text() {
-            unsafe { pasteboard.setString(Some(&NSString::from_str(&text))) };
+        let picture = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some((kind_of(image.format)?, image)),
+            _ => None,
+        });
+        let metadata = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::String(words) => words.metadata.as_ref(),
+            _ => None,
+        });
+        let text = item.text();
+        if picture.is_none() && metadata.is_none() {
+            if let Some(text) = text {
+                unsafe { pasteboard.setString(Some(&NSString::from_str(&text))) };
+            }
+            return;
         }
+        // (Studio addition.) A picture, and the words that stand for it here
+        // beside it as another form of the one thing: an app takes the form it
+        // can show. And what the app says of its own words, as on a Mac. Upstream
+        // writes the words alone.
+        let mut kinds = Vec::new();
+        let mut forms: Vec<Retained<AnyObject>> = Vec::new();
+        if let Some((kind, image)) = picture {
+            kinds.push(NSString::from_str(kind));
+            forms.push(NSData::with_bytes(&image.bytes).into());
+        }
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            if let Some(metadata) = metadata {
+                let hash = ClipboardString::text_hash(&text).to_be_bytes();
+                kinds.extend([TEXT_HASH, METADATA].map(NSString::from_str));
+                forms.push(NSData::with_bytes(&hash).into());
+                forms.push(NSData::with_bytes(metadata.as_bytes()).into());
+            }
+            kinds.push(NSString::from_str("public.utf8-plain-text"));
+            forms.push(NSString::from_str(&text).into());
+        }
+        let kinds: Vec<&NSString> = kinds.iter().map(|kind| &**kind).collect();
+        let forms = NSDictionary::from_retained_objects(&kinds, &forms);
+        unsafe { pasteboard.setItems(&NSArray::from_retained_slice(&[forms])) };
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let pasteboard = UIPasteboard::generalPasteboard();
-        Some(ClipboardItem::new_string(
-            unsafe { pasteboard.string() }?.to_string(),
-        ))
+        if let Some(text) = unsafe { pasteboard.string() } {
+            let text = text.to_string();
+            return Some(match metadata_of(&pasteboard, &text) {
+                Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
+                None => ClipboardItem::new_string(text),
+            });
+        }
+        copied_picture(&pasteboard)
+    }
+
+    // (Studio addition.) Asked of the pasteboard with nothing on it read, so the
+    // system asks nobody for leave as a menu opens.
+    fn clipboard_kinds(&self) -> ClipboardKinds {
+        let pasteboard = UIPasteboard::generalPasteboard();
+        ClipboardKinds {
+            text: unsafe { pasteboard.hasStrings() },
+            other: has_picture(&pasteboard),
+        }
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {

@@ -12,6 +12,12 @@ What the panes have on an iPhone and an iPad that they have nowhere else: `touch
 - **What floats keeps clear of what the system keeps of the window**, the keyboard among it (`touch::margin`, `over_the_keys`, `no_taller`). gpui holds a menu inside the window, and the keyboard is part of the window.
 - **What a finger presses lays `touch::light` first in itself**, or it is the one thing on the screen that does not answer.
 - **A measure for a finger stands beside the pointer's** (`touch::by(24., 34.)`), where the pointer's is. Rows of tools have a set of their own (`Rows::Finger`).
+- **The keyboard is told what it did not type** (`Editor::tell_keyboard`, asked as each frame's input settings are): a paste, an undo, a tap elsewhere. It goes on from the words it knows, and after a paste its next suggestion was the new letters joined to the old word.
+- **What is being written stays over the bar** as a picture or a table over it is measured (`lay_out_pieces`): at the text's top nothing else holds the page.
+- **A menu that offers Paste asks what kind of thing is there** (`App::clipboard_kinds`) and reads nothing, since iOS asks the person before an app may read.
+- **Words keep their looks through the clipboard** as on a Mac (`sys::clipboard_looks`, `put_clipboard_looks`): HTML where an app gives it, as Safari does, and else its RTF, which the system turns into HTML. An iPhone's clipboard holds things, each in several forms, so the looks are written into the thing the words are.
+- **A find's card has a finger's buttons and fields** (`widgets::FIND_STEP`, `find_input`).
+- **A keyboard joined to an iPad has the Mac's keys**, ⌘ among them.
 
 ## Words
 

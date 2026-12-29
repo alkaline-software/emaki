@@ -89,7 +89,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     // Not Sublime's: Slack's, as the composer and the rendered editor
     // have it, in a markdown file.
     let code = KeyBinding::new("secondary-shift-c", ToggleCode, c);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let keys = vec![
         KeyBinding::new("cmd-g", FindNext, c),
         KeyBinding::new("cmd-shift-g", FindPrevious, c),
@@ -128,7 +128,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     ];
     // Sublime Text's own keys on Windows and Linux, where the two maps
     // agree on every one of these.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let keys = vec![
         KeyBinding::new("f3", FindNext, c),
         KeyBinding::new("shift-f3", FindPrevious, c),
@@ -157,7 +157,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     keys.push(code);
     // The next of what was looked for, in the rendered editor too.
     let live = Some(crate::live::LIVE_CONTEXT);
-    let (next, previous) = if cfg!(target_os = "macos") { ("cmd-g", "cmd-shift-g") } else { ("f3", "shift-f3") };
+    let (next, previous) = if cfg!(any(target_os = "macos", target_os = "ios")) { ("cmd-g", "cmd-shift-g") } else { ("f3", "shift-f3") };
     keys.extend([KeyBinding::new(next, FindNext, live), KeyBinding::new(previous, FindPrevious, live)]);
     keys
 }

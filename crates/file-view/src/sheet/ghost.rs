@@ -111,7 +111,7 @@ impl SheetPane {
     /// The keys that are the gray words' own while they are in sight: ⇥ takes them, ⌘→ the next one, Escape puts them away. Return is a cell's Return.
     pub(super) fn key_gray(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
-        let word = if cfg!(target_os = "macos") { m.platform && !m.alt } else { m.control && !m.alt };
+        let word = if cfg!(any(target_os = "macos", target_os = "ios")) { m.platform && !m.alt } else { m.control && !m.alt };
         self.field.update(cx, |s, cx| {
             if s.suggestion().is_none() {
                 return false;

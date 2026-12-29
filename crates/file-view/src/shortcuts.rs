@@ -37,7 +37,7 @@ pub struct Command {
 
 /// The keys on a Mac, or off one.
 const fn os(mac: &'static str, pc: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") { mac } else { pc }
+    if cfg!(any(target_os = "macos", target_os = "ios")) { mac } else { pc }
 }
 
 /// A group of commands as Settings shows it: its name and its commands.
@@ -179,7 +179,7 @@ pub fn changed(id: &str) -> bool {
 }
 
 /// The system this is built for, whose ⌘ or Ctrl a `secondary-` is.
-pub(crate) const OS: gpui::OperatingSystem = if cfg!(target_os = "macos") { gpui::OperatingSystem::Mac } else if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Linux };
+pub(crate) const OS: gpui::OperatingSystem = if cfg!(any(target_os = "macos", target_os = "ios")) { gpui::OperatingSystem::Mac } else if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Linux };
 
 /// The keystrokes of keys as gpui writes them, a chord's one by one;
 /// none where one does not read.
@@ -343,7 +343,7 @@ pub fn caps(keys: &str) -> Vec<String> {
 
 fn stroke_caps(k: &Keystroke) -> Vec<String> {
     let m = &k.modifiers;
-    let mac = cfg!(target_os = "macos");
+    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
     let mut out: Vec<String> = Vec::new();
     if mac && m.platform || !mac && m.control {
         out.push("⌘".into());
@@ -431,7 +431,7 @@ const NEEDS: &str = if cfg!(target_os = "macos") { phrase("Add ⌘ or ⌃") } el
 /// shows while it is held.
 pub fn recorded(k: &Keystroke) -> Option<Result<String, &'static str>> {
     let m = k.modifiers;
-    let held = if cfg!(target_os = "macos") { m.platform || m.control } else { m.control || m.alt };
+    let held = if cfg!(any(target_os = "macos", target_os = "ios")) { m.platform || m.control } else { m.control || m.alt };
     let function_key = k.key.len() > 1 && k.key.starts_with('f') && k.key[1..].chars().all(|c| c.is_ascii_digit());
     let named = matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "enter" | "tab" | "space" | "backspace" | "delete" | "home" | "end" | "pageup" | "pagedown");
     if !(k.key.chars().count() == 1 || named || function_key) {

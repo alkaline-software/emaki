@@ -2135,6 +2135,12 @@ impl App {
         self.platform.read_from_clipboard()
     }
 
+    /// (Studio addition.) What the clipboard has, with nothing of it read where
+    /// the system can say: for a menu that offers to paste.
+    pub fn clipboard_kinds(&self) -> crate::ClipboardKinds {
+        self.platform.clipboard_kinds()
+    }
+
     /// Reads data from the platform clipboard, resolving once the contents
     /// are available.
     ///

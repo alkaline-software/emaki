@@ -4,8 +4,6 @@
 //! a table's cells, a group's shapes, and each slide's notes after it.
 
 use deckcraft_engine::geom::Point as At2;
-use gpui_component::input::Input;
-use gpui_component::Sizable as _;
 
 use super::place::Place;
 use super::*;
@@ -330,7 +328,7 @@ impl DeckPane {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.words).suffix(div().pl(px(6.)).text_size(px(crate::touch::by(11., 13.))).text_color(theme.muted_foreground).child(figure))))
             .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("deck-find-prev", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.find_step(-1, window, cx))))
             .child(b("deck-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.find_step(1, window, cx))))
@@ -338,8 +336,8 @@ impl DeckPane {
         let under = self.find.with_open.then(|| {
             h_flex()
                 .gap(px(2.))
-                .pl(px(26.))
-                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .pl(px(crate::widgets::FIND_STEP))
+                .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.with)))
                 .child(b("deck-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.replace(false, window, cx))))
                 .child(b("deck-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.replace(true, window, cx))))
         });
@@ -354,7 +352,7 @@ impl DeckPane {
                 })
                 .on_action(|_: &gpui_component::input::Enter, _, _| {})
                 .child(top)
-                .children(crate::widgets::find_options(apart, 26., options))
+                .children(crate::widgets::find_options(apart, crate::widgets::FIND_STEP, options))
                 .children(under)
                 .when(moving.is_some(), |d| d.child(crate::widgets::next_frame()))
                 .into_any_element(),

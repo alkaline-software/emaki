@@ -20,8 +20,9 @@ thread_local! {
     static OWN: RefCell<Option<(String, Rich)>> = const { RefCell::new(None) };
 }
 
+/// On a Mac alone: an iPhone's clipboard in a simulator is nobody's.
 fn owned() -> bool {
-    std::env::var_os("GPUI_OWN_PASTEBOARD").is_some()
+    cfg!(not(target_os = "ios")) && std::env::var_os("GPUI_OWN_PASTEBOARD").is_some()
 }
 
 impl Rich {

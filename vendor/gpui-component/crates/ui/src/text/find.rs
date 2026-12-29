@@ -166,6 +166,11 @@ impl TextFind {
             .collect()
     }
 
+    /// The matches in one run of text, counted by nobody: for its layout. (Studio addition.)
+    pub(crate) fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        find_in(text, &self.0.query.borrow(), self.0.case_sensitive.get())
+    }
+
     pub(crate) fn painted_match(&self, ix: usize, bounds: Bounds<Pixels>, seen: bool) {
         self.0.spots.borrow_mut().push((ix, bounds, seen));
     }

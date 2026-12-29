@@ -1511,6 +1511,18 @@ pub fn dimmed(el: impl IntoElement, off: bool) -> AnyElement {
     div().relative().opacity(0.45).child(el).child(div().absolute().inset_0().occlude()).into_any_element()
 }
 
+/// A button of a find's card with the gap after it, as far as its second row
+/// stands in under the button that brings it out.
+pub const FIND_STEP: f32 = FIND_BUTTON + 2.;
+const FIND_BUTTON: f32 = crate::touch::by(24., 34.);
+
+/// A field of a find's card.
+pub fn find_input(input: &Entity<gpui_component::input::InputState>) -> gpui_component::input::Input {
+    use gpui_component::Sizable as _;
+    let field = gpui_component::input::Input::new(input).focus_bordered(false);
+    if crate::touch::ON { field.h(px(FIND_BUTTON)).text_size(px(16.)) } else { field.small() }
+}
+
 /// A small button of a card that stands over a document: its find's. The
 /// keyboard stays in the card's field.
 pub fn card_button(id: &'static str, icon: &'static str, words: impl Into<SharedString>, on: bool, live: bool, theme: &gpui_component::Theme) -> Stateful<Div> {
@@ -1519,16 +1531,17 @@ pub fn card_button(id: &'static str, icon: &'static str, words: impl Into<Shared
     div()
         .id(id)
         .flex_shrink_0()
-        .size(px(24.))
+        .size(px(FIND_BUTTON))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(px(crate::touch::by(6., 8.)))
         .text_color(mix(theme.muted_foreground, theme.link, chosen(id, on)))
         .lights_or(id, on, if live { wash } else { transparent_black() }, theme.primary.opacity(0.14))
         .when(!live, |d| d.opacity(0.4))
         .cursor_pointer()
-        .child(Icon::default().path(icon).with_size(px(14.)))
+        .children(live.then(|| crate::touch::light(crate::touch::by(6., 8.))).flatten())
+        .child(Icon::default().path(icon).with_size(px(crate::touch::by(14., 17.))))
         .managed_tooltip(move |window, cx| tip(words.clone(), window, cx))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
@@ -1538,7 +1551,7 @@ pub fn card_button(id: &'static str, icon: &'static str, words: impl Into<Shared
 /// more buttons are beside the field. In a narrow page the words looked for keep
 /// their room and the options go down.
 pub fn find_field(w: f32, others: usize, options: usize) -> (f32, bool) {
-    let room = |buttons: usize| w - 32. - 14. - buttons as f32 * 26.;
+    let room = |buttons: usize| w - 32. - 14. - buttons as f32 * FIND_STEP;
     if room(others + options) >= 120. || options == 0 { (room(others + options).clamp(90., 200.), false) } else { (room(others).clamp(90., 200.), true) }
 }
 

@@ -114,7 +114,7 @@ impl Editor {
             caret: point(px(r.inset + x), px(r.top_pad + y)),
             left: px(r.inset),
             hang: None,
-            right: Some(px(width - if code { PLATE_X } else { 0. })),
+            right: Some(px(width - if code { PLATE_X * self.look.k } else { 0. })),
             tail: px(if after { end - x } else { 0. }),
             line_height: px(r.flow.line_h),
         };

@@ -165,7 +165,7 @@ impl Pane {
                 items.push((phrase("Cut"), MenuDo::Page("cut")));
                 items.push((phrase("Copy"), MenuDo::Copy(press.words.clone())));
             }
-            if cx.read_from_clipboard().is_some_and(|c| c.text().is_some()) {
+            if cx.clipboard_kinds().text {
                 items.push((phrase("Paste"), MenuDo::Page("paste")));
             }
         } else if !press.link.is_empty() {

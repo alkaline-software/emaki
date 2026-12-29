@@ -107,13 +107,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f5", Present, here),
         KeyBinding::new("shift-f5", PresentHere, here),
         KeyBinding::new("secondary-alt-p", PresentHere, here),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-enter", PresentHere, stage),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-enter", PresentHere, list),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-shift-enter", Present, stage),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         KeyBinding::new("cmd-shift-enter", Present, list),
         KeyBinding::new("alt-f5", PresentBoth, here),
         KeyBinding::new("secondary-g", FindNext, here),
@@ -1567,7 +1567,7 @@ impl DeckPane {
             return cx.notify();
         }
         let cmd = m.secondary(cx);
-        let mac = cfg!(target_os = "macos");
+        let mac = cfg!(any(target_os = "macos", target_os = "ios"));
         let named = key.chars().count() > 1 && key != "space";
         // A letter with nothing held, or with what makes another letter of
         // it, is the input method's to type. While it composes, so is

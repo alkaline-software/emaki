@@ -23,6 +23,23 @@ use crate::{
     text::text_view::{LinkClickHandlerFn, handle_link_click},
 };
 
+/// The runs with a range of the text in this ink. (Studio addition.)
+fn inked(runs: Vec<gpui::TextRun>, range: &Range<usize>, ink: Hsla) -> Vec<gpui::TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut at = 0;
+    for run in runs {
+        let (from, to) = (at, at + run.len);
+        at = to;
+        let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
+        for (len, found) in [(a - from, false), (b - a, true), (to - b, false)] {
+            if len > 0 {
+                out.push(gpui::TextRun { len, color: if found { ink } else { run.color }, ..run.clone() });
+            }
+        }
+    }
+    out
+}
+
 /// Inline code's font features, made once: no contextual forms or
 /// ligatures (Studio addition, `request_layout`).
 static NO_LIGATURES: std::sync::LazyLock<gpui::FontFeatures> =
@@ -651,6 +668,13 @@ impl Element for Inline {
         if ix < self.text.len() {
             runs.push(text_style.to_run(self.text.len() - ix));
         }
+        // Studio: a word found is in the ink of the words round it, since code's
+        // or a link's own ink cannot be read on the find's yellow and orange.
+        if let Some(find) = UiGlobalState::global(cx).text_view_state().and_then(|s| s.read(cx).find.clone()) {
+            for range in find.ranges(&self.text) {
+                runs = inked(runs, &range, text_style.color);
+            }
+        }
 
         self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
         let (layout_id, _) =
@@ -1129,6 +1153,17 @@ fn point_in_text_selection(
 
 #[cfg(test)]
 mod tests {
+    /// What is found takes the ink, whatever runs it is over, and no letter is lost.
+    #[test]
+    fn a_found_word_is_in_the_ink_of_its_line() {
+        let (red, ink) = (gpui::red(), gpui::black());
+        let run = |len, color| gpui::TextRun { len, color, ..gpui::TextStyle::default().to_run(len) };
+        let seen = |range| super::inked(vec![run(4, ink), run(5, red), run(3, ink)], &range, ink).iter().map(|r| (r.len, r.color == red)).collect::<Vec<_>>();
+        assert_eq!(seen(5..7), [(4, false), (1, true), (2, false), (2, true), (3, false)]);
+        assert_eq!(seen(2..12), [(2, false), (2, false), (5, false), (3, false)]);
+        assert_eq!(seen(0..0), [(4, false), (5, true), (3, false)]);
+    }
+
     use super::{Spots, point_in_text_selection};
     use gpui::{AvailableSpace, ParentElement as _, StyledText, Styled as _, TestAppContext, div, point, px, size};
 

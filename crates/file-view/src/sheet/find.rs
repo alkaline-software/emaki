@@ -288,7 +288,7 @@ impl SheetPane {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.words).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(crate::touch::by(11., 13.))).text_color(theme.muted_foreground).child(figure))))
             .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(button("sheet-find-up", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx))))
             .child(button("sheet-find-down", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx))))
@@ -296,8 +296,8 @@ impl SheetPane {
         let under = self.find.with_open.then(|| {
             h_flex()
                 .gap(px(2.))
-                .pl(px(26.))
-                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .pl(px(crate::widgets::FIND_STEP))
+                .child(div().w(px(field)).child(crate::widgets::find_input(&self.find.with)))
                 .child(button("sheet-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(button("sheet-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, window, cx| {
                     this.replace(true, cx);
@@ -308,7 +308,7 @@ impl SheetPane {
         Some(
             crate::widgets::find_card("sheet-find", if self.data.book().is_some_and(|b| !b.sheet().show_headings) { 8. } else { HEAD_H + 8. }, theme)
                 .child(top)
-                .children(crate::widgets::find_options(apart, 26., options))
+                .children(crate::widgets::find_options(apart, crate::widgets::FIND_STEP, options))
                 .children(under)
                 .into_any_element(),
         )
