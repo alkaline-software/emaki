@@ -41,6 +41,9 @@ elif [[ "$(uname)" == Darwin ]]; then
 ${said##*Error: }"
 fi
 
+# It thanks those whose work the app is built on (docs/docs.md of the standards, The README).
+grep -q "^## Acknowledgments" README.md || fail "README.md has no Acknowledgments"
+
 # Everything linked in is named with its license in what the app shows.
 Rscript scripts/licenses.R --check || fail "the notices are not up to date (Rscript scripts/licenses.R)"
 
