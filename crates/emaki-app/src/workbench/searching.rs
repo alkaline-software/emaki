@@ -73,7 +73,7 @@ impl Workbench {
     }
 
     /// The keyboard goes back to what had it before something came over the window: the composer mostly, which has it too where nothing is known to have. What is no longer drawn hands it on (`keep_focus`).
-    pub(super) fn keys_back(&mut self, had: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn keys_back(&mut self, had: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         match had.filter(|h| *h != self.focus_handle) {
             Some(had) => window.focus(&had, cx),
             None if self.page == Page::Session && self.detail.is_some() && !self.file_over() => self.focus_composer(window, cx),

@@ -2052,6 +2052,8 @@ pub struct Workbench {
     menu_serial: u32,
     /// The session being renamed, by its key, and the field for its name.
     renaming: Option<String>,
+    /// What had the keyboard before its field.
+    rename_from: Option<FocusHandle>,
     /// Where the name being given is written.
     rename_at: RenameAt,
     /// The tabs closed, the last one last: ⌘⇧T takes them back off
@@ -3286,6 +3288,7 @@ pub struct Workbench {
     pub(crate) ignored: HashSet<String>,
     /// The rename field is asking for a file's name, not a session's.
     pub(crate) file_prompt: Option<crate::panels::FilePrompt>,
+    pub(crate) file_prompt_from: crate::panels::AskedFrom,
     /// The list of branches, open under where its button was clicked.
     pub(crate) branch_menu: Option<Dropped>,
     /// Where the list of a folder's checkouts was opened, while it is;
@@ -3309,6 +3312,8 @@ pub struct Workbench {
     /// The sheet a branch is made on, and the field its name is typed
     /// in (`branches.rs`).
     pub(crate) branch_new: Option<crate::branches::BranchNew>,
+    /// What had the keyboard before that sheet.
+    pub(crate) branch_new_from: Option<FocusHandle>,
     pub(crate) branch_name_input: Entity<InputState>,
     /// That sheet was asked for before git had been asked about the
     /// folder: the name to open it with once it has.
@@ -4764,12 +4769,16 @@ impl Workbench {
         let file_viewer = cx.new(|cx| file_view::Viewer::new(file_scrollers.clone(), window, cx));
         cx.observe(&file_viewer, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&file_viewer, Self::file_asked).detach();
-        // A name in the files tree: ↩ makes it, and so does leaving the
-        // field. Each letter draws the row again, for its icon.
+        // A name in the files tree: ↩ makes it, and leaving the field keeps
+        // a rename and makes nothing new. Each letter draws the row again,
+        // for its icon.
         let tree_input = cx.new(|cx| InputState::new(window, cx));
-        crate::workbench::hear(cx, &tree_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &tree_input, window, |this, field, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_file_prompt(true, window, cx),
-            InputEvent::Blur => this.file_prompt_blur(window, cx),
+            InputEvent::Blur => {
+                let still = field.read(cx).focus_handle(cx).is_focused(window);
+                this.file_prompt_blur(still, window, cx)
+            }
             InputEvent::Change => cx.notify(),
             _ => {}
         })
@@ -5217,6 +5226,7 @@ impl Workbench {
             term_demo_tall: false,
             menu_serial: 0,
             renaming: None,
+            rename_from: None,
             closed_tabs: Vec::new(),
             rename_at: RenameAt::Tab,
             rename_input,
@@ -5668,6 +5678,7 @@ impl Workbench {
             side_gone: Default::default(),
             ignored: emaki_core::check::ignored(),
             file_prompt: None,
+            file_prompt_from: Default::default(),
             branch_menu: None,
             repo_menu: None,
             repo_scroll: ScrollHandle::new(),
@@ -5679,6 +5690,7 @@ impl Workbench {
             branch_ask: None,
             branch_delete: None,
             branch_new: None,
+            branch_new_from: None,
             branch_name_input,
             branch_new_wait: None,
             branch_new_probe: None,
@@ -6558,7 +6570,7 @@ impl Workbench {
     /// when the setting says so (`sys::hold_display`). Looked at with each
     /// pass of the index, each second, and when the setting changes.
     fn hold_display(&self) {
-        let working = self.cfg.app.keep_display_on && self.refs.iter().any(|r| self.is_blue(r));
+        let working = self.cfg.app.keep_display_on && self.at_work().next().is_some();
         crate::sys::hold_display(working);
     }
 
@@ -6566,7 +6578,8 @@ impl Workbench {
     fn dots_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for r in self.refs.iter().filter(|r| !self.is_draft(&r.session_id) && self.hub.is_live(r, self.now)) {
+        let may = self.hub.may_live(self.now);
+        for r in self.refs.iter().filter(|r| may(r) && !self.is_draft(&r.session_id) && self.hub.is_live(r, self.now)) {
             (r.session_id.as_str(), self.dot_of(r).map(|c| c as u8)).hash(&mut h);
         }
         h.finish()
@@ -8389,7 +8402,7 @@ impl Workbench {
         if now == Some(self.rename_input.read(cx).focus_handle(cx)) {
             self.commit_rename(false, window, cx);
         } else if now == Some(self.tree_input.read(cx).focus_handle(cx)) {
-            self.file_prompt_blur(window, cx);
+            self.file_prompt_blur(false, window, cx);
         }
         let composer = self.composer.read(cx).focus_handle(cx);
         // The home page has no composer: the keyboard is the window's.
@@ -13054,7 +13067,7 @@ impl Workbench {
         } else if self.branch_menu.is_some() {
             self.close_branch_menu(window, cx);
         } else if self.file_prompt.is_some() {
-            self.close_file_prompt(window, cx);
+            self.cancel_file_prompt(window, cx);
         } else if self.renaming.is_some() {
             self.close_rename(window, cx);
         } else if self.lightbox.is_some() {
@@ -14413,15 +14426,21 @@ impl Workbench {
         }
     }
 
-    /// Whether a session's dot is blue now.
-    fn is_blue(&self, r: &SessionRef) -> bool {
-        matches!(self.dot_of(r), Some(Column::Working | Column::Planning))
+    /// Every session with a dot, and what it says.
+    fn dots(&self) -> impl Iterator<Item = (&SessionRef, Column)> {
+        let may = self.hub.may_live(self.now);
+        self.refs.iter().filter(move |r| may(r)).filter_map(|r| Some((r, self.dot_of(r)?)))
+    }
+
+    /// The sessions whose dot is blue now.
+    fn at_work(&self) -> impl Iterator<Item = &SessionRef> {
+        self.dots().filter(|(_, col)| matches!(col, Column::Working | Column::Planning)).map(|(r, _)| r)
     }
 
     /// The sessions whose dot is blue now are marked so, for the green
     /// that follows (`card_for`).
     fn note_blue(&mut self) {
-        let blue: Vec<String> = self.refs.iter().filter(|r| self.is_blue(r)).map(|r| r.session_id.clone()).collect();
+        let blue: Vec<String> = self.at_work().map(|r| r.session_id.clone()).collect();
         for sid in blue {
             self.blue_at.insert(sid, self.now);
         }
@@ -14602,7 +14621,7 @@ impl Workbench {
             folders[at].1.push(r);
         }
         // Every live session's dot, looked up once for all the rows.
-        let dots: HashMap<&str, Column> = self.refs.iter().filter_map(|r| Some((r.session_id.as_str(), self.dot_of(r)?))).collect();
+        let dots: HashMap<&str, Column> = self.dots().map(|(r, col)| (r.session_id.as_str(), col)).collect();
         self.side_session_order(&mut folders, &dots);
         // A project whose sessions just went to its folder's new place is
         // drawn from what it held, where it stood, while it closes.
@@ -14696,7 +14715,26 @@ impl Workbench {
         // a long section came and went at once.
         let shelf_most = f32::from(self.side_room.get().size.height) * SHELF_MOST;
         let shelf_fit = move |h: f32| if shelf_most > 0. { h.min(shelf_most) } else { h };
+        // The projects out of sight are room for them, but for a screen over
+        // and under the view: with hundreds of them each draw made every row.
+        let (side_view, side_off) = (f32::from(self.side_scroll.bounds().size.height), -f32::from(self.side_scroll.offset().y));
+        let near = (side_off - side_view.max(400.))..(side_off + side_view.max(400.) * 2.);
+        let (mut y, mut air) = (0f32, 0f32);
         for (at, (p, list)) in folders.into_iter().enumerate() {
+            let top = y;
+            if section_of(at).is_none() {
+                y += self.side_tall.borrow().get(&p).copied().unwrap_or(f32::from(SIDE_ROW_H));
+                let still = !self.folder_open(&p) && self.folder_anim.get(&p).is_none_or(|(_, at, _)| at.elapsed() >= FOLDER_ANIM + FOOT_STAY) && at >= pinned_n && leaving.is_empty() && self.arriving.is_empty() && pin_moves.is_empty();
+                if still && side_view > 0. && !near.contains(&top) {
+                    self.side_prev.borrow_mut().remove(&p);
+                    self.side_tall.borrow_mut().insert(p, f32::from(SIDE_ROW_H));
+                    air += f32::from(SIDE_ROW_H);
+                    continue;
+                }
+            }
+            if air > 0. {
+                scroll = scroll.child(div().h(px(std::mem::take(&mut air))).flex_shrink_0());
+            }
             let theme = Self::shell_theme(cx);
             let is_pinned = at < pinned_n;
             let section = section_of(at);
@@ -14964,7 +15002,7 @@ impl Workbench {
             // Sessions chosen together and one under another are one
             // lit block, as projects are.
             let lit: Vec<bool> = list.iter().map(|r| self.side_sessions.contains(&key_of(r))).collect();
-            let shows = list.iter().any(|r| self.side_revealing(&key_of(r)));
+            let shows = self.side_reveal.is_some() && list.iter().any(|r| self.side_revealing(&key_of(r)));
             for (row_ix, r) in list.into_iter().enumerate() {
                 let key = key_of(&r);
                 self.side_sess_drawn.borrow_mut().push(key.clone());
@@ -15121,6 +15159,9 @@ impl Workbench {
                 section_h[section] += body_h;
                 std::mem::swap(&mut scroll, &mut section_box[section]);
             }
+        }
+        if air > 0. {
+            scroll = scroll.child(div().h(px(air)).flex_shrink_0());
         }
         // The room left by one that was last in the list.
         for m in pin_moves.iter().filter(|m| m.before.is_none()) {
@@ -17174,7 +17215,9 @@ impl Workbench {
                     Some(want) => want.name.clone(),
                     None => self.refs.iter().find(|r| is_key(r, &key)).map(|r| r.title.clone()).unwrap_or_default(),
                 };
-                self.renaming = Some(key);
+                if self.renaming.replace(key).is_none() {
+                    self.rename_from = window.focused(cx);
+                }
                 // The name there is selected whole: a key replaces it,
                 // an arrow keeps it.
                 self.rename_input.update(cx, |s, cx| {
@@ -17438,7 +17481,8 @@ impl Workbench {
 
     pub(crate) fn close_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = None;
-        window.focus(&self.focus_handle, cx);
+        let had = self.rename_from.take();
+        self.keys_back(had, window, cx);
         cx.notify();
     }
 
@@ -21553,13 +21597,20 @@ impl Workbench {
         // An input method's letters are not yet what was typed, and a
         // shell command keeps the case it is typed in.
         if self.cfg.app.auto_capitalize && !composing && shell_command(&new).is_none() && !new.trim_start().starts_with('!') {
+            // What tells a language is read by the first letter typed, so the
+            // first "i" does not wait for it.
+            static READ: std::sync::Once = std::sync::Once::new();
+            READ.call_once(|| {
+                let told = async { file_view::proof::settled(check::AUTO.0, "The words of a message") };
+                cx.background_spawn(told).detach();
+            });
             match check::typed(&old, &new, caret) {
                 Typed::In(c, end) => {
                     let at = end - c.len_utf8();
                     // The language is told only where an "i" hangs on it.
                     if self.cap_skip.take() == Some(at) {
                         self.cap_refused = Some(at);
-                    } else if let Some((range, with)) = check::capital(&new, end, false).or_else(|| check::capital(&new, end, true).filter(|_| self.writing_in(&new).is_some_and(check::is_english))) {
+                    } else if let Some((range, with)) = check::capital(&new, end, false).or_else(|| check::capital(&new, end, true).filter(|_| self.english_at(&new, end))) {
                         if self.cap_refused != Some(range.start) {
                             self.composer.update(cx, |s, cx| s.replace_bytes(range, &with, caret, window, cx));
                             return;
@@ -21593,10 +21644,11 @@ impl Workbench {
         self.check_soon(cx);
     }
 
-    /// The language the composer's words are checked in: the one chosen in
-    /// Settings, or, there being none, told from the words themselves.
-    fn writing_in(&self, text: &str) -> Option<&'static str> {
-        file_view::proof::settled(emaki_core::check::choice(&self.cfg.app.check_language), text)
+    /// Whether an "i" at `end` is English's: the language chosen in Settings, or, there being none, told from the last of the words up to it.
+    fn english_at(&self, text: &str, end: usize) -> bool {
+        const LAST: usize = 2000;
+        let from = (end.saturating_sub(LAST)..).find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        file_view::proof::settled(emaki_core::check::choice(&self.cfg.app.check_language), &text[from..end]).is_some_and(emaki_core::check::is_english)
     }
 
     /// Checks the composer's text once the typing has paused. English is
@@ -21615,9 +21667,15 @@ impl Workbench {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_AFTER).await;
-            // Told once the typing rests, from all that is written by then. None
-            // for a language there is no check of.
-            let Ok(Some(language)) = this.read_with(cx, |this, _| (this.check_serial == serial).then(|| this.writing_in(&text))) else { return };
+            // Told once the typing rests, from all that is written by then, off
+            // the window's thread: the first time it reads a dictionary, a fifth
+            // of a second's work. None for a language there is no check of.
+            let Ok(Some(own)) = this.read_with(cx, |this, _| (this.check_serial == serial).then(|| check::choice(&this.cfg.app.check_language))) else { return };
+            let told = text.clone();
+            let language = cx.background_spawn(async move { file_view::proof::settled(own, &told) }).await;
+            if this.read_with(cx, |this, _| this.check_serial != serial).unwrap_or(true) {
+                return;
+            }
             let mut found = match language {
                 Some(language) if check::is_english(language) => {
                     let (text, british) = (text.clone(), language == "en-GB");
@@ -24344,7 +24402,7 @@ impl Render for Workbench {
         self.sync_pictures(cx);
         self.writing_sync(cx);
         self.drafts_note(cx);
-        self.sync_folders(cx);
+        self.sync_folders();
         // What git already has stands in the fields, so the line under them
         // is what they say.
         if let Some((name, email)) = self.git_fill.take() {
@@ -24758,6 +24816,14 @@ impl Render for Workbench {
                     crate::sys::keys_to_window(window);
                 }
                 this.side_pressed(e.position);
+            }))
+            // Most of the window takes no keyboard at a press, and a name being
+            // typed in the files' tree is left by one all the same. Its own row
+            // keeps its presses, and its menu is over it.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if this.menu.is_none() {
+                    this.file_prompt_blur(false, window, cx);
+                }
             }))
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| this.modifiers_changed(&e.modifiers, cx)))
             // A raw wheel listener in the capture phase, registered at paint

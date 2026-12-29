@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "unit": "US dollars for a million tokens",
   "sources": {
     "claude": "https://platform.claude.com/docs/en/about-claude/pricing",
@@ -52,9 +52,9 @@
     "gpt-5.1-codex": {"input":1.25,"output":10,"read":0.125},
     "gpt-5": {"input":1.25,"output":10,"read":0.125},
     "gpt-5-codex": {"input":1.25,"output":10,"read":0.125},
-    "gemini-4-carbon": {"input":4,"output":20,"read":0.2},
-    "gemini-4-neon": {"input":3,"output":15,"read":0.15},
-    "gemini-4-hydrogen": {"input":1.5,"output":7.5,"read":0.075},
+    "gemini-4-carbon": {"input":4,"output":20,"read":0.2,"from":{"2027-01-12":{"input":4,"output":20,"read":0.2,"write":5}}},
+    "gemini-4-neon": {"input":3,"output":15,"read":0.15,"from":{"2027-01-12":{"input":3,"output":15,"read":0.15,"write":3.75}}},
+    "gemini-4-hydrogen": {"input":1.5,"output":7.5,"read":0.075,"from":{"2027-01-12":{"input":1.5,"output":7.5,"read":0.075,"write":1.875}}},
     "gemini-helium": {"input":1.5,"output":7.5,"read":0.075},
     "gemini-3.8-flash": {"input":0.75,"output":3.75,"read":0.075,"from":{"2027-01-01":{"input":1.5,"output":7.5,"read":0.15}}},
     "gemini-3.6-flash": {"input":0.75,"output":3.75,"read":0.075,"from":{"2027-01-01":{"input":1.5,"output":7.5,"read":0.15}}},

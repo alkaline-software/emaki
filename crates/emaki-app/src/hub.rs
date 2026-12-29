@@ -1296,6 +1296,14 @@ impl Hub {
         now - r.active < if working { WORKING_GRACE_S } else { LIVE_GRACE_S }
     }
 
+    /// Which sessions `is_live` may say yes of, so it is asked of those alone: a walk of them all (5,000) asked four locks of each, several times a frame.
+    pub fn may_live(&self, now: f64) -> impl Fn(&SessionRef) -> bool {
+        let mut behind: HashSet<String> = self.drivers.lock().unwrap().keys().cloned().collect();
+        behind.extend(self.terminals.lock().unwrap().keys().cloned());
+        behind.extend(self.peers.lock().unwrap().keys().cloned());
+        move |r| now - r.active < LIVE_GRACE_S || behind.contains(&r.session_id)
+    }
+
     // -- hidden terminals ---------------------------------------------------
 
     /// The hidden terminal behind a session, while its child lives.

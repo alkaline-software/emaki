@@ -4,16 +4,31 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 ## v0.8.4
 
-1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF, and the page, the words, the language and the zoom at its foot. The font list has every font on your Mac with its weights, found by its name in any language, and Font Book's collections. A notebook's cells run in your own Jupyter kernels, and an editor takes several carets at once. A text file is a page with a comfortable width, a deck opens at its first slide, and a table has no spelling marks until you ask for them. ⌘+ sizes the one file it is pressed in, a file another program changed or deleted keeps your words and asks which version to save, and ⇧⌘V pastes plain text (Editor Switch is now ⌥⌘S).
-2. **Copilot**: The next words show in gray as you write in a file, from an agent you already use: Claude Code, Codex or Antigravity. It is off until you turn it on in Settings, which says when the one you chose still has to be installed or signed in to, and takes you there.
-3. **Usage**: See the tokens every session and project used, a folder with all the projects in it, by day and by model, and what the same work would cost at API prices.
-4. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
-5. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.
-6. **Around the conversation**: What you type and do not send is there again after a quit or an update. ⌘F lights the words themselves and goes to the nearest, ⌘K works from the keyboard, ↑ brings back what you sent, ⌘+ and ⌘− size the words, and an attached file opens beside the conversation. A button by the composer takes you back to the end, and the outline and the CLI layout can open by buttons in place of the handles, or by their keys alone, as you choose in Settings. A mode you pick for a new session is for that session alone: each new one begins in its agent's automatic mode, or the one you set in Settings, Agents.
-7. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
-8. **Long conversations**: They open, scroll and take an answer far more smoothly, in much less memory, and Emaki starts sooner.
-9. **A new icon, colors and cursors**, the CLI under its agent's own mark, settings in fewer sections, the same ones as in our other apps, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.
-10. **Fixes**: Spelling is checked in the language you write in, Emaki asks before it quits while sessions work and an update waits for them, a session you open is shown in the sidebar and no folder shuts while you look, settings open at their first section, a message with a numbered list no longer hangs at Sending, the display stays on while a resumed subagent works, the five-hour and seven-day limits are always the account's latest, an edit to a remote file that could not be sent waits for the connection, ⌘⌫ and the other keys for a line go by the line you see, a menu stays under its button as the window is resized, tables open at 100%, a narrow page's handle keeps clear of the scroll bar, the "/" and "@" lists turn with the wheel and every list that goes on shows its bar, unsaved files are asked about however Emaki is quit, ⌘F goes to a match deep in a long turn, the window no longer stops redrawing after the system's appearance changes or a panel closes, Save As writes the file, ⌘F in a PDF or a deck keeps your typing, a link to a heading or a line goes there, and what a second press should close is closed, scroll bars keep clear of round corners, and a button on a lit row, tab or card brightens with no second highlight behind it.
+1. **Files as in Sekai.** The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF. A notebook's cells run in your own Jupyter kernels, and a file another program changed asks which version to keep.
+2. **Copilot.** The next words show in gray as you write in a file, from an agent you already use: Claude Code, Codex or Antigravity. It is off until you turn it on in Settings.
+3. **Usage.** See the tokens every session and project used, a folder with all the projects in it, by day and by model, and what the same work would cost at API prices.
+4. **Nothing typed is lost.** What you write and do not send is there again after a quit or an update, and ↑ brings back what you sent.
+5. **Find and search.** ⌘F lights the words themselves and goes to the nearest, and ⌘K works from the keyboard and opens a session at what it found.
+6. **Told while you are away.** The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
+7. **Around the conversation.** Export one as a PDF, a picture, a Word document, a web page or markdown, size its words with ⌘+ and ⌘−, and go back to its end with a button. An attached file opens beside it.
+8. **A mode for each session.** Each new one begins in its agent's automatic mode, or the one you set in Settings, and a mode you pick is for that session alone.
+9. **Faster.** Long conversations open, scroll and take an answer far more smoothly, in much less memory, and Emaki starts sooner.
+10. **A new look.** A new icon and color, icons and cursors of the studio's own, settings in fewer sections, and every name written where it stands. The outline and the CLI can open by handles, buttons or their keys alone.
+
+**Fixes**
+
+- Emaki asks before it quits while sessions work, and an update waits for them.
+- A session you open is shown in the sidebar, no folder shuts while you look, and a project opens from the Finder or by dropping its folder on the Dock icon.
+- A new file or folder you leave while naming it is not made.
+- Spelling is checked in the language you write in.
+- A message with a numbered list no longer hangs at Sending.
+- The five-hour and seven-day limits are always the account's latest.
+- The display stays on while a resumed subagent works.
+- The window no longer stops redrawing after the system's appearance changes or a panel closes.
+- An edit to a remote file that could not be sent waits for the connection.
+- Editor Switch is ⌥⌘S, since ⇧⌘V pastes plain text everywhere.
+- ⌘⌫ and the other keys for a line go by the line you see.
+- Every list that goes on shows its scroll bar, clear of round corners, and what a second press should close is closed.
 
 ## v0.8.3
 

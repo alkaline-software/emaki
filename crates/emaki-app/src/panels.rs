@@ -1027,11 +1027,42 @@ pub enum FileDo {
 /// A name being asked for in a field in the tree, where the row is or
 /// will be: a new name for that path, or a file or folder to make
 /// inside it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum FilePrompt {
     Rename(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
+}
+
+/// What becomes of a name being typed when its field is left for elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// It goes on being typed.
+    Stays,
+    /// The name typed is given.
+    Given,
+    /// Nothing is made.
+    Dropped,
+}
+
+impl FilePrompt {
+    /// `still` is whether the field has the window's keyboard yet: another app came to the front, and the person comes back to it.
+    fn left(&self, still: bool) -> Left {
+        match self {
+            FilePrompt::Rename(_) => Left::Given,
+            _ if still => Left::Stays,
+            _ => Left::Dropped,
+        }
+    }
+}
+
+/// What was so before a name was asked for in the tree, for Escape to put back.
+#[derive(Default)]
+pub(crate) struct AskedFrom {
+    keys: Option<FocusHandle>,
+    /// The folder opened for the new thing's row, and whether the whole tree was.
+    opened: Option<PathBuf>,
+    unshut: Option<PathBuf>,
 }
 
 /// A compared picture's sides as gpui draws them: before, then after.
@@ -2769,12 +2800,23 @@ impl Workbench {
                     FileDo::NewFile => (FilePrompt::NewFile(path), String::new()),
                     _ => (FilePrompt::NewFolder(path), String::new()),
                 };
+                // A second press of the same, with no letter typed, puts it away.
+                if what != FileDo::Rename && self.file_prompt.as_ref() == Some(&prompt) && self.tree_input.read(cx).value().is_empty() {
+                    return self.cancel_file_prompt(window, cx);
+                }
                 // The folder a new one goes in is open, so its row is
                 // where the name is typed.
+                // One asked for over another takes its place.
+                let keys = match self.file_prompt.take() {
+                    Some(_) => self.tree_asked_off().keys,
+                    None => window.focused(cx),
+                };
+                self.file_prompt_from = AskedFrom { keys, ..Default::default() };
                 if let FilePrompt::NewFile(dir) | FilePrompt::NewFolder(dir) = &prompt {
-                    self.tree.shut.remove(&root);
+                    self.file_prompt_from.unshut = self.tree.shut.remove(&root).then(|| root.clone());
                     if *dir != root && self.tree.open.insert(dir.clone()) {
                         self.tree.kids.remove(dir);
+                        self.file_prompt_from.opened = Some(dir.clone());
                     }
                 }
                 // A rename begins with the name selected up to its
@@ -3100,22 +3142,43 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The name's field is put away and nothing is made.
-    pub(crate) fn close_file_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Nothing comes of the name asked for: what was opened for its row is shut again. What was so before is handed back.
+    fn tree_asked_off(&mut self) -> AskedFrom {
+        let from = std::mem::take(&mut self.file_prompt_from);
+        if let Some(dir) = &from.opened {
+            self.tree.open.remove(dir);
+        }
+        if let Some(root) = &from.unshut {
+            self.tree.shut.insert(root.clone());
+        }
+        from
+    }
+
+    /// Escape in the name's field: nothing is made, and all is as it was before it was asked for, the keyboard too.
+    pub(crate) fn cancel_file_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_prompt.take().is_some() {
+            let from = self.tree_asked_off();
+            self.keys_back(from.keys, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The name is given: its field is put away, and the keyboard is the tree's.
+    fn close_file_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_prompt.take().is_some() {
             window.focus(&self.tree_focus, cx);
         }
         cx.notify();
     }
 
-    /// The keyboard has left the name's field: a name typed is kept, as
-    /// an editor's explorer keeps it, and one that cannot be used is
-    /// dropped with the reason said.
-    pub(crate) fn file_prompt_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_prompt.is_none() {
-            return;
+    /// The keyboard has left the name's field, for another place in the window or (`still`) with the window, for another app. A new name for what is there is given, and one that cannot be used is dropped with the reason said; a new thing is not made.
+    pub(crate) fn file_prompt_blur(&mut self, still: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.file_prompt else { return };
+        match prompt.left(still) {
+            Left::Stays => return,
+            Left::Given => self.commit_file_prompt(false, window, cx),
+            Left::Dropped => drop(self.tree_asked_off()),
         }
-        self.commit_file_prompt(false, window, cx);
         if self.file_prompt.take().is_some() {
             cx.notify();
         }
@@ -3700,6 +3763,7 @@ impl Workbench {
         let Some(prompt) = self.file_prompt.clone() else { return };
         let name = self.tree_input.read(cx).value().trim().to_string();
         let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.file_prompt_from = Default::default();
             if refocus {
                 this.close_file_prompt(window, cx);
             } else {
@@ -3708,7 +3772,7 @@ impl Workbench {
             }
         };
         if name.is_empty() {
-            return done(self, window, cx);
+            return if refocus { self.cancel_file_prompt(window, cx) } else { done(self, window, cx) };
         }
         let made = (|| -> Result<Option<PathBuf>, String> {
             // A name, or for something new a path under the folder; never
@@ -3814,7 +3878,7 @@ impl Workbench {
         // The field itself, made once: one row has it. Its icon is the
         // one the name typed so far would get.
         let typed = self.tree_input.read(cx).value().to_string();
-        let mut field = prompt.is_some().then(|| self.name_field("tree-field", &self.tree_input, t("Name"), |this, window, cx| this.close_file_prompt(window, cx), cx).flex_1().text_size(px(12.5)));
+        let mut field = prompt.is_some().then(|| self.name_field("tree-field", &self.tree_input, t("Name"), |this, window, cx| this.cancel_file_prompt(window, cx), cx).flex_1().text_size(px(12.5)));
         let pad = |depth: usize| px(8. + 12. * (depth + 1) as f32);
         let chevron = |open: bool| Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).with_size(px(10.)).text_color(theme.muted_foreground);
         // The row a name is typed in: the row's own shape, with the
@@ -4372,11 +4436,12 @@ impl Workbench {
                         this.tree_collapse(cx);
                     }))
                 }))
-                .child(tool("tree-new-file", "icons/file-plus.svg", t("New File")).on_click(cx.listener(|this, _, window, cx| {
+                // The keyboard stays where it is at the press, for Escape.
+                .child(tool("tree-new-file", "icons/file-plus.svg", t("New File")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.tree_new(false, window, cx);
                 })))
-                .child(tool("tree-new-folder", "icons/folder-plus.svg", t("New Folder")).on_click(cx.listener(|this, _, window, cx| {
+                .child(tool("tree-new-folder", "icons/folder-plus.svg", t("New Folder")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.tree_new(true, window, cx);
                 })))
@@ -7581,6 +7646,22 @@ impl Workbench {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod naming {
+    // Not all of it: `gpui::test` would stand in for the attribute.
+    use super::{FilePrompt, Left};
+
+    /// A new thing whose naming is left is not made, and one half named waits while another app is in front. A rename keeps the name typed.
+    #[test]
+    fn leaving_a_new_name_makes_nothing() {
+        for new in [FilePrompt::NewFile("/a".into()), FilePrompt::NewFolder("/a".into())] {
+            assert_eq!((new.left(false), new.left(true)), (Left::Dropped, Left::Stays));
+        }
+        let rename = FilePrompt::Rename("/a/b".into());
+        assert_eq!((rename.left(false), rename.left(true)), (Left::Given, Left::Given));
     }
 }
 

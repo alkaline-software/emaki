@@ -1329,6 +1329,9 @@ impl Workbench {
             return;
         };
         self.branch_menu = None;
+        if self.branch_new.is_none() {
+            self.branch_new_from = window.focused(cx);
+        }
         // Made from the default branch unless that is where we are, or
         // there is none to name.
         let other_default = b.default.as_ref().filter(|d| b.current.as_ref() != Some(*d) && b.local.contains(d)).cloned();
@@ -1383,7 +1386,8 @@ impl Workbench {
 
     pub(crate) fn branch_new_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.branch_new = None;
-        window.focus(&self.focus_handle, cx);
+        let had = self.branch_new_from.take();
+        self.keys_back(had, window, cx);
         cx.notify();
     }
 

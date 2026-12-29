@@ -127,6 +127,8 @@ if (length(rest) && rest[1] %in% c("--add", "--take")) {
   # A row that was left is taken up as it stands: what is said now goes over it.
   n <- if (rest[1] == "--take") suppressWarnings(as.integer(rest[2]))
   if (length(n) && (is.na(n) || !n %in% seq_len(nrow(d)))) fail("no such row")
+  # The rows are numbered anew once one is taken, and the next number would be another's.
+  if (length(n) && "status" %in% names(d) && d$status[n] != "left") fail("row ", n, " is ", d$status[n], ", and only one that is left can be taken: list them again for the numbers of now")
   given <- strsplit(sub("=", "\u0001", rest[-seq_len(1 + length(n))], fixed = TRUE), "\u0001", fixed = TRUE)
   given <- setNames(vapply(given, function(g) if (length(g) > 1) g[2] else "", ""), vapply(given, `[`, "", 1))
   strange <- setdiff(names(given), kinds[[kind]]$columns)

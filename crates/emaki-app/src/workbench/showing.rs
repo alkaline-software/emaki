@@ -107,13 +107,13 @@ impl Workbench {
     /// A folder with a live session is open without being asked: it opens as one of its sessions goes live, in motion as a click does it, so what is at work is seen. Nothing shuts under the person's eyes: one opened so, quiet again and not clicked since, shuts while the sidebar is out of sight, or at the next launch, so they do not pile up; the folder of the session showing never does. A click is the person's choice and stays.
     ///
     /// A launch goes on from what was live when the window last saw it, so what was open or shut then stands: a session still live is no news. Nothing is decided before the first index is in, which comes after the registry is read, so what is live is known whole.
-    pub(super) fn sync_folders(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_folders(&mut self) {
         // A folder does not shut over a name being written in it.
         if self.refs.is_empty() || (self.renaming.is_some() && self.rename_at == RenameAt::Side) {
             return;
         }
         let first = !std::mem::replace(&mut self.folders_synced, true);
-        let live: HashSet<String> = self.refs.iter().filter(|r| self.live_color(r, cx).is_some()).map(|r| r.project()).collect();
+        let live: HashSet<String> = self.dots().map(|(r, _)| r.project()).collect();
         let showing = self.selected_ref().map(|r| r.project());
         let shut = to_shut(&self.folders_auto, &live, showing.as_deref(), self.sidebar_in_sight() && !first);
         if live == self.folders_live && shut.is_empty() {

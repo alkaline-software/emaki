@@ -31,6 +31,10 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **An item of a list is long too.** Building the rows in sight does nothing for a row that is a hundred screens tall: its parts are drawn as they come into view (`stretch.rs`).
 - **A string let go is put in place of, not cleared**: `clear` keeps the room, and the pictures' bytes dropped from a kept session's rows stayed held, hundreds of megabytes of them.
 - **One parser reads a markdown file at every key**, the live editor's (pulldown-cmark). The `markdown` crate, which builds a tree, took fifty times as long over the same text.
+- **What a few of many can say yes to is asked of those few.** Whether a session is live is four locks and its card, and was asked of all of them several times a draw. What rules most of them out is in the list itself (when it was last written), so that is looked at first (`Hub::may_live`, `Workbench::dots`, which every walk of the live goes through).
+- **The first time a thing is asked is timed by itself.** A library reads its dictionary or its model at the first question, once a run, and a test that asks a hundred times never shows it: the first pause in typing held the window a fifth of a second.
+- **What is done for each match is one pass over the matches and what they are in.** A letter looked for in a long block of code is thousands of matches over thousands of runs, and going over the runs once for each was a second and a half a draw.
+- **A stand-in for an agent stays running as the agent does.** One that ended at once was started again at each letter typed, every session listed again after it, and what was timed was that.
 - **Work leaves the main thread** (reading files, git, ssh, a model's answer), and a clock runs only while it has something to move (`docs/window.md`, Frames).
 
 ## A pass

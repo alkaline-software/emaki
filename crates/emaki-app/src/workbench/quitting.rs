@@ -20,7 +20,7 @@ pub(crate) fn anything_runs(cx: &App) -> bool {
 impl Workbench {
     /// The sessions at work, by the sidebar's dot, that would stop with the app: one in a terminal of the person's own goes on there.
     pub(super) fn stops_with_us(&self) -> usize {
-        self.refs.iter().filter(|r| (self.driven(&r.session_id) || self.hub.terminal_for(&r.session_id).is_some()) && self.is_blue(r)).count()
+        self.at_work().filter(|r| self.driven(&r.session_id) || self.hub.terminal_for(&r.session_id).is_some()).count()
     }
 
     /// Whether the app may end with what is at work in it. With something it may not, and the question is up; answered yes, it may from then on.

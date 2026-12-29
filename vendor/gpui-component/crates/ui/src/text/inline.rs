@@ -23,18 +23,28 @@ use crate::{
     text::text_view::{LinkClickHandlerFn, handle_link_click},
 };
 
-/// The runs with a range of the text in this ink. (Studio addition.)
-fn inked(runs: Vec<gpui::TextRun>, range: &Range<usize>, ink: Hsla) -> Vec<gpui::TextRun> {
-    let mut out = Vec::with_capacity(runs.len() + 2);
-    let mut at = 0;
+/// The runs with these ranges of the text, in their order, in this ink. One pass over both, since a letter looked for in a long block of code is thousands of ranges over thousands of runs; a run of that ink already stays whole. (Studio addition.)
+fn inked(runs: Vec<gpui::TextRun>, ranges: &[Range<usize>], ink: Hsla) -> Vec<gpui::TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + ranges.len());
+    let (mut at, mut next) = (0, 0);
     for run in runs {
-        let (from, to) = (at, at + run.len);
-        at = to;
-        let (a, b) = (range.start.clamp(from, to), range.end.clamp(from, to));
-        for (len, found) in [(a - from, false), (b - a, true), (to - b, false)] {
-            if len > 0 {
-                out.push(gpui::TextRun { len, color: if found { ink } else { run.color }, ..run.clone() });
+        let end = at + run.len;
+        if run.color == ink {
+            at = end;
+            out.push(run);
+            continue;
+        }
+        while at < end {
+            while ranges.get(next).is_some_and(|r| r.end <= at) {
+                next += 1;
             }
+            let (to, found) = match ranges.get(next) {
+                Some(r) if r.start <= at => (r.end.min(end), true),
+                Some(r) => (r.start.min(end), false),
+                None => (end, false),
+            };
+            out.push(gpui::TextRun { len: to - at, color: if found { ink } else { run.color }, ..run.clone() });
+            at = to;
         }
     }
     out
@@ -671,9 +681,7 @@ impl Element for Inline {
         // Studio: a word found is in the ink of the words round it, since code's
         // or a link's own ink cannot be read on the find's yellow and orange.
         if let Some(find) = UiGlobalState::global(cx).text_view_state().and_then(|s| s.read(cx).find.clone()) {
-            for range in find.ranges(&self.text) {
-                runs = inked(runs, &range, text_style.color);
-            }
+            runs = inked(runs, &find.ranges(&self.text), text_style.color);
         }
 
         self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
@@ -1158,10 +1166,11 @@ mod tests {
     fn a_found_word_is_in_the_ink_of_its_line() {
         let (red, ink) = (gpui::red(), gpui::black());
         let run = |len, color| gpui::TextRun { len, color, ..gpui::TextStyle::default().to_run(len) };
-        let seen = |range| super::inked(vec![run(4, ink), run(5, red), run(3, ink)], &range, ink).iter().map(|r| (r.len, r.color == red)).collect::<Vec<_>>();
-        assert_eq!(seen(5..7), [(4, false), (1, true), (2, false), (2, true), (3, false)]);
-        assert_eq!(seen(2..12), [(2, false), (2, false), (5, false), (3, false)]);
-        assert_eq!(seen(0..0), [(4, false), (5, true), (3, false)]);
+        let seen = |ranges: &[std::ops::Range<usize>]| super::inked(vec![run(4, ink), run(5, red), run(3, ink)], ranges, ink).iter().map(|r| (r.len, r.color == red)).collect::<Vec<_>>();
+        assert_eq!(seen(&[5..7]), [(4, false), (1, true), (2, false), (2, true), (3, false)]);
+        assert_eq!(seen(&[2..12]), [(4, false), (5, false), (3, false)]);
+        assert_eq!(seen(&[1..2, 3..5, 6..7, 8..10]), [(4, false), (1, false), (1, true), (1, false), (1, true), (1, false), (3, false)]);
+        assert_eq!(seen(&[]), [(4, false), (5, true), (3, false)]);
     }
 
     use super::{Spots, point_in_text_selection};
