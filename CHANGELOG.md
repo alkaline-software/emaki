@@ -2,7 +2,7 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
-## v0.8.4
+## v0.9.0
 
 1. **Files as in Sekai.** The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF. A notebook's cells run in your own Jupyter kernels, and a file another program changed asks which version to keep.
 2. **Copilot.** The next words show in gray as you write in a file, from an agent you already use: Claude Code, Codex or Antigravity. It is off until you turn it on in Settings.
