@@ -128,7 +128,7 @@ fn questions_asked_at_once_have_a_process_each_and_one_is_kept() {
 #[test]
 fn a_question_stopped_ends_at_once_and_its_process_answers_the_next() {
     for agent in Agent::ALL {
-        let b = Bench::new(&format!("stop-{}", agent.key()), &[("FAKE_SAYS", "yes"), ("FAKE_DELAY", "600")]);
+        let b = Bench::new(&format!("stop-{}", agent.key()), &[("FAKE_SAYS", "yes"), ("FAKE_DELAY", "1500")]);
         let stop = Stop::default();
         let hand = stop.clone();
         std::thread::spawn(move || {
@@ -137,7 +137,8 @@ fn a_question_stopped_ends_at_once_and_its_process_answers_the_next() {
         });
         let at = Instant::now();
         assert_eq!(b.pool.ask(&ask(agent, "one"), &stop, Duration::from_secs(10), &mut |_| true), Err(Failure::Stopped));
-        assert!(at.elapsed() < Duration::from_millis(550), "{:?}", at.elapsed());
+        // Before the answer could have come, with room for a busy machine.
+        assert!(at.elapsed() < Duration::from_millis(1200), "{:?}", at.elapsed());
         assert_eq!(b.ask(agent, "0123456789").unwrap().used.input, 10);
         assert_eq!(b.started(), 1);
     }

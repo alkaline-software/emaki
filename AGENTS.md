@@ -23,6 +23,7 @@ Emaki is held to the bar of the work that wins Awwwards, the Webbys and the FWA,
 
 ## Rules that hold everywhere
 
+- **The person first.** Someone opens, presses, scrolls or closes a thing expecting something, and the product does that. Before building, write the expectation in one sentence; what was done for a moment (a zoom, a find) is not remembered; a fault reported is an expectation broken, looked for everywhere. (`docs/principles.md`, The person first)
 Each is here because breaking it lost data or brought back a fixed bug. Why, and how, is in `docs/principles.md`, Rules that hold everywhere, and the doc named.
 
 - Every agent's session is its own CLI on a terminal of ours, and the rendered layout is a view of it; what differs between agents is in `cli.rs` alone, and the tray, toggles, bell and cards are Claude Code's for every agent. (`docs/new-agent.md`, `docs/channels.md`, `docs/live-turn.md`)

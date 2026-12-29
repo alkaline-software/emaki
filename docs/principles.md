@@ -2,6 +2,19 @@
 
 What Emaki is built on, the bar every change meets, and the rules that hold in every session, each with why. `AGENTS.md` names them in a line each; this is where they are whole. Emaki grew out of a Python CLI and web daemon, removed on 2026-09-29; git before that date has them.
 
+## The person first
+
+A person opens a page, presses a button, scrolls, closes a window, and each time they expect something. The product does what they expect. This comes ahead of how a thing looks and of what is easy to build, and a rule here that gives people something they did not expect is mended. It is a standard of judgment, with no number to check it by, so of everything that opens, answers a press or follows a gesture, ask:
+
+- **What did they come to do?** It is in front of them at once, at a size they can read, with nothing to set first.
+- **How is this kind of thing used?** A document is read down its lines and opens at a comfortable width; a table is larger than any window and opens at 100%. Each kind gets the behavior its use asks for.
+- **What will they want the next time?** What was done for a moment (a zoom, a find, a selection) ends with it. How they like to work (a language, an accent, a list or a grid) is kept.
+- **What does their hand already know?** A key, a gesture and a press do what the system and the apps used every day have taught.
+- **What stands in their way?** A step, a question, a setting, a movement they did not ask for: taken out, or there for a reason that serves them.
+- **Would it have to be explained?** Then it is drawn again until it need not be.
+
+Before building, the expectation is written in one sentence ("Someone who opens a table expects…"), and the result is tried as that person, from opening to closing and opening again. A fault someone reports is an expectation that was broken: name it, and look for every other place that breaks it.
+
 ## The one idea
 
 **Copy first, render second.** Claude Code deletes transcripts after `cleanupPeriodDays` (default 30) with no warning. Every other tool in this space reads `~/.claude/projects` and stops there, so they all inherit that expiry. `archive::sweep` runs before anything else touches a session for exactly this reason: if rendering fails, the bytes are already safe.
