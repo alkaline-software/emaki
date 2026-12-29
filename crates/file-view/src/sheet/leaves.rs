@@ -233,7 +233,6 @@ impl SheetPane {
         };
         let [r, c] = first(self);
         self.run(cmd, json!({}), cx);
-        self.table_w = None;
         let geo = self.geo();
         if self.paging() && (r, c) == (0, 0) {
             // With the leaf's own edge.

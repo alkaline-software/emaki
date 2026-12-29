@@ -504,7 +504,7 @@ impl Browser {
                 }
                 this.chosen.clear();
                 this.crumbs = false;
-                this.menu = Some((ev.position, Vec::new()));
+                this.menu = Some((ev.position, Vec::new(), Hung::default()));
                 cx.notify();
             }),
         )
@@ -567,7 +567,7 @@ impl Browser {
                             this.anchor = Some(right.clone());
                         }
                         this.crumbs = false;
-                        this.menu = Some((ev.position, this.chosen.clone()));
+                        this.menu = Some((ev.position, this.chosen.clone(), Hung::default()));
                         cx.notify();
                     }),
                 )

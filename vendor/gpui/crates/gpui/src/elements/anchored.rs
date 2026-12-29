@@ -22,6 +22,7 @@ pub struct Anchored {
     placement: Placement,
     position_mode: AnchoredPositionMode,
     offset: Option<Point<Pixels>>,
+    hangs: Option<crate::Hanging>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,10 +45,25 @@ pub fn anchored() -> Anchored {
         placement: Placement::InPlace,
         position_mode: AnchoredPositionMode::Window,
         offset: None,
+        hangs: None,
     }
 }
 
 impl Anchored {
+    /// The place it was given is by a control that may have gone elsewhere
+    /// since: it is drawn by where that is, and `loose` is told where the
+    /// control is gone. (Studio addition, `tether.rs`.)
+    pub fn hangs(mut self, hung: &crate::Hung, hook: impl Into<crate::Hook>, loose: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.hangs = Some(crate::Hanging::new(hung, hook.into(), Some(std::rc::Rc::new(loose))));
+        self
+    }
+
+    /// The same for a card that has a person's words in it, which stays.
+    pub fn hangs_on(mut self, hung: &crate::Hung, hook: impl Into<crate::Hook>) -> Self {
+        self.hangs = Some(crate::Hanging::new(hung, hook.into(), None));
+        self
+    }
+
     /// Sets which corner of the anchored element should be anchored to the current position.
     pub fn anchor(mut self, anchor: Anchor) -> Self {
         self.anchor = anchor;
@@ -164,6 +180,15 @@ impl Element for Anchored {
             .map(|id| window.layout_bounds(*id))
             .reduce(|acc, bounds| acc.union(&bounds))
             .unwrap();
+
+        if let Some(hangs) = &self.hangs {
+            let by = hangs.since(window, cx);
+            match &mut self.placement {
+                Placement::InPlace => {}
+                Placement::At(at) => *at += by,
+                Placement::Attached { target, .. } => target.origin += by,
+            }
+        }
 
         let anchor_position = match self.placement {
             Placement::InPlace => None,

@@ -1,0 +1,238 @@
+date,version,commit,part,item,unit,before,after,status,note
+2026-10-15,0.2.6,ff225699,transcript,Opening a long session,,,,done,"About four times faster, as the release said it; from before passes were recorded, and no number was kept."
+2026-10-26,0.3.2,34969f0b,rest,The window while an agent works,,,,done,"A fraction of the CPU and power, by the window's clock and kept views, and a long session or a large file no longer slows the window; from before passes were recorded, and no number was kept."
+2026-10-28,0.4.1,c8debefb,window,"Reading files, git and spell checking on the main thread",,,,done,"All three moved off it; from before passes were recorded, and no number was kept."
+2026-11-05,0.5.0,21973d60,remote,"is_there, a row a frame",us,3.4,0.25,done,"20,000 calls each, release build; the disk was looked at and the list copied at each call, from memory now. From an entry the log lost on November 8."
+2026-11-05,0.5.0,21973d60,remote,"find, a row a frame",us,2.5,0.33,done,"20,000 calls each, release build; the disk was looked at and the list copied at each call, from memory now. From an entry the log lost on November 8."
+2026-11-05,0.5.0,21973d60,remote,"probed, a row a frame",us,2.4,0.38,done,"20,000 calls each, release build; the disk was looked at and the list copied at each call, from memory now. From an entry the log lost on November 8."
+2026-11-08,0.5.2,d9a835fd,pass,"What memory a picture takes, from v0.5.1",,,,checked,"From a memory report at 3 GB after 23 hours with four tabs: 1.3 GB of heap in blocks of ten megabytes and 1.1 GB on the GPU, all pictures gpui kept. Probe copy, one prompt with twenty pasted pictures of 2000 x 1288, measured with footprint."
+2026-11-08,0.5.2,d9a835fd,pictures,"A session with no pictures open, memory",MB,257,258,checked,The ground the others are read against.
+2026-11-08,0.5.2,d9a835fd,pictures,"A session of twenty pasted pictures opened, memory",MB,831,367,done,"Each place's pictures go with it and a thumbnail is decoded at 640 pixels at most; 303 MB a minute later, some twenty blocks of about a megabyte and as much again on the GPU."
+2026-11-08,0.5.2,d9a835fd,pictures,"That session's tab closed, memory",MB,737,268,done,Every picture had been kept by gpui until the app quit.
+2026-11-08,0.5.2,d9a835fd,pictures,"The lightbox opened on the twenty, memory added",MB,,225,checked,218 MB of it came back on closing; not measured before.
+2026-11-08,0.5.2,d9a835fd,pictures,Pictures decoded at once,,,,done,Two at a time (pictures::DECODING): twenty together left some 400 MB of scratch that the allocator gave back only over a minute or more.
+2026-11-10,0.5.3,81961258,pass,"What memory a moving picture takes, from v0.5.2",,,,checked,"From a memory report at 6.3 GB two days into a run: a GIF of 360 frames of 1600 x 840, 750 KB on disk, held 1845 MB decoded and 1.8 GB on the GPU. Release builds in turn, probe copies in front, CPU over 20 seconds. The engine's image cache is in the standards' record."
+2026-11-10,0.5.3,81961258,pictures,"Nothing open, memory",MB,252,254,checked,The ground the others are read against; release build.
+2026-11-10,0.5.3,81961258,pictures,"Nothing open, CPU",%,13.7,13.3,checked,"The ground the others are read against; release build, the window in front."
+2026-11-10,0.5.3,81961258,pictures,"A GIF of 360 frames in the file's pane, memory",MB,2455,305,done,"Played a frame at a time, where every frame was decoded before the first was drawn."
+2026-11-10,0.5.3,81961258,pictures,"A GIF of 360 frames in the file's pane, CPU",%,13.8,28.2,done,It stood still before and plays now: the window is drawn at each of its 30 frames a second.
+2026-11-10,0.5.3,81961258,pictures,"A README that shows the GIF, memory",MB,6264,315,done,Its pictures were also read a second time through gpui's own cache.
+2026-11-10,0.5.3,81961258,pictures,"A README that shows the GIF, memory on the GPU",MB,2300,23,done,Said as 2.3 GB before.
+2026-11-10,0.5.3,81961258,pictures,"A README that shows the GIF, CPU",%,30.4,30.2,checked,Playing in both builds.
+2026-11-10,0.5.3,81961258,pictures,"The GIF in the composer's chip, memory",MB,882,284,done,
+2026-11-10,0.5.3,81961258,pictures,"The GIF in the composer's chip, CPU",%,,22.5,done,"Playing; not measured in v0.5.2. A first version of the pass, which brought the chip down whole at every frame, took 33.5 in the same build."
+2026-11-10,0.5.3,81961258,pictures,A moving thumbnail's share of a core over nothing open,%,20,9,done,"Worked out again only where a frame changed it, 5.6% of this GIF on average; both about."
+2026-11-10,0.5.3,81961258,pictures,A moving thumbnail made for a frame,ms,6.7,0.12,done,In cargo test; the thumbnails are the same to the byte.
+2026-11-10,0.5.3,81961258,pictures,The 360 frames of the GIF decoded once,ms,794,202,done,"The image crate's reader before, GifFrames after, the same to the byte."
+2026-11-10,0.5.3,81961258,pictures,"Any of the GIF's places with the window in the background, CPU",%,11,11,checked,"The picture stops there. 10 to 12 before, 10 to 12 after."
+2026-11-10,0.5.3,81961258,pictures,"A GIF in the file's pane, its frames asked for",,,,done,"It moved only when something else drew the window, while gpui asked for every frame the display has."
+2026-11-12,0.5.3,c781dcb8,pass,"The live composer, custom fonts and code among words, from 81961258",,,,checked,"Debug build, probe copy behind the terminal, a session open and a markdown file of 240 KB (837 lines, three pictures). The rendered editor, the smaller monospace cuts and the font list are the shared crates' now, their rows in the standards' record."
+2026-11-12,0.5.3,c781dcb8,rest,"The window drawn with a session open and nothing moving, draws a second",count,20,0.2,done,"The toggles and the outline's summary asked the window's clock for its phase at every draw. About 20 before, one in five seconds after."
+2026-11-12,0.5.3,c781dcb8,rest,"The composer's caret with another app in front, draws a second",count,2,0,done,"The blink stops in the background, and the composer redraws by itself, so the list and the sidebar stay in their kept views."
+2026-11-13,0.5.4,a068b410,pass,"The composer's marks, links and carets, and folders held at the top of the tree, from c781dcb8",,,,checked,"Stopwatch in a throwaway test, debug, second of two runs, on a Typst file of 900 lines and a text of 240 KB. The editor is the shared crates' now, its rows in the standards' record."
+2026-11-13,0.5.4,a068b410,composer,The composer's spelling sync at a draw,,,,done,"A count of its readings is compared, where its text was joined and copied."
+2026-11-13,0.5.4,a068b410,files,The folders held at the top of the tree,,,,checked,They walk the rows at most five times a draw of the files panel; not timed.
+2026-11-21,0.5.5,b4b4c1ba,pass,"The sidebar as one list of projects, and v0.5.4's reports, from v0.5.4",,,,checked,"Debug build, probe copy of 2,040 sessions in 60 projects, four open and two pinned, settled draws of one run. The rendered editor is the shared crates' now, its rows in the standards' record."
+2026-11-21,0.5.5,b4b4c1ba,sidebar,"The sidebar drawn, 2,040 sessions",ms,5.0,3.55,done,"1.4 ms of it asked whether Collapse All has anything to fold, by a set of every session's project; the computer's own rows are asked now."
+2026-11-21,0.5.5,b4b4c1ba,sidebar,The moves of a pin,,,,checked,"A list of the projects' names and heights kept at each draw, a few dozen short strings; not timed."
+2026-11-21,0.5.5,b4b4c1ba,sidebar,sync_folders asks every session whether it is live at every draw of the window,us,95,,left,"70 to 120 us for 2,040 sessions, none live, debug; 55 us for 1,515 on December 27. Answered as a session's state changes, it would be nothing between."
+2026-11-23,0.5.6,d7d14707,pass,"The sidebar's top line, the history's file names, the files panel's fit and the panels' fades, from b4b4c1ba",,,,checked,"Debug build, probe copy, a commit of 345 files and tables of 61 rows by 6 columns and 41 by 30, pictures with the changes on and off the same to the pixel but for the caret. The editor's tables and the text view are in the standards' record."
+2026-11-23,0.5.6,d7d14707,window,"A panel's edge fade, a frame",us,,0.4,checked,Ten in the window at the most; debug.
+2026-11-23,0.5.6,d7d14707,history,"The history's file rows for a commit of 345 files, a draw",ms,,0.98,checked,"Every row was built, a millisecond; those in sight alone since v0.8.3 (December 24)."
+2026-11-23,0.5.6,d7d14707,history,"The measure that says whether a path is cut, 345 files",us,,59,checked,Part of the rows' 0.98 ms.
+2026-11-23,0.5.6,d7d14707,sidebar,The sidebar's top line,,,,checked,"Its rows changed their air and nothing they compute; read, not timed."
+2026-11-23,0.5.6,d7d14707,window,The rail's pair of pages,,,,checked,"Added after the measuring, and not measured."
+2026-12-04,0.5.7,dac887f2,pass,"The home page round its computer, Pinned and Recent, the sidebar's order, remote sessions and git's stash, from 56ab5b03",,,,checked,"Debug build, probe copy of 2,045 sessions in about 60 projects, settled draws of one run. The opening panel (a folder of 3,000 files) is the shared crates' now, its rows in the standards' record."
+2026-12-04,0.5.7,dac887f2,home,The home page's projects at a draw,us,26,7.7,done,Each folder was looked at on the disk; from memory now.
+2026-12-04,0.5.7,dac887f2,composer,"Whether a remote session's @ names a file, a list of 30,000",us,48,0.04,done,"A set in place of a walk of the list, for each @ of each prompt at every draw; throwaway test."
+2026-12-04,0.5.7,dac887f2,home,The home page drawn,ms,,0.13,checked,"2,045 sessions, debug."
+2026-12-04,0.5.7,dac887f2,sidebar,"The sidebar drawn, 2,045 sessions",ms,,2.4,checked,"1.3 to 1.5 ms of it copied every session into its project's list, which ended in v0.8.3 (December 27)."
+2026-12-04,0.5.7,dac887f2,sidebar,The sidebar's temporary and old projects at a draw,ms,,0.12,checked,Part of the 2.4 ms.
+2026-12-04,0.5.7,dac887f2,sidebar,The sidebar's archived rows at a draw,ms,,0.18,checked,Part of the 2.4 ms.
+2026-12-04,0.5.7,dac887f2,sidebar,A table of projects by name in place of a walk of them,,,,checked,Tried: it made no difference and was not kept.
+2026-12-04,0.6.0,2f10eec3,pass,"A saved computer's kept keys and Trust New Key, from dac887f2",,,,checked,"Stopwatch in a throwaway test (release) and time on the real calls, second of two runs; the states looked at in a probe copy with a wrong key kept."
+2026-12-04,0.6.0,2f10eec3,remote,"Whether a computer's key changed, a way's row at a draw of Connected Devices",us,,0.0019,checked,New in this version; 1.9 ns.
+2026-12-04,0.6.0,2f10eec3,remote,"A removed computer's keys forgotten, or a new key trusted",ms,,10,checked,"New in this version, about, by ssh -G and ssh-keygen -R, off the window's thread."
+2026-12-04,0.6.0,2f10eec3,remote,"Tries at a computer whose key changed, in its first ten minutes",count,9,1,done,"It then went on every two minutes, an ssh process each; now it is disconnected until the key is trusted."
+2026-12-05,0.6.1,8bd67db2,pass,"A connected computer asleep and woken, the home page's tabs, a ! command's output, the Updates notes and a stopped message, from 2f10eec3",,,,checked,"The remote's script by time, twenty runs, second of two; a throwaway test (release) over a transcript of 23,095 rows; the running dev build's processes."
+2026-12-05,0.6.1,8bd67db2,remote,"The watch on a connected Mac plugged in, CPU each second",ms,18,4.8,done,"pmset alone, the lid asked only on battery, where pmset, head and a search of the IO registry ran."
+2026-12-05,0.6.1,8bd67db2,remote,"The watch on a connected Mac on its battery, CPU each second",ms,18,13,done,No head.
+2026-12-05,0.6.1,8bd67db2,remote,"A link resting, times it wakes a second",count,4,1,done,"It wakes for this Mac's own sleep; a poke is seen at once, where it came up to 250 ms late."
+2026-12-05,0.6.1,8bd67db2,transcript,"The prompts taken back, looked for at each read, 23,095 rows",ms,7.9,5.9,done,"Each prompt's rows are walked only until the agent's first; 14 rows found before, 19 after."
+2026-12-05,0.6.1,8bd67db2,remote,"The local network's browser, CPU in nearly three hours",s,,0.04,checked,One dns-sd for the app.
+2026-12-05,0.6.1,8bd67db2,remote,"The local network's browser, memory",MB,,1.4,checked,One dns-sd for the app.
+2026-12-05,0.6.1,8bd67db2,remote,A knock on a computer asleep,,,,checked,A connection tried every five seconds and its address kept ten minutes; not timed.
+2026-12-05,0.6.1,8bd67db2,remote,A Mac's dark wake,,,,checked,"One short ssh a knock for a minute at the most, which is what says its lid opened; not timed."
+2026-12-05,0.6.1,8bd67db2,transcript,"A Claude Code session of 23,095 rows built whole at a write",ms,,55,checked,Off the window's thread; built on as it grows since v0.8.3 (December 27).
+2026-12-05,0.6.1,8bd67db2,transcript,The window's stop check,,,,checked,"Returns at once unless a stop or a message sent from here waits, and reads the screen only then; read, not timed."
+2026-12-05,0.6.1,8bd67db2,home,The home page's tabs and the sidebar's Asleep line,,,,checked,"From memory; read, not timed."
+2026-12-05,0.6.1,8bd67db2,terminal,A ! command's screen,,,,checked,"Read only while one runs; read in the code, not timed."
+2026-12-09,0.6.2,5d5b36b7,pass,"The data folder at ~/.alkaline/emaki, the status line beside it, a moved session's index and the Updates note, from 8bd67db2",,,,checked,"Throwaway test (release), 2,045 made-up sessions, three builds in turn, medians of five. Five other passes were building at the time, so the ratios are what to read."
+2026-12-09,0.6.2,5d5b36b7,launch,paths::root's first call with no data folder and none to move,ms,29,0.012,done,pgrep looked for another Emaki; now only when there is a folder to move. Seven fresh processes.
+2026-12-09,0.6.2,5d5b36b7,home,"Whether 2,045 sessions' folders are in a data folder from before",us,470,9.4,done,"At each draw of the home page, and at each scan. Two strings cut at a separator, where Path::starts_with ran on two folders; 3.7 us in v0.6.1, with one folder and a string."
+2026-12-09,0.6.2,5d5b36b7,search,"The search index's check of 2,045 sessions at a sync",ms,4.5,2.5,done,"The statement is kept and the path compared in place; 4.0 ms in v0.6.1, without the path."
+2026-12-09,0.6.2,5d5b36b7,status line,The status line's script finding its data folder,ms,3.2,0.07,done,"From $0 with no process, where dirname and two subshells ran at every refresh; 0.04 ms in v0.6.1."
+2026-12-09,0.6.2,5d5b36b7,status line,The status line's whole script,ms,116.5,116.5,checked,"41 runs a version in turn, under a load of 30 to 57 on 14 cores. 112 to 121 before, 112 to 121 after."
+2026-12-09,0.6.2,5d5b36b7,settings,"The Updates note's fade out, as much of it as was seen",ms,380,400,done,"Timed from the frame that starts it: a 6 s timer woke 17 ms late and the fade was cut to 24 frames, and one of 6.4 s woke 433 ms late; now 25 frames, the whole of it."
+2026-12-09,0.6.2,5d5b36b7,launch,paths::root after its first call,us,,0.046,checked,"46 ns, most of it the read of EMAKI_HOME; 104 ns in v0.6.1, which built the name at each call."
+2026-12-09,0.6.2,5d5b36b7,launch,paths::root's first call with a folder to move and another Emaki running,ms,,26,checked,"pgrep, once a run and only until the move is made."
+2026-12-09,0.6.2,5d5b36b7,launch,legacy_roots,us,,0.18,checked,"Built once a draw of the home page and the panel, once a scan, and at each attached file's path."
+2026-12-09,0.6.2,5d5b36b7,settings,The Updates note's timers,,,,checked,"One as it is first drawn and one as it starts to fade, while About shows; a download's progress has none. Read, not timed."
+2026-12-09,0.6.2,5d5b36b7,settings,The daily check for a release,,,,checked,"It sets its time before it asks, so one that fails waits a day; read, not timed."
+2026-12-09,0.6.2,5d5b36b7,remote,Connection failed and the connect note,,,,checked,"One animation each over their whole time, and a timer that only clears what is no longer seen; read, not timed."
+2026-12-09,0.6.2,5d5b36b7,remote,A remote's sessions checked for Emaki's own folders,,,,checked,"Two substring searches each at a scan; read, not timed."
+2026-12-10,0.6.2,e9281ce2,pass,"Every motion over something with an id, on the clock in place of with_animation, from d399ac9",,,,checked,"Nothing found to change: next_frame asks only while a value from the clock runs, and at rest a plain box does less than the animation element, which looked its state up every frame. Each motion asked for one burst in a probe copy."
+2026-12-10,0.6.2,e9281ce2,motion,Frames a fold asks for,count,,12,checked,"Over 207 ms, then none until the next."
+2026-12-10,0.6.2,e9281ce2,motion,Frames a tab's width or first read asks for,count,,28,checked,"Over 215 ms, then none until the next."
+2026-12-10,0.6.2,e9281ce2,motion,Frames a menu asks for,count,,9,checked,"Over 131 ms; its going asks for its own now, where nothing did before the timer at its end."
+2026-12-10,0.6.2,e9281ce2,motion,The find panel's frames,,,,checked,"Only while it closes or its replace row turns, bounded by SEARCH_ANIM; read, not counted."
+2026-12-11,0.7.0,3ded47b8,pass,"The Antigravity CLI, Codex as its own CLI, the question card, notices, the Credentials drawer and the Agents dot, from e9281ce2",,,,checked,"Throwaway test (release) over recorded screens and 211 sessions with the archive, three runs; probe copy (debug). The grid and the file's copy button are the shared crates' now, in the standards' record."
+2026-12-11,0.7.0,3ded47b8,scan,"Codex's sessions listed at a scan, 40 of them",ms,7.1,0.33,done,"Kept by path until the rollout, a subagent's or the name changes, where every rollout was read whole and built."
+2026-12-11,0.7.0,3ded47b8,scan,"The Antigravity CLI's sessions listed at a scan, 9 of them",ms,0.96,0.08,done,"Kept until the transcript, its summary or whether a CLI runs changes, where each was read whole and built."
+2026-12-11,0.7.0,3ded47b8,scan,"Every agent's sessions with the archive at a scan, 211 of them",ms,12.4,4.5,done,
+2026-12-11,0.7.0,3ded47b8,terminal,"Codex's state read off its screen, a look",us,,33,checked,Most of it the check for a panel over the input; release. 22 to 44.
+2026-12-11,0.7.0,3ded47b8,terminal,"The Antigravity CLI's state read off its screen, a look",us,,34,checked,Most of it the check for a panel over the input; release.
+2026-12-11,0.7.0,3ded47b8,terminal,"The notes, the warning and the model read off a screen",us,,5.25,checked,Each; release. 0.5 to 10.
+2026-12-11,0.7.0,3ded47b8,scan,A new Codex session's id looked for in its folders,us,,71,checked,Until the agent names one (cli::found_session); release.
+2026-12-11,0.7.0,3ded47b8,scan,A new Antigravity session's id looked for in its folders,us,,33,checked,Until the agent names one (cli::found_session); release.
+2026-12-11,0.7.0,3ded47b8,sidebar,"The sidebar's live sessions put first in each project, a draw",us,,23,checked,Debug.
+2026-12-11,0.7.0,3ded47b8,agents,agy usage and agy models,,,,checked,"The first at most every five minutes while an Antigravity session shows, the second once a probe of a connected computer; read, not timed."
+2026-12-11,0.7.0,3ded47b8,agents,The agents' releases,,,,checked,"Asked once a day; read, not timed."
+2026-12-11,0.7.0,3ded47b8,composer,The two inputs synced,,,,checked,"Only at a layout switch; read, not timed."
+2026-12-11,0.7.0,3ded47b8,agents,The Credentials drawer and the Agents dot,,,,checked,"On the clock only while they change; read, not timed."
+2026-12-13,0.8.0,627ca5ff,pass,"Pi and the agents built on it, shell commands kept, Emaki as a panel in another app, and Chinese and Japanese words, from 2354acb",,,,checked,"Throwaway tests (release), medians of five or seven, 40 made-up Pi sessions of 200 lines and eight agents; probe copy (debug). The opening panel, the editor and the checker are in the standards' record."
+2026-12-13,0.8.0,627ca5ff,scan,"Pi's sessions listed at a scan, no turn open",ms,47,0.7,done,"pgrep was started for each harness at nearly every scan, for an answer only an open turn uses. 0.3 to 1.1 after."
+2026-12-13,0.8.0,627ca5ff,agents,"A built agent's page at a draw, what its folder has",,,,done,"From memory; it took 43 us, four folders and two files read. The time after was not taken."
+2026-12-13,0.8.0,627ca5ff,agents,"Pi's page at a draw, whether the skill is there",,,,done,"From memory; it took 2.9 us, three looks at the disk. The time after was not taken."
+2026-12-13,0.8.0,627ca5ff,agents,The folders of eight agents looked at in a scan,ms,0.20,0.47,checked,"More than before, with what each has read there and off the window's thread."
+2026-12-13,0.8.0,627ca5ff,agents,"The color of an added agent's mark, a row a draw",us,0.74,0.02,done,The list of agents was copied to find one.
+2026-12-13,0.8.0,627ca5ff,agents,"The name of an added agent, a row a draw",us,,0.04,checked,Found in the list without a copy of it.
+2026-12-13,0.8.0,627ca5ff,rest,"Whole draws in five seconds on the home, agents, built agent's and guide pages",count,,2,checked,"At most, with the empty sidebar's scroll; debug."
+2026-12-13,0.8.0,627ca5ff,agents,The guide written from its template at a draw of its page,us,,6,checked,
+2026-12-13,0.8.0,627ca5ff,agents,Every agent's adapter made at a scan,ms,,0.03,checked,
+2026-12-13,0.8.0,627ca5ff,terminal,The terminal card's screen,,,,checked,"Read a second time at a draw to place what is typed; read in the code, not timed."
+2026-12-13,0.8.0,627ca5ff,terminal,A shell command's output,,,,checked,"Read off the screen only while one runs; read in the code, not timed."
+2026-12-13,0.8.0,627ca5ff,window,A panel beside another app,,,,checked,"Asks for frames only until it is first drawn, and stops its clock while put away; read, not timed."
+2026-12-15,0.8.1,bb8e0815,pass,"A monitor past its time, a session handed between two Emaki windows, the input method's candidates and a Pi agent's page, from 627ca5f",,,,checked,"Stopwatch in throwaway tests (release), 30 and 200,000 runs after three to warm; the rest looked at in a probe copy."
+2026-12-15,0.8.1,bb8e0815,scan,"What started a Claude Code not ours, a process every ten seconds",ms,1.55,0.0004,done,"The kernel is asked, 0.4 us, where ps was started; 2.5 ms with the second ps the handover first had. 1.4 to 1.7 before."
+2026-12-15,0.8.1,bb8e0815,transcript,"Whether another Emaki has the session, at a draw that asks",us,0.154,0.015,done,"Three fields read in place, where the registry's record was copied under a lock."
+2026-12-15,0.8.1,bb8e0815,sidebar,runs_still,,,,checked,"It parses a time for each thing left running at each draw of a session's row, as the code before it did; read, not timed."
+2026-12-15,0.8.1,bb8e0815,composer,The candidates' place by a caret out of sight,,,,checked,"Worked out at each question of the input method, a few a key; read, not timed."
+2026-12-17,0.8.2,da665236,pass,"Pull All Repos, the system's file panel, an open file kept on its place and the dropdowns, from bb8e081",,,,checked,"Stopwatches in a probe copy (debug) over 98 sessions in 16 repositories. The opening panel's three views and the toolkit's scroll bar are the shared crates', in the standards' record."
+2026-12-17,0.8.2,da665236,git,"The repositories Pull All Repos is for, after a scan",ms,2.95,0.42,done,"The median of 0.14 to 1.0. One walk, a name made once a folder, where every session was walked for every project. 1.7 to 4.2 before."
+2026-12-17,0.8.2,da665236,git,"Pull All's look at the window's tick, a second",us,,10,checked,With nothing to ask.
+2026-12-17,0.8.2,da665236,git,The pull mark of 16 project rows at a draw,us,,1.5,checked,
+2026-12-17,0.8.2,da665236,git,The check of a repository against its remote,,,,checked,"git ls-remote off the main thread, four at a time, at launch, every 15 minutes, back in the window after five and for a new folder; read, not timed."
+2026-12-17,0.8.2,da665236,files,An open file kept for 15 minutes away,,,,checked,"Memory held for that while, by design, and its place after; read, not measured."
+2026-12-24,0.8.3,321cda93,pass,"What a window takes at rest and with many of anything, over the whole app",,,,checked,"Not all that was new since v0.8.2. Probe copy (debug), Window::draw with the pointer moved, CPU over seven seconds, a session at work in the sidebar; 8,000 new files, 2,000 branches, 1,500 sessions. The clock is the engine's (UPSTREAM 16 and 17)."
+2026-12-24,0.8.3,321cda93,history,"The history on a commit of 4,920 files, a frame",ms,190,12,done,Every row was built and every path measured; those in sight now.
+2026-12-24,0.8.3,321cda93,history,"The history on a commit of 4,920 files, nobody touching it, CPU",%,81,7,done,The clock drew the window whole for a mark that turns; what moves is a live now.
+2026-12-24,0.8.3,321cda93,history,"The list of 2,000 branches, a frame",ms,56,12.5,done,
+2026-12-24,0.8.3,321cda93,sessions,"The sessions' page with 1,500 of one project open, a frame",ms,79,9,done,
+2026-12-24,0.8.3,321cda93,files,"The tree with a folder of its most open, a frame",ms,21,10.6,done,
+2026-12-24,0.8.3,321cda93,changes,"The comparison of 8,000 files, a frame",ms,16,12,done,
+2026-12-24,0.8.3,321cda93,window,"The same window with nothing over it, a frame",ms,10.5,10,done,
+2026-12-24,0.8.3,321cda93,rest,"One agent at work, an empty session showing, CPU",%,13.4,6.15,done,A step of the clock draws the mark alone; the 6% is the GPU's part of it. 6.0 to 6.3 after.
+2026-12-24,0.8.3,321cda93,rest,"Whole draws a second with an agent at work, nobody touching it",count,30,0.2,done,About 30 before. 0 to 0.4 after.
+2026-12-24,0.8.3,321cda93,rest,"Whole draws a second for a caret, nobody touching it",count,2,0.2,done,"Every caret is a live: a page's, a slide's, a cell's, the raw editor's, a field's and the terminal's. 0 to 0.4 after."
+2026-12-24,0.8.3,321cda93,rest,"At rest with the keyboard in each kind of field, CPU",%,,1.35,checked,0.7 to 2.
+2026-12-24,0.8.3,321cda93,changes,"Discarding 4,000 files",s,,2.5,done,"Asked by path all at once, where each file took four git processes and was compared with every changed one; not timed before."
+2026-12-24,0.8.3,321cda93,terminal,"A terminal shown, looked at",,,,done,"It tells of a change, where it was looked at every 33 ms, and one whose program had ended had the window drawn as often."
+2026-12-24,0.8.3,321cda93,scan,ui.json written at a scan,,,,done,"write_json writes only what differs; the same words were written, and waited for, on the main thread at every scan with something new."
+2026-12-24,0.8.3,321cda93,scan,Questions to the disk of each transcript at a scan,count,3,1,done,
+2026-12-24,0.8.3,321cda93,window,"A frame through every page, panel, list, menu and section, hovered and pressed",ms,,11.5,checked,"Some 250 steps in a wide and a narrow window, 4,000 files in the tree and 3,000 changed: in the middle, and 46 ms at the most. 4 to 19."
+2026-12-24,0.8.3,321cda93,scan,"The scan every four seconds with 1,500 sessions, CPU",%,,1.85,checked,Every twenty seconds at rest since December 27. 1.4 to 2.3.
+2026-12-24,0.8.3,95fe662c,pass,"The agents' readers, the scanner, the search index, the session showing and the files panel's look at disk and git, from 11feb04",,,,checked,"Throwaway test (release) over a session of 685 MB and 35,884 rows and an index of 970 MB; probe copy (debug) with a row written a second. The file crates, typed in with long files, are in the standards' record."
+2026-12-24,0.8.3,95fe662c,transcript,"A session of 35,884 rows showing, a row written a second, CPU",%,48.9,18.9,done,
+2026-12-24,0.8.3,95fe662c,transcript,"A session of 35,884 rows showing, a row written a second, memory",MB,1814,1027,done,
+2026-12-24,0.8.3,95fe662c,transcript,"A session of 35,884 rows built again at a write",ms,316,135,done,"Every subagent's file was read at each write (40%), and a row's text copied and its keys hashed (a quarter). Release."
+2026-12-24,0.8.3,95fe662c,scan,"The scan's look at a session of 35,884 rows after a write",ms,28,4,done,"The rows of background work and those at both ends were copied, some of them twice. Release. 3 to 5 after."
+2026-12-24,0.8.3,95fe662c,search,"A session of 35,884 rows indexed again, its rows written",s,1.7,0.07,done,"A write touches what differs; docs has no index by session, so each delete read all of it. Release. 0.8 to 2.6 before."
+2026-12-24,0.8.3,95fe662c,transcript,"A session of 35,884 rows read whole",ms,494,364,done,Release.
+2026-12-24,0.8.3,95fe662c,files,"Git processes every two seconds, the files panel at rest beside a repository",count,15,0,done,"Some fifteen, 145 ms of them, asked by the clock; now the folder is followed, with one look a minute."
+2026-12-24,0.8.3,95fe662c,scan,Which files a new session's CLI has open,,,,done,"The kernel is asked and no process started; lsof took 47 ms, on the window's thread too. The time after was not taken."
+2026-12-24,0.8.3,95fe662c,transcript,231 sessions built by the code before and after,,,,checked,The same bytes.
+2026-12-24,0.8.3,95fe662c,search,"An index grown, changed, cut and written by an older Emaki in between",,,,checked,The same as one made whole.
+2026-12-24,0.8.3,95fe662c,pass,Windows and Linux were never measured,,,,left,The files panel still asks by the clock there; said again on December 27.
+2026-12-27,0.8.3,3a12b3ea,pass,"The session showing built on as it grows, the notices, what is told while away, exports and remote edits, from 95fe662",,,,checked,"Debug builds in turn, three runs each: 1,515 made-up sessions, one of 40,037 rows and 774 rounds, one turn of 3,370 rows, 5,000 changed files; an answer is a hundred rows, one a tenth of a second. The file crates were not looked into."
+2026-12-27,0.8.3,3a12b3ea,transcript,"A frame of one turn of 3,370 rows, all of it asked again",ms,45,3.45,done,"A round was one item of the list, laid out whole at every frame; only the pieces near the view are now (stretch.rs). 3.3 to 3.6 after."
+2026-12-27,0.8.3,3a12b3ea,transcript,"The longest frame of one turn of 3,370 rows",ms,118,3.9,done,"113 to 123 before, 3.7 to 4.1 after."
+2026-12-27,0.8.3,3a12b3ea,transcript,"A step of a scroll in one turn of 3,370 rows",ms,,2.45,done,As long as a frame before: 200 steps were not done in six seconds. 2.3 to 2.6.
+2026-12-27,0.8.3,3a12b3ea,transcript,"The longest step of a scroll in one turn of 3,370 rows",ms,,7.45,done,Not timed before. 7.1 to 7.8.
+2026-12-27,0.8.3,3a12b3ea,transcript,"An answer coming into one turn of 3,370 rows, the window's thread",s,11.7,1.2,done,Over the twelve seconds round it; always behind before. 1.1 to 1.3 after.
+2026-12-27,0.8.3,3a12b3ea,transcript,"An answer coming into a session of 40,037 rows, all threads",s,9.1,1.2,done,"Over the twelve seconds round it. 8.7 to 9.5 before, 1.0 to 1.4 after."
+2026-12-27,0.8.3,3a12b3ea,transcript,"A session of 40,037 rows as it is after a write",ms,207.5,1,done,"Under 1 after: a conversation is built on (build/grow.rs), and rounds that did not change are shared. 200 to 215 before."
+2026-12-27,0.8.3,3a12b3ea,transcript,"A session of 40,037 rows after a write, the window's thread",ms,6,0,done,
+2026-12-27,0.8.3,3a12b3ea,transcript,"A frame of a session of 40,037 rows, all of it asked again",ms,5.6,3.25,done,3.2 to 3.3 after.
+2026-12-27,0.8.3,3a12b3ea,transcript,"A step of a scroll in a session of 40,037 rows",ms,3.4,2.55,done,"3.3 to 3.5 before, 2.5 to 2.6 after."
+2026-12-27,0.8.3,3a12b3ea,composer,"A key in the composer, drawn",ms,1.95,1.2,done,1.9 to 2.0 before.
+2026-12-27,0.8.3,3a12b3ea,composer,"The first letter, which starts the agent",ms,35,7.5,done,"The agent's terminal is started ahead on a thread of its own. 30 to 40 before, 6 to 9 after."
+2026-12-27,0.8.3,3a12b3ea,transcript,"Opening a session of 40,037 rows",ms,485,250,done,"The file is parsed by several threads, sixteen megabytes at a time, and the subagents' files side by side. 470 to 500 before, 240 to 260 after."
+2026-12-27,0.8.3,3a12b3ea,transcript,"Opening a session of 3,000 rows",ms,29.5,17.5,done,"24 to 35 before, 16 to 19 after."
+2026-12-27,0.8.3,3a12b3ea,launch,"The start, to a session showing",ms,1620,947,done,"Five each, 1,554 to 1,682 before and 882 to 955 after. The sessions' two ends are read side by side, and an archive's copy of one its agent still has is left out."
+2026-12-27,0.8.3,3a12b3ea,transcript,"The find bar's text of a session of 40,037 rows at a write, the window's thread",ms,210,0.2,done,"As it opens, too, it took 210 and is off that thread now."
+2026-12-27,0.8.3,3a12b3ea,outline,"The outline's entries at a write, a session of 40,037 rows",ms,24,0.8,done,"6 ms once, as it is first made."
+2026-12-27,0.8.3,3a12b3ea,rest,"A session of 40,037 rows showing at rest, CPU",%,1.15,0.2,done,
+2026-12-27,0.8.3,3a12b3ea,rest,"A session of 40,037 rows showing at rest, memory",MB,895,286,done,Its rows were held; what it was built from is let go. 272 to 300 after.
+2026-12-27,0.8.3,3a12b3ea,rest,"Eight tabs, an agent behind one saying nothing, CPU",%,0.8,0.2,done,
+2026-12-27,0.8.3,3a12b3ea,rest,"A repository's 5,000 changes showing, CPU",%,1.0,0.3,done,No process started and nothing written.
+2026-12-27,0.8.3,3a12b3ea,memory,"Ten more sessions opened, and back on the long one",MB,819,518,done,
+2026-12-27,0.8.3,3a12b3ea,memory,"Ten more sessions opened, half a minute later",MB,655,405,done,
+2026-12-27,0.8.3,3a12b3ea,scan,Seconds between two lists of all the sessions at rest,s,4,20,done,"After a write only that session is read, and the window is told nothing when nothing changed."
+2026-12-27,0.8.3,3a12b3ea,window,The session showing looked for at a draw,,,,done,"By is_key, where every session's key was written out some twenty times a draw."
+2026-12-27,0.8.3,3a12b3ea,terminal,The hidden terminal's screen at a draw,,,,done,It was read twice for a model that Claude Code's does not name.
+2026-12-27,0.8.3,3a12b3ea,sidebar,The sessions the sidebar groups at a draw,,,,done,"Borrowed, and a folder asked once for its project, where every session was copied and asked."
+2026-12-27,0.8.3,3a12b3ea,window,"What the window remembers, the limits and the names given, written",,,,done,"Off the window's thread (later.rs), which wrote them and waited."
+2026-12-27,0.8.3,3a12b3ea,transcript,"Sessions built whole and in steps, by the code before and after",,,,checked,"59 sets of rows of the core's tests and 900 files put together at random from them: the same bytes, and the same at each step for the 59, 400 of the files and thirteen long sessions."
+2026-12-27,0.8.3,3a12b3ea,transcript,"Pictures of the long session and the long turn, before and after",,,,checked,"At the end, in the middle and back: the same to the pixel."
+2026-12-27,0.8.3,3a12b3ea,rest,"tell_away and the Dock's number, each second",,,,checked,Not to be seen in a sample.
+2026-12-27,0.8.3,3a12b3ea,composer,The foot's pills,,,,checked,Measured and left; no number was written down.
+2026-12-27,0.8.3,3a12b3ea,search,The search,,,,checked,Its code did not change.
+2026-12-27,0.8.3,3a12b3ea,git,"Git at a write in a repository of 5,000 changes",ms,,90,checked,A process of its own.
+2026-12-27,0.8.3,3a12b3ea,launch,The shaders compiled at a build's first launch,,,,checked,The system keeps them after; no number was written down.
+2026-12-27,0.8.3,3a12b3ea,build,The release binary,MB,263,252,checked,v0.8.3 as it was released is the one before.
+2026-12-27,0.8.3,3a12b3ea,transcript,A long round is measured whole the first time it is drawn and at a change of width,ms,100,,left,"A turn of 3,370 rows, debug; some 18 ms for a round of forty steps scrolled to."
+2026-12-27,0.8.3,3a12b3ea,transcript,A round is drawn whole at each frame while words are chosen in it,,,,left,Debug; as every frame of it was before stretch.rs.
+2026-12-27,0.8.3,3a12b3ea,transcript,"Codex's, Pi's and the Antigravity CLI's sessions are read whole at each write",,,,left,Only Claude Code's is built on as it grows (build/grow.rs); still so by the code on December 29.
+2026-12-27,0.8.4,4be8e564,pass,"The foot and narrow rows of a file in the files panel, and the look for computers nearby, from 3a12b3ea",,,,checked,"The foot and the rows are the shared crates', timed in Sekai, and their numbers are in the standards' record."
+2026-12-27,0.8.4,4be8e564,files,Which of the card's corners the file's pane reaches,,,,checked,Three flags read at a draw; not timed.
+2026-12-27,0.8.4,4be8e564,remote,The look for computers nearby,,,,checked,It ends with Emaki; the shell beside it waits on its input and does nothing else.
+2026-12-28,0.8.4,f5c14ac6,pass,"Names written where they stand, the account's limits, pages and players under the window's drawing, from 4be8e564",,,,checked,"The shared crates and the engine were timed in Sekai, and their numbers are in the standards' record: a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest."
+2026-12-28,0.8.4,f5c14ac6,status line,The status line's script at a redraw,ms,54,55,checked,"Fifteen runs each, turn about."
+2026-12-28,0.8.4,f5c14ac6,agents,The account asked for its limits,s,,0.6,checked,"One short run of Claude Code with no model called, only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes."
+2026-12-28,0.8.4,f5c14ac6,files,A video or a page under the window's drawing,,,,checked,"Let go of with its file, as before."
+2026-12-28,0.8.4,72578962,pass,"The settings on settings-panel, and a box that cuts what it holds to its curves, from f5c14ac6",,,,checked,"The engine (scene_mask.rs) and the shared crates were timed in Sekai, three builds turn about: no frame is longer. Their numbers are in the standards' record."
+2026-12-28,0.8.4,72578962,settings,"The settings open on the page with the panels' picture, CPU in ten seconds",s,,0.03,checked,No gpui: waste.
+2026-12-29,0.8.4,5219cace,pass,"The tokens' index, the Usage page, the agents' marks, the CLI screens' readers and the openers, from 72578962",,,,checked,"Made-up home, debug builds turn about: 5,701 sessions in 300 projects, 700 of them Codex's, one of 219 MB with 300 subagents. Before is the pass's start; v0.8.4 without tokens is in the notes. The engine's part is in the standards' record."
+2026-12-29,0.8.4,5219cace,tokens,The first count of all sessions,s,9.3,0.6,done,"256 files are written at a time, where each was a transaction. 9.2 to 9.4 before."
+2026-12-29,0.8.4,5219cace,tokens,"The first count of all sessions, written",MB,330,29,done,
+2026-12-29,0.8.4,5219cace,tokens,"The tokens' index, a look with nothing new",ms,4.2,0.3,done,"A size and a time in memory for each session, where the disk was asked about each at every row."
+2026-12-29,0.8.4,5219cace,tokens,"The long session grown by a reply, counted",ms,17,2.1,done,20 KB were written each time; it is counted in memory now and written with the rest every half minute.
+2026-12-29,0.8.4,5219cace,tokens,"One Codex session written to, counted",ms,25,0.8,done,Codex's folders were walked whole for a subagent's rollout; they are listed again when their time changes.
+2026-12-29,0.8.4,5219cace,tokens,"A second launch, the count read",ms,248,32,done,30 to 34 after.
+2026-12-29,0.8.4,5219cace,tokens,"The sums of everything, all time",ms,7.6,2.4,done,
+2026-12-29,0.8.4,5219cace,search,"The search index's look with nothing new, 5,701 sessions",ms,12.4,0.3,done,"It holds which are indexed as they are, and asked its database about each before."
+2026-12-29,0.8.4,5219cace,window,"A draw with a session showing, 5,701 sessions",ms,13.3,12.5,checked,13.6 without tokens. 12.3 to 14.3 before.
+2026-12-29,0.8.4,5219cace,sessions,"A draw of All Sessions, 5,701 in 300 projects",ms,29.85,19.5,done,"30.6 without tokens. Every session was copied, each folder asked of the disk and every project built. 27.8 to 31.9 before, 18.5 to 20.5 after."
+2026-12-29,0.8.4,5219cace,tokens,"A draw of the Usage page, everything",ms,80.5,12.5,done,"Each session was looked for among all of them and every project drawn; worked out as it changes now. 74 to 87 before, 12 to 13 after."
+2026-12-29,0.8.4,5219cace,tokens,"A draw of the Usage page, a folder",ms,30.5,13.5,done,28 to 33 before.
+2026-12-29,0.8.4,5219cace,transcript,"The long session written to each second, its conversation showing, CPU",%,13.5,8.1,done,Half a minute; 15.4 without tokens.
+2026-12-29,0.8.4,5219cace,transcript,"The long session written to each second, its conversation showing, written",KB,876,216,done,In half a minute.
+2026-12-29,0.8.4,5219cace,tokens,"The long session written to each second, the Usage page showing, CPU",%,28.8,9.0,done,Half a minute.
+2026-12-29,0.8.4,5219cace,rest,"Nothing going on, CPU",%,1.00,1.02,checked,0.95 without tokens; no draw and no process under Emaki in all three.
+2026-12-29,0.8.4,5219cace,rest,"Nothing going on, wakeups a second",count,6,6,checked,The same in all three builds.
+2026-12-29,0.8.4,5219cace,memory,"The counting alone, memory",MB,256,259,checked,
+2026-12-29,0.8.4,5219cace,memory,"The whole app, memory",MB,316,422,checked,"407 without tokens; read once a build, too few times to say anything of."
+2026-12-29,0.8.4,5219cace,tokens,The person's own transcripts counted by both builds,,,,checked,"The same tokens and dollars, session by session."
+2026-12-29,0.8.4,5219cace,window,A tab's right-click menu,,,,done,Made at the press; at every draw it read config.json and looked for Claude Code on the disk.
+2026-12-29,0.8.4,5219cace,sessions,"paths::is_temp_dir, asked of every session at a draw",,,,done,It copies nothing now.
+2026-12-29,0.8.4,5219cace,settings,Whether the Writing section's agent is ready,,,,done,"One found ready is asked again after a minute (suggest_look_again), where its program was started each time the window came to the front; read in the code, not timed."
+2026-12-29,0.8.4,5219cace,terminal,"Codex's screen read, a look",ms,0.09,0.12,checked,Once a second.
+2026-12-29,0.8.4,5219cace,terminal,"Claude Code's screen read, a look",ms,,0.05,checked,Once a second.
+2026-12-29,0.8.4,5219cace,composer,The figure under the composer,,,,checked,A sum of a session's few lines; not said to be timed.
+2026-12-29,0.8.4,5219cace,agents,The agents' marks,,,,checked,"A color each; read, not timed."
+2026-12-29,0.8.4,5219cace,transcript,The ends of a subagent in build.rs,,,,checked,"Kept only as one is told; read, not timed."
+2026-12-29,0.8.4,5219cace,agents,The Antigravity CLI's process,,,,checked,"Let go of after three minutes at rest, as the others are; read, not timed."
+2026-12-29,0.8.4,5219cace,window,The openers as buttons beside the handles,,,,checked,"Read, not timed."
+2026-12-29,0.8.4,5219cace,scan,The archive's state.json written whole at a copy,MB,,1.3,checked,A session at work has one in five minutes.
+2026-12-29,0.8.4,5219cace,sidebar,The sidebar builds every project at each draw of its own,,,,left,"300 in the made-up home, 18 of them in sight; not timed by itself."

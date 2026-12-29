@@ -11,7 +11,7 @@
 pub(crate) use file_view::widgets::{kbd_hint, key_cap_sized, key_text, next_frame, run, tip};
 use cursors::{Cursor, Pointer as _};
 use file_view::widgets::{key_cap, key_pieces, key_sign, KeyPiece};
-use file_view::widgets::{hover_layer, lit, lively, mix, turned, Glide, Lights as _};
+use file_view::widgets::{anchor, hover_layer, lit, lively, mix, told, turned, Glide, Lights as _};
 use crate::look::{ink, light, over, toward, under};
 use crate::fonts::Faced as _;
 use std::collections::{HashMap, HashSet};
@@ -85,12 +85,24 @@ const SIDEBAR_GRIP: Pixels = px(8.);
 #[derive(Clone)]
 pub(crate) struct Menu {
     at: Point<Pixels>,
+    /// What keeps it by the button it dropped from, wherever that goes; one
+    /// at the pointer goes as the window changes size.
+    hung: Hung,
     items: Vec<(&'static str, MenuDo)>,
     /// When it was first drawn, shared by its copies: its coming is drawn
     /// off this, from the frame it first shows.
     born: Rc<std::cell::Cell<Option<Instant>>>,
     /// Opened in the settings window, and drawn there.
     in_settings: bool,
+}
+
+/// Where a card a button opens stands: where the press was, the button as it
+/// was then, and what keeps the card by it, wherever it goes (`gpui::Hung`).
+#[derive(Clone)]
+pub(crate) struct Dropped {
+    pub(crate) at: Point<Pixels>,
+    pub(crate) by: Bounds<Pixels>,
+    pub(crate) hung: Hung,
 }
 
 /// A picture to put on the clipboard: a file, or the bytes read back out
@@ -1918,7 +1930,8 @@ pub struct Workbench {
     /// under the composer was last drawn.
     usage: usage_page::UsageView,
     usage_card: Option<usage_page::UsageCard>,
-    usage_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Where each button that opens a card is drawn (`widgets::anchor`).
+    pub(crate) drops: file_view::widgets::Anchors,
     /// The sessions the counts were last added up over, as one number.
     usage_of: u64,
     /// What is known of the sidebar's repositories, for Pull All Repos
@@ -3211,11 +3224,11 @@ pub struct Workbench {
     /// The rename field is asking for a file's name, not a session's.
     pub(crate) file_prompt: Option<crate::panels::FilePrompt>,
     /// The list of branches, open under where its button was clicked.
-    pub(crate) branch_menu: Option<Point<Pixels>>,
+    pub(crate) branch_menu: Option<Dropped>,
     /// Where the list of a folder's checkouts was opened, while it is;
     /// its scroller; and a checkout a probe step chose, taken up where
     /// there is a window.
-    pub(crate) repo_menu: Option<Point<Pixels>>,
+    pub(crate) repo_menu: Option<Dropped>,
     pub(crate) repo_scroll: ScrollHandle,
     pub(crate) repo_probe: Option<PathBuf>,
     pub(crate) branch_input: Entity<InputState>,
@@ -5628,7 +5641,7 @@ impl Workbench {
             page_last: if page.has_tab() { page } else { Page::Sessions },
             usage: Default::default(),
             usage_card: None,
-            usage_at: Default::default(),
+            drops: Default::default(),
             usage_of: 0,
             page_swap: None,
             last_session: None,
@@ -10029,7 +10042,7 @@ impl Workbench {
                 swallow_click(window, cx);
                 this.pick_toggle(what, cx);
             })))
-            .child(self.pick_mark(what, cx))
+            .child(self.pick_mark(what))
             .into_any_element()
     }
 
@@ -10058,47 +10071,34 @@ impl Workbench {
                 swallow_click(window, cx);
                 this.pick_toggle_in(what, true, cx);
             })))
-            .child(self.pick_mark_in(what, true, cx))
+            .child(self.pick_mark_in(what, true))
             .into_any_element()
     }
 
-    /// Laid over whatever opens a list, it keeps where that is drawn.
-    fn pick_mark(&self, what: PickFor, cx: &Context<Self>) -> impl IntoElement {
-        self.pick_mark_in(what, false, cx)
+    /// Laid over whatever opens a list, it keeps where that is drawn, and
+    /// has the mark the list hangs from.
+    fn pick_mark(&self, what: PickFor) -> impl IntoElement {
+        self.pick_mark_in(what, false)
     }
 
     /// `pick_mark` for a field in the settings window (`in_settings`),
     /// whose bounds are that window's.
-    fn pick_mark_in(&self, what: PickFor, in_settings: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn pick_mark_in(&self, what: PickFor, in_settings: bool) -> impl IntoElement {
         let at = self.pill_at.clone();
-        let entity = cx.entity().downgrade();
         div()
             .absolute()
             .inset_0()
             .child(
-                canvas(
-                    // A pill moves as what is beside it changes (a mode
-                    // read a moment later, a row that comes under the
-                    // composer), and its list is drawn where the pill
-                    // was a frame ago: a move asks for one more draw.
-                    move |b, _, cx| {
-                        if at.borrow_mut().insert((what, in_settings), b) != Some(b) {
-                            if let Some(e) = entity.upgrade() {
-                                cx.defer(move |cx| e.update(cx, |this, cx| {
-                                    if this.pick.is_some() {
-                                        cx.notify();
-                                    }
-                                }));
-                            }
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                // Over the pill: with no place given it stood after the
-                // pill, a pill's height lower.
-                .absolute()
-                .inset_0(),
+                canvas(move |b, _, _| { at.borrow_mut().insert((what, in_settings), b); }, |_, _, _, _| {})
+                    // Over the pill: with no place given it stood after the
+                    // pill, a pill's height lower.
+                    .absolute()
+                    .inset_0(),
             )
+            // A pill moves as the window is resized and as what is beside it
+            // changes (a mode read a moment later, a row that comes under the
+            // composer), and its list goes with it.
+            .child(gpui::mark(SharedString::from(format!("pick-{what:?}"))))
     }
 
     /// Where a session begun and not yet sent to starts: its composer
@@ -10133,7 +10133,7 @@ impl Workbench {
             .child(agent_mark(agent, px(13.), crate::look::reached("agent-control", agent_open), &theme).flex_shrink_0())
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(agent.display_name()))
             .child(Icon::new(if agent_open { IconName::ChevronUp } else { IconName::ChevronDown }).with_size(px(13.)).flex_shrink_0())
-            .child(self.pick_mark(PickFor::Agent, cx));
+            .child(self.pick_mark(PickFor::Agent));
         let strip = h_flex()
             .id("folder-control")
             .relative()
@@ -10310,13 +10310,14 @@ impl Workbench {
         }
         self.pick_serial += 1;
         self.pick_gone = None;
-        self.pick = Some(PickMenu { what, rows: Rc::new(rows), current, by, serial: self.pick_serial, born: Rc::default(), in_settings });
+        self.pick = Some(PickMenu { what, rows: Rc::new(rows), current, by, hung: Hung::default(), serial: self.pick_serial, born: Rc::default(), in_settings });
         cx.notify();
     }
 
     /// The list is put away: it fades where it was, taking no click.
     fn close_pick(&mut self, cx: &mut Context<Self>) {
         if let Some(mut menu) = self.pick.take() {
+            // Where its pill was last, which it goes from though that is gone.
             menu.by = self.pill_at.borrow().get(&(menu.what, menu.in_settings)).copied().unwrap_or(menu.by);
             self.pick_gone = Some((menu, Instant::now()));
             cx.spawn(async move |this, cx| {
@@ -10388,12 +10389,13 @@ impl Workbench {
         // as much as it does not fit there, by its width as last drawn: a
         // folded pill is a small button, and a list ending on its right
         // edge hung out over the panel beside the conversation.
-        let up = menu.by.center().y > view.height * 0.5;
-        let left = menu.by.left().min(view.width - px(8.) - self.pick_w.get()).max(px(8.));
+        let by = menu.hung.bounds(menu.by);
+        let up = by.center().y > view.height * 0.5;
+        let left = by.left().min(view.width - px(8.) - self.pick_w.get()).max(px(8.));
         let gap = px(6.);
         // The list is as long as the agent makes it (a dozen models), so
         // it scrolls past the room there is.
-        let room = if up { menu.by.top() - gap - px(12.) } else { view.height - menu.by.bottom() - gap - px(12.) };
+        let room = if up { by.top() - gap - px(12.) } else { view.height - by.bottom() - gap - px(12.) };
         // The folders' list is seven rows and the way to another, and
         // shows them all where the window has the room; so do the taps.
         let what = menu.what;
@@ -10409,7 +10411,7 @@ impl Workbench {
             .min_w(px(250.))
             .max_w(px(380.))
             // The computers' list is as wide as the card it rises from.
-            .when(matches!(what, PickFor::Place), |d| d.min_w(px(0.)).w(menu.by.size.width))
+            .when(matches!(what, PickFor::Place), |d| d.min_w(px(0.)).w(by.size.width))
             .py(px(5.))
             .overflow_hidden()
             .rounded(px(12.))
@@ -10475,17 +10477,18 @@ impl Workbench {
         }
         let card = card.child(rows).flashing_scrollbar(&scroll);
         // Where it rests: its foot over the pill, or its head under it.
-        let rest = if up { view.height - menu.by.top() + gap } else { menu.by.bottom() + gap };
+        let rest = if up { view.height - by.top() + gap } else { by.bottom() + gap };
         let card = if up { card.bottom(rest) } else { card.top(rest) };
         // Both ways off the list's own clocks on the card itself, never in
         // an animation's box with an id, which gave every row a new id as
         // it began to go (`docs/design.md`, A motion keeps no id).
         if gone {
             let left = self.pick_gone.as_ref().map(|(_, at)| 1. - run(*at, MENU_OUT).0).unwrap_or(0.);
-            return card.opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
+            return hanging(&menu.hung, menu.by, |_, _| (), card.opacity(left).when(left > 0., |d| d.child(next_frame()))).into_any_element();
         }
         let (t, runs) = run(born_at(&menu.born), MENU_IN);
         let card = card.opacity(t).when(runs, |d| d.child(next_frame()));
+        let card = hanging(&menu.hung, menu.by, told(cx, |this, _, cx| this.close_pick(cx)), card);
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_pick(cx);
         div().id("pick-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -15975,7 +15978,7 @@ impl Workbench {
             .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(mark(icon, 14., foot_tint, None)))
             .child(fade_in(div().flex_1().min_w_0().truncate(), format!("side-place-foot-{serial}")).child(places[at].1.clone()))
             .child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.))));
-        let rest = v_flex().relative().mx(px(SIDE_GUTTER)).mt(px(SIDE_GUTTER)).mb(px(SIDE_GUTTER)).px(px(SIDE_CARD_PAD)).flex_shrink_0().rounded(px(10.)).border_1().border_color(theme.sidebar_border).bg(card_bg).child(foot).child(self.pick_mark(PickFor::Place, cx));
+        let rest = v_flex().relative().mx(px(SIDE_GUTTER)).mt(px(SIDE_GUTTER)).mb(px(SIDE_GUTTER)).px(px(SIDE_CARD_PAD)).flex_shrink_0().rounded(px(10.)).border_1().border_color(theme.sidebar_border).bg(card_bg).child(foot).child(self.pick_mark(PickFor::Place));
         v_flex().flex_1().min_h_0().child(open).child(rest).into_any_element()
     }
 
@@ -16999,7 +17002,7 @@ impl Workbench {
     pub(crate) fn open_menu(&mut self, at: Point<Pixels>, items: Vec<(&'static str, MenuDo)>, cx: &mut Context<Self>) {
         self.menu_serial += 1;
         self.menu_gone = None;
-        self.menu = Some(Menu { at, items, born: Rc::default(), in_settings: false });
+        self.menu = Some(Menu { at, hung: Hung::default(), items, born: Rc::default(), in_settings: false });
         cx.notify();
     }
 
@@ -17147,7 +17150,7 @@ impl Workbench {
                 self.open_term_panel_agent(window, cx);
             }
             MenuDo::Usage(folder) => self.show_usage(Some(folder), cx),
-            MenuDo::SessionUsage(key) => self.usage_card = Some(usage_page::UsageCard { key, by: Bounds { origin: self.menu_gone.as_ref().map(|(m, _)| m.at).unwrap_or_default(), size: Default::default() } }),
+            MenuDo::SessionUsage(key) => self.usage_card = Some(usage_page::UsageCard { key, by: Bounds { origin: self.menu_gone.as_ref().map(|(m, _)| m.at).unwrap_or_default(), size: Default::default() }, hung: Hung::default() }),
             MenuDo::ExportTalk(key) => self.export_talk(&key, window, cx),
             MenuDo::CloseTab(key) => self.close_tab(&key, window, cx),
             MenuDo::Discard(paths) => self.ask_discard(paths, cx),
@@ -17488,8 +17491,10 @@ impl Workbench {
         let rules = menu.items.iter().filter(|(_, what)| matches!(what, MenuDo::Rule)).count();
         let h = row_h * (menu.items.len() - rules) as f32 + rule_h * rules as f32 + px(10.);
         let view = window.viewport_size();
-        let x = menu.at.x.min(view.width - w - px(8.)).max(px(8.));
-        let mut y = menu.at.y.min(view.height - h - px(8.)).max(px(8.));
+        let (hung, opened) = (menu.hung.clone(), menu.at);
+        let at = hung.moved(opened);
+        let x = at.x.min(view.width - w - px(8.)).max(px(8.));
+        let mut y = at.y.min(view.height - h - px(8.)).max(px(8.));
         // Never over the traffic lights: a menu held up by the window's
         // foot goes under them.
         let lights = self.lights_box();
@@ -17562,10 +17567,11 @@ impl Workbench {
         // pick list's, `render_pick`).
         if let Some(gone) = gone {
             let left = 1. - (gone.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.);
-            return card.top(y).opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
+            return hanging(&hung, opened, |_, _| (), card.top(y).opacity(left).when(left > 0., |d| d.child(next_frame()))).into_any_element();
         }
         let (t, runs) = run(born_at(&menu.born), MENU_IN);
         let card = card.top(y).opacity(t).when(runs, |d| d.child(next_frame()));
+        let card = hanging(&hung, opened, told(cx, |this, _, cx| this.close_menu(cx)), card);
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_menu(cx);
         div().id("menu-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -24399,6 +24405,8 @@ pub(crate) struct PickMenu {
     rows: Rc<Vec<PickRow>>,
     current: String,
     by: Bounds<Pixels>,
+    /// What keeps it by that pill, wherever it goes.
+    hung: Hung,
     serial: u32,
     /// When it was first drawn, as a menu's (`Menu::born`).
     born: Rc<std::cell::Cell<Option<Instant>>>,
@@ -24547,7 +24555,8 @@ impl Render for Workbench {
         }
         if let Some(typed) = self.branch_probe.take() {
             if self.branch_menu.is_none() {
-                self.branch_menu_toggle(point(px(230.), px(66.)), window, cx);
+                let at = self.drops.borrow().get("branch-pill").map_or(point(px(230.), px(66.)), |b| b.center());
+                self.branch_menu_toggle(at, window, cx);
             }
             if !typed.is_empty() {
                 self.branch_input.update(cx, |s, cx| s.set_value(typed, window, cx));
@@ -25086,8 +25095,8 @@ impl Render for Workbench {
             .child(sheet("lightbox", self.lightbox.clone().map(|lb| self.render_lightbox(lb, cx))))
             // The sheet, when the name was asked for where there is no
             // row and no tab to write it in, or neither is drawn.
-            .child(sheet("branch-menu", self.branch_menu.map(|at| self.render_branch_menu(at, window, cx))))
-            .child(sheet("repo-menu", self.repo_menu.map(|at| self.render_repo_menu(at, window, cx))))
+            .child(sheet("branch-menu", self.branch_menu.clone().map(|d| self.render_branch_menu(d, window, cx))))
+            .child(sheet("repo-menu", self.repo_menu.clone().map(|d| self.render_repo_menu(d, window, cx))))
             .child(sheet("branch-new", self.branch_new.is_some().then(|| self.render_branch_new(cx))))
             .child(sheet("branch-ask", self.branch_ask.is_some().then(|| self.render_branch_ask(cx))))
             .child(sheet("branch-delete", self.branch_delete.is_some().then(|| self.render_branch_delete(cx))))
@@ -25105,11 +25114,7 @@ impl Render for Workbench {
             .when_some(self.menu_gone.clone().filter(|(m, at)| !m.in_settings && at.elapsed() < MENU_OUT), |d, (m, at)| d.child(self.render_menu(m, Some(at.elapsed()), window, cx)))
             .when_some(self.menu.clone().filter(|m| !m.in_settings), |d, m| d.child(self.render_menu(m, None, window, cx)))
             .when_some(self.pick_gone.clone().filter(|(m, at)| !m.in_settings && at.elapsed() < MENU_OUT), |d, (m, _)| d.child(self.render_pick(m, true, window, cx)))
-            // Where its pill is now, not where it was when the list opened.
-            .when_some(self.pick.clone().filter(|m| !m.in_settings), |d, mut m| {
-                m.by = self.pill_at.borrow().get(&(m.what, false)).copied().unwrap_or(m.by);
-                d.child(self.render_pick(m, false, window, cx))
-            })
+            .when_some(self.pick.clone().filter(|m| !m.in_settings), |d, m| d.child(self.render_pick(m, false, window, cx)))
             // The clock's step, and last of all the frame's question to it:
             // whether anything drawn in it moves on the clock (`ambient`).
             .child(div().absolute().size_0().child(self.ambient.clone()))

@@ -7,7 +7,8 @@
 //! column to read down, so a deck's `Page` is the slide as large as its room. The window drawn wider
 //! or narrower takes it along. A size chosen by hand is `Fit::At`, and
 //! nothing but another choice changes it. No size is kept with a file:
-//! opened again, it is at `Page` again.
+//! opened again, it is at `Page` again. A table has no page to fit: it opens at
+//! 100%, whatever its room.
 //!
 //! A page stands in the middle of the window, under the tabs and the tools,
 //! and the panel beside it coming out leaves it where it is for as long as

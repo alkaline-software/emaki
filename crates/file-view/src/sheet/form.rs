@@ -123,6 +123,7 @@ pub(super) struct Form<T> {
     pub(super) held: Held,
     feet: Vec<Foot>,
     at: Point<Pixels>,
+    hung: Hung,
     wide: f32,
     /// How much of a line its words have.
     named: f32,
@@ -211,7 +212,7 @@ impl SheetPane {
         let Some(plan) = self.plan(&topic, None) else { return };
         bind_keys(cx);
         self.pop = None;
-        self.form = Some(Form { topic, lines: vec![], fields: HashMap::new(), held: plan.held.clone(), feet: vec![], at, wide: plan.wide, named: plan.named, born: Instant::now(), rows: ScrollHandle::new(), along: Default::default(), under });
+        self.form = Some(Form { topic, lines: vec![], fields: HashMap::new(), held: plan.held.clone(), feet: vec![], at, hung: Hung::default(), wide: plan.wide, named: plan.named, born: Instant::now(), rows: ScrollHandle::new(), along: Default::default(), under });
         self.form_set(plan, window, cx);
         self.form_first(window, cx);
         cx.notify();
@@ -654,7 +655,7 @@ impl SheetPane {
             })
             .collect();
         // As many of the lines as there is room for under where the card stands, and none of them in part.
-        let free = f32::from(room.height - f.at.y) - 78.;
+        let free = f32::from(room.height - f.hung.moved(f.at).y) - 78.;
         let free = if free < 200. { (f32::from(room.height) - 94.).min(420.) } else { free };
         let every = tall.clone();
         let whole = tall.iter().sum::<f32>() + 4. * tall.len().saturating_sub(1) as f32;
@@ -776,7 +777,7 @@ impl SheetPane {
             }
         }));
         Some(
-            deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(f.at).snap_to_window_with_margin(px(8.)).child(card)))
+            deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(f.hung.moved(f.at)).hangs_on(&f.hung, f.at).snap_to_window_with_margin(px(8.)).child(card)))
                 .with_priority(1)
                 .into_any_element(),
         )

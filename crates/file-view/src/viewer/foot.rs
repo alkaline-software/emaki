@@ -115,7 +115,8 @@ pub(crate) struct SizeNow {
     pub fit: Fit,
     pub percent: f32,
     /// What it calls the size it opens at, which goes with the window; none
-    /// for a text, which has the size its kind is set in, and a picture.
+    /// for a text, which has the size its kind is set in, a picture, and a
+    /// table, which is at 100%.
     pub fits: Option<&'static str>,
     /// Whether it can be as wide as the window.
     pub wide: bool,
@@ -300,7 +301,7 @@ impl Viewer {
         } else if let Some(grid) = p.grid().cloned() {
             grid.update(cx, |s, cx| match to {
                 Fit::At(to) => s.zoom_to(to, None, cx),
-                _ => s.fit_page(cx),
+                _ => s.zoom_to(1., None, cx),
             });
         } else if let Fit::At(to) = to {
             pane.update(cx, |p, cx| p.page_to(to, cx));

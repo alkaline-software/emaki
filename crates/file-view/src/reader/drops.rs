@@ -15,13 +15,14 @@ pub(crate) const CONTEXT: &str = "PdfCard";
 /// A card under the tool that dropped it, and since when.
 pub(crate) struct Out {
     under: Bounds<Pixels>,
+    hung: Hung,
     at: Instant,
     pub(crate) going: bool,
 }
 
 impl Out {
     pub(crate) fn new(under: Bounds<Pixels>) -> Self {
-        Out { under, at: Instant::now(), going: false }
+        Out { under, hung: Hung::default(), at: Instant::now(), going: false }
     }
 
     /// On its way out, which is over after `MENU_OUT`.
@@ -37,7 +38,10 @@ impl Out {
     pub(crate) fn draw(&self, body: Stateful<Div>, theme: &Theme, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let (t, moving) = run(self.at, if self.going { MENU_OUT } else { MENU_IN });
         let t = if self.going { 1. - t } else { t };
-        let at = point(self.under.left(), self.under.bottom() + px(4.));
+        let under = self.hung.bounds(self.under);
+        let at = point(under.left(), under.bottom() + px(4.));
+        let off = std::rc::Rc::new(off);
+        let loose = off.clone();
         let card = body
             .occlude()
             .key_context(CONTEXT)
@@ -56,8 +60,8 @@ impl Out {
         div()
             .absolute()
             .inset_0()
-            .child(if self.going { ground.into_any_element() } else { crate::widgets::press_off(ground.id("pdf-drop-off"), off).into_any_element() })
-            .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card))
+            .child(if self.going { ground.into_any_element() } else { crate::widgets::press_off(ground.id("pdf-drop-off"), move |e, window, cx| off(e, window, cx)).into_any_element() })
+            .child(anchored().position(at).hangs(&self.hung, self.under, move |window, cx| loose(&MouseDownEvent::default(), window, cx)).snap_to_window_with_margin(px(8.)).child(card))
             .into_any_element()
     }
 }

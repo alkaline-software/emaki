@@ -253,8 +253,8 @@ pub struct Browser {
     places_serial: u64,
     /// The menu a right press opens: where, and the rows it is for; and
     /// the last one, drawn while it goes.
-    menu: Option<(Point<Pixels>, Vec<String>)>,
-    menu_was: Option<(Point<Pixels>, Vec<String>)>,
+    menu: Option<(Point<Pixels>, Vec<String>, Hung)>,
+    menu_was: Option<(Point<Pixels>, Vec<String>, Hung)>,
     /// A row's name being written, in a field where it stands.
     renaming: Option<(String, Name)>,
     /// How tall a name being written under an icon came out.
@@ -310,6 +310,8 @@ pub struct Browser {
     /// Where the folder's button was drawn, in the window: its list of
     /// the folders it is in opens under it.
     folder_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// What keeps the folders' list by that button, wherever it goes.
+    folder_hung: Hung,
 }
 
 /// The list's columns as the person left them: Name's width when dragged
@@ -417,6 +419,7 @@ impl Browser {
             big_icons: Default::default(),
             cols_slide: Default::default(),
             folder_at: Default::default(),
+            folder_hung: Hung::default(),
         }
     }
 
@@ -1945,7 +1948,7 @@ impl Browser {
         if !open && !moving {
             return None;
         }
-        let (at, targets) = self.menu.clone().or_else(|| self.menu_was.clone())?;
+        let (at, targets, hung) = self.menu.clone().or_else(|| self.menu_was.clone())?;
         let items = self.picker_menu_items(&targets, cx);
         let mut menu = v_flex().w(px(220.)).p(px(5.)).rounded(px(10.)).bg(theme.popover).border_1().border_color(theme.border).shadow(float_shadow(&theme)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut rows = 0usize;
@@ -1981,6 +1984,14 @@ impl Browser {
         if !open {
             return Some(menu.into_any_element());
         }
+        // Its row is elsewhere in a window of another size.
+        let this = cx.weak_entity();
+        let menu = hanging(&hung, at, move |_, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.menu = None;
+                cx.notify();
+            });
+        }, menu);
         Some(
             div()
                 .id("browser-menu-over")
@@ -2811,6 +2822,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.crumbs = !this.crumbs && !this.path.is_empty();
+                this.folder_hung = Hung::default();
                 this.crumbs_scroll.set_offset(Point::default());
                 this.computers = false;
                 cx.notify();
@@ -2821,7 +2833,8 @@ impl Browser {
             .child({
                 let at = p.folder_at.clone();
                 canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
-            });
+            })
+            .child(mark("browser-folder"));
         let search = p.search.as_ref().map(|s| {
             h_flex()
                 .id("browser-search")
@@ -2908,6 +2921,19 @@ impl Browser {
         let x = x.min(p.pane_w - CRUMBS_W - 8.).max(8.);
         let menu = drop_card(CRUMBS_W, rows, self.pane_h - y, &self.crumbs_scroll, &theme);
         let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).when(moving, |d| d.child(next_frame()));
+        let menu = match p.folder_at.get().filter(|_| p.crumbs) {
+            Some(at) => {
+                let this = cx.weak_entity();
+                hanging(&p.folder_hung, at, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.crumbs = false;
+                        cx.notify();
+                    });
+                }, menu)
+                .into_any_element()
+            }
+            None => menu.into_any_element(),
+        };
         Some(
             div()
                 .id("browser-crumbs-over")
@@ -3076,7 +3102,7 @@ impl Browser {
                             }
                             this.chosen.clear();
                             this.crumbs = false;
-                            this.menu = Some((ev.position, Vec::new()));
+                            this.menu = Some((ev.position, Vec::new(), Hung::default()));
                             cx.notify();
                         }),
                     )
@@ -3328,7 +3354,7 @@ impl Browser {
                             this.anchor = Some(right.clone());
                         }
                         this.crumbs = false;
-                        this.menu = Some((ev.position, this.chosen.clone()));
+                        this.menu = Some((ev.position, this.chosen.clone(), Hung::default()));
                         cx.notify();
                     }),
                 )

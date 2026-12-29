@@ -281,7 +281,8 @@ impl Picker {
                 .when(head, |d| d.child(div().h(px(1.)).mx(px(8.)).bg(theme.border)))
                 .child(div().relative().child(div().when(bar, |d| d.pr(px(BAR))).child(list)).when(bar, |d| d.flashing_scrollbar(&b.list.0.borrow().base_handle)))
                 .when(moving, |d| d.child(next_frame()));
-            cards.push(anchored().position(point(px(left), top)).child(card).into_any_element());
+            let hung = self.open.as_ref().map(|o| (o.hung.clone(), o.under));
+            cards.push(anchored().position(point(px(left), top)).map(|d| match &hung { Some((hung, under)) => d.hangs_on(hung, *under), None => d }).child(card).into_any_element());
             (from, over) = (&b.list, b.over());
         }
         cards

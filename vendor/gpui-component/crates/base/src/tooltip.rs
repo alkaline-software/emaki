@@ -225,6 +225,8 @@ pub struct TooltipOverlay {
     /// The tooltip going, and its fade's epoch. (Studio addition.)
     leaving: Option<(TooltipRequest, usize)>,
     previous_bounds: Option<Bounds<Pixels>>,
+    /// The window's size as what shows was asked for. (Studio addition.)
+    view: Option<gpui::Size<Pixels>>,
     epoch: usize,
     had_recent_tooltip: bool,
     animation_epoch: usize,
@@ -245,6 +247,7 @@ impl TooltipOverlay {
             content: None,
             leaving: None,
             previous_bounds: None,
+            view: None,
             epoch: 0,
             had_recent_tooltip: false,
             animation_epoch: 0,
@@ -297,6 +300,7 @@ impl TooltipOverlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.view = Some(window.viewport_size());
         // Gate both delayed display and the immediate grace-period switch.
         // Keep this in Base so every managed component shares the policy.
         if !self.enabled {
@@ -381,6 +385,19 @@ impl Default for TooltipOverlay {
 
 impl Render for TooltipOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A window made another size has its controls elsewhere, and the
+        // pointer at its edge: a label goes at once, as the system's do, and
+        // does not fade beside a control that has moved. (Studio addition.)
+        if (self.content.is_some() || self.leaving.is_some()) && self.view != Some(window.viewport_size()) {
+            self.next_epoch();
+            self.content = None;
+            self.leaving = None;
+            self.previous_bounds = None;
+            self.had_recent_tooltip = false;
+            self.is_switching = false;
+            self.show_task = None;
+            self.hide_task = None;
+        }
         let Some(content) = self.content.as_ref() else {
             // One going is drawn where it stood until its fade is done.
             // (Studio addition.)
@@ -625,6 +642,20 @@ mod tests {
             state.update(cx, |tooltip, cx| tooltip.hide(cx));
         });
         cx.update(|_, cx| assert!(state.read(cx).content.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_label_goes_as_its_window_is_made_another_size(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, _| TooltipOverlay::new());
+        state.update_in(cx, |tooltip, window, cx| {
+            tooltip.had_recent_tooltip = true;
+            tooltip.request_show(TooltipRequest::new(bounds(0., 0., 20., 20.), |_, cx| cx.new(|_| EmptyView).into()), window, cx);
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |tooltip, _| assert!(tooltip.content.is_some()));
+        cx.simulate_resize(size(px(500.), px(300.)));
+        cx.run_until_parked();
+        state.read_with(cx, |tooltip, _| assert!(tooltip.content.is_none() && tooltip.leaving.is_none()));
     }
 
     #[gpui::test]

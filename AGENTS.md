@@ -85,7 +85,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | `vendor/`, `Cargo.toml`, `.github/workflows/`, release and icon scripts, `update.rs`, `process.rs`, `csd.rs`, any `cfg` for an OS | `docs/platform.md` |
 | Checking a change in the window from a script | `docs/probing.md` |
 | Working from a session on a remote computer: `scripts/remote-build.R`, `relaunch.sh --record`, ssh to the person's computer | `docs/remote.md` |
-| An optimization pass, or anything that runs at every frame, in a loop or on a timer | `docs/optimize.md`, its log first |
+| An optimization pass, or anything that runs at every frame, in a loop or on a timer | `docs/optimize.md`; what past passes found is asked of `Rscript scripts/records.R optimize`, never read whole |
 | Bumping the version and cutting a release | `docs/release.md` |
 | Where a file is, what a script does | `docs/layout.md` |
 | Running the dev build, relaunching, a remote session, cleaning up after a release | `docs/running.md` |

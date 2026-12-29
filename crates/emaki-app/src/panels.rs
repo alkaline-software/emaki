@@ -11,7 +11,7 @@
 //! there.
 
 use cursors::{Cursor, Pointer as _};
-use file_view::widgets::{hover_layer, Lights as _};
+use file_view::widgets::{anchor, hover_layer, told, Lights as _};
 use crate::look::{light, over, toward, under};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -35,7 +35,7 @@ pub(crate) use file::{goes_by, install, settle, GoesBy, take_old_drafts, tools_k
 
 use crate::format::clock;
 use crate::i18n::{count, t, tf};
-use crate::workbench::{choice_pill, float_shadow, Column, Press, swallow_click, MenuDo, Notice, Page, Workbench};
+use crate::workbench::{choice_pill, float_shadow, Dropped, Column, Press, swallow_click, MenuDo, Notice, Page, Workbench};
 
 /// How wide the files panel is to begin with.
 pub const PANEL_W: Pixels = px(264.);
@@ -4666,7 +4666,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme.border)
-                .bg(toward(if open { theme.muted } else { theme.background.opacity(0.6) }, theme.muted, "branch-pill")).child(hover_layer("branch-pill"))
+                .bg(toward(if open { theme.muted } else { theme.background.opacity(0.6) }, theme.muted, "branch-pill")).child(hover_layer("branch-pill")).child(anchor(&self.drops, "branch-pill"))
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(theme.foreground)
@@ -4700,7 +4700,9 @@ impl Workbench {
         Some(
             h_flex()
                 .id(id)
-                .min_w_0()
+                // Its icon and its chevron, where the name has no room left:
+                // narrower, the chevron stood outside the button.
+                .min_w(px(45.))
                 .max_w(px(150.))
                 .h(px(21.))
                 .px(px(7.))
@@ -4713,9 +4715,11 @@ impl Workbench {
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(theme.foreground)
+                .relative()
+                .child(anchor(&self.drops, id))
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Switch repositories"), window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| this.repo_menu_toggle(ev.position(), window, cx)))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.repo_menu_toggle(id, ev.position(), cx)))
                 .child(Icon::default().path("icons/folder.svg").with_size(px(12.)).text_color(theme.muted_foreground).flex_shrink_0())
                 .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(Self::repo_name(&dir)))
                 .child(Icon::new(IconName::ChevronDown).with_size(px(9.)).text_color(theme.muted_foreground).flex_shrink_0())
@@ -4733,9 +4737,15 @@ impl Workbench {
         Some(h_flex().min_w_0().gap(px(6.)).items_center().children(repo).child(branch).into_any_element())
     }
 
-    pub(crate) fn repo_menu_toggle(&mut self, at: Point<Pixels>, _window: &mut Window, cx: &mut Context<Self>) {
+    /// What opens under the button `id`, pressed at `at`.
+    fn dropped(&self, id: &'static str, at: Point<Pixels>) -> Dropped {
+        let by = self.drops.borrow().get(id).copied().unwrap_or(Bounds::new(at, Size::default()));
+        Dropped { at, by, hung: Hung::default() }
+    }
+
+    pub(crate) fn repo_menu_toggle(&mut self, id: &'static str, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.repo_menu.take().is_none() {
-            self.repo_menu = Some(at);
+            self.repo_menu = Some(self.dropped(id, at));
             // The counts as they are now, not as the clock last read them.
             if let Some(root) = self.files_root() {
                 self.read_git(root, cx);
@@ -4767,10 +4777,11 @@ impl Workbench {
     /// remote's as last fetched, and how many of its files have a
     /// change; the one in use ticked. A click takes git, and the
     /// comparison, to it.
-    pub(crate) fn render_repo_menu(&self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_repo_menu(&self, from: Dropped, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let using = self.git_dir();
         let view = window.viewport_size();
+        let at = from.hung.moved(from.at);
         let w = px(380.).min(view.width - px(16.));
         let x = (at.x - px(40.)).min(view.width - w - px(8.)).max(px(8.));
         let y = (at.y + px(16.)).min(view.height - px(200.)).max(px(8.));
@@ -4856,13 +4867,14 @@ impl Workbench {
                     .child(v_flex().id("repo-scroll").max_h(BRANCH_ROW_H * 10. + px(10.)).overflow_y_scroll().track_scroll(&self.repo_scroll).p(px(5.)).child(list))
                     .flashing_scrollbar(&self.repo_scroll),
             );
+        let card = hanging(&from.hung, from.by, told(cx, |this, _, cx| this.close_repo_menu(cx)), card);
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_repo_menu(cx);
         div().id("repo-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
 
     pub(crate) fn branch_menu_toggle(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.branch_menu.take().is_none() {
-            self.branch_menu = Some(at);
+            self.branch_menu = Some(self.dropped("branch-pill", at));
             self.branch_input.update(cx, |s, cx| {
                 s.set_value("", window, cx);
                 s.focus(window, cx);
@@ -5408,13 +5420,14 @@ impl Workbench {
     /// sheet any click puts away, as GitHub's is laid out: a head, a
     /// field that narrows the list or names a new branch, the branches
     /// with a tick on the one checked out.
-    pub(crate) fn render_branch_menu(&self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_branch_menu(&self, from: Dropped, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(b) = self.branches() else { return div().into_any_element() };
         let (rows, fresh) = self.branch_matches(cx);
         let focus = self.branch_input.read(cx).focus_handle(cx);
         let typed = self.branch_input.read(cx).value().to_string();
         let view = window.viewport_size();
+        let at = from.hung.moved(from.at);
         let w = px(420.).min(view.width - px(16.));
         let x = (at.x - px(40.)).min(view.width - w - px(8.)).max(px(8.));
         let y = (at.y + px(16.)).min(view.height - px(200.)).max(px(8.));
@@ -5637,6 +5650,7 @@ impl Workbench {
             })
             .children(make)
             .children(fetch_line);
+        let card = hanging(&from.hung, from.by, told(cx, |this, window, cx| this.close_branch_menu(window, cx)), card);
         let shut = |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| this.close_branch_menu(window, cx);
         div().id("branch-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -7192,7 +7206,11 @@ impl Workbench {
             "changes:off" => self.close_changes(cx),
             // Of a folder of checkouts: the list of them, and one chosen
             // by its name.
-            "repolist" => self.repo_menu = Some(point(px(80.), px(90.))),
+            "repolist" => {
+                let id = if self.changes.is_some() { "changes-repo-pill" } else { "repo-pill" };
+                let at = self.drops.borrow().get(id).map_or(point(px(80.), px(90.)), |b| b.center());
+                self.repo_menu = Some(self.dropped(id, at));
+            }
             t if t.starts_with("repo:") => self.repo_probe = self.folder_repos().into_iter().find(|d| Self::repo_name(d) == t["repo:".len()..]),
             // The comparison's other side, and ↓ in it.
             "history" => self.history_show(true, cx),

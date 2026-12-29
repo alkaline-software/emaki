@@ -600,6 +600,7 @@ pub struct Picked {
 struct Open {
     what: &'static str,
     under: Bounds<Pixels>,
+    hung: Hung,
     card: Card,
     at: Instant,
     going: bool,
@@ -746,7 +747,7 @@ impl Picker {
                 s.select_all(window, cx);
             });
         }
-        self.open = Some(Open { what, under, card, at: Instant::now(), going: false, boxed });
+        self.open = Some(Open { what, under, hung: Hung::default(), card, at: Instant::now(), going: false, boxed });
         self.keys = Some(self.take_keys(window, cx));
         cx.notify();
     }
@@ -1378,16 +1379,17 @@ impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(open) = self.open.as_ref() else { return div().into_any_element() };
+        let (hung, tied, under) = (open.hung.clone(), open.under, open.hung.bounds(open.under));
         let body = match &open.card {
-            Card::List(l) => self.list(l, open.under, &theme, window, cx),
+            Card::List(l) => self.list(l, under, &theme, window, cx),
             Card::Colors(c) => self.colors(c, &theme, cx),
-            Card::Cells(c) => self.cells(c, open.under, &theme, window, cx),
-            Card::Groups(g) => self.groups(g, open.under, &theme, window, cx),
+            Card::Cells(c) => self.cells(c, under, &theme, window, cx),
+            Card::Groups(g) => self.groups(g, under, &theme, window, cx),
             Card::Table(r, c) => self.table(*r, *c, &theme, cx),
         };
         let (t, moving) = run(open.at, if open.going { MENU_OUT } else { MENU_IN });
         let t = if open.going { 1. - t } else { t };
-        let at = point(open.under.left(), open.under.bottom() + px(4.));
+        let at = point(under.left(), under.bottom() + px(4.));
         let going = open.going;
         let beside = if going { Vec::new() } else { self.cards_beside(&theme, window, cx) };
         let card = body
@@ -1407,7 +1409,7 @@ impl Render for Picker {
         let sheet = div().absolute().inset_0();
         // The control's own words, in the control, with what is chosen of them and the caret.
         let written = open.boxed.as_ref().filter(|_| !going).map(|_| {
-            let (b, (before, after, between, snug)) = (open.under, box_room(open.under.size.width.into()));
+            let (b, (before, after, between, snug)) = (under, box_room(under.size.width.into()));
             // Its place is told from inside its line.
             let sign = after + between + 11. - snug;
             let at = b.origin + point(px(before), px(0.));
@@ -1423,13 +1425,13 @@ impl Render for Picker {
                 .child(Input::new(&self.entry).in_place());
             // What is anchored stands at whole points, and the control between them.
             let whole = at.map(|v| v.floor());
-            anchored().position(whole).child(div().pl(at.x - whole.x).pt(at.y - whole.y).child(words))
+            anchored().position(whole).hangs_on(&hung, tied).child(div().pl(at.x - whole.x).pt(at.y - whole.y).child(words))
         });
         div()
             .absolute()
             .inset_0()
             .child(if going { sheet.into_any_element() } else { crate::widgets::press_off(sheet.id("pick-sheet"), cx.listener(|this, _, window, cx| this.close(window, cx))).into_any_element() })
-            .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card))
+            .child(anchored().position(at).hangs(&hung, tied, crate::widgets::told(cx, |this: &mut Self, window, cx| this.close(window, cx))).snap_to_window_with_margin(px(8.)).child(card))
             .children(beside)
             .children(written)
             .into_any_element()

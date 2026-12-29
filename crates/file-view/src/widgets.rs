@@ -1436,10 +1436,18 @@ pub fn press_round(id: &'static str, room: Size<Pixels>, but: Option<Bounds<Pixe
 /// pointer pressed.
 pub type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
+/// What is told where a card has nothing left to hang from (`Anchored::hangs`): the view it is of, to put it away.
+pub fn told<V: 'static>(cx: &Context<V>, does: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let this = cx.weak_entity();
+    move |window, cx| drop(this.update(cx, |this, cx| does(this, window, cx)))
+}
+
 /// Laid in a control, keeps its bounds in `anchors` under `id` as it is drawn.
 pub fn anchor(anchors: &Anchors, id: &'static str) -> AnyElement {
     let anchors = anchors.clone();
-    canvas(move |b, _, _| { anchors.borrow_mut().insert(id, b); }, |_, _, _, _| ()).absolute().top_0().left_0().size_full().into_any_element()
+    let kept = canvas(move |b, _, _| { anchors.borrow_mut().insert(id, b); }, |_, _, _, _| ()).absolute().top_0().left_0().size_full();
+    // What drops from it goes where it goes (`gpui::Hung`).
+    div().absolute().top_0().left_0().size_full().child(kept).child(gpui::mark(id)).into_any_element()
 }
 
 /// Where a drawing is in its answer to the pointer: how far it is drawn to

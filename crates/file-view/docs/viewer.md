@@ -52,11 +52,12 @@ A file is exported and printed from the viewer (`export.md`). `Host::export` say
 
 | Size | What it is |
 |---|---|
-| Fit Page, how every file opens | the page 960 points wide, or as wide as the room in a narrower window, and with it as the window is drawn wider or narrower. A text's column is 896, as wide as the words of such a page. A slide is as large as its room lets it be whole, as PowerPoint opens it, in the middle of that room (Fit Slide): it is looked at, with no column to read down. A table is at 100%, and in a room too narrow for its columns as much smaller as brings them in, down to 80% |
+| Fit Page, how a file opens | the page 960 points wide, or as wide as the room in a narrower window, and with it as the window is drawn wider or narrower. A text's column is 896, as wide as the words of such a page. A slide is as large as its room lets it be whole, as PowerPoint opens it, in the middle of that room (Fit Slide): it is looked at, with no column to read down. |
+| 100%, how a table opens | every kind of one (a workbook, comma and tab separated, Parquet, JSON), whatever its room and whatever size it was left at. Most tables are larger than any window: made to fit, they all stood at the least size there was (December 29, 2026). Its list of sizes has percents alone |
 | Fit Width, Whole Page | the room's width, however wide; the page whole in the room. They go with the window too. |
 | a percent | chosen by hand, and nothing but another choice changes it |
 
-The control at the foot's right end says the first three by name and the last by its percent. A text has a percent of the size its kind is set in (`Settings::whole` is 100%), a setting, and a press on it has the words as they were. No size is kept with a file: opened again it fits again, a workbook's own zoom included, which stays in the file. ⌘0 is Fit Page. Code, and a text as it is written, fill the window.
+The control at the foot's right end says the first three by name and the last by its percent. A text has a percent of the size its kind is set in (`Settings::whole` is 100%), a setting, and a press on it has the words as they were. No size is kept with a file: opened again it fits again, a workbook's own zoom included, which stays in the file. ⌘0 is Fit Page, and 100% for a table. Code, and a text as it is written, fill the window.
 
 In a Word document or a PDF of pages of several sizes the three fits go by the size most of them have, and one with no room at that is drawn just small enough to be whole (`size::Scales`). The rest are as large as in a file without it. At a percent every page has that size, and a wide one is gone to sideways. A pinch from a fit takes the wide pages there over a moment, about the pointer (`size::Loose`).
 

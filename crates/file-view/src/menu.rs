@@ -204,6 +204,8 @@ pub struct Menu {
     /// That control's place, which the menu stands under, or over
     /// (`widgets::goes_up`).
     under: Option<Bounds<Pixels>>,
+    /// What keeps it by that control, or by the one its point is at a corner of, wherever that goes.
+    hung: Hung,
     pub entries: Vec<Entry>,
     /// How tall its lines may be together, where it shows no more than so many.
     room: Option<f32>,
@@ -220,7 +222,12 @@ impl Menu {
     /// What a card asked for by one of its choices stands by: the control it
     /// dropped from at the window's foot, else where it was itself.
     pub(crate) fn spot(&self) -> Bounds<Pixels> {
-        self.under.filter(|under| crate::widgets::goes_up(*under, 60.)).unwrap_or(Bounds::new(self.at, Size::default()))
+        self.control().filter(|under| crate::widgets::goes_up(*under, 60.)).unwrap_or(Bounds::new(self.hung.moved(self.at), Size::default()))
+    }
+
+    /// The control it dropped from, where that is now.
+    fn control(&self) -> Option<Bounds<Pixels>> {
+        self.under.map(|under| self.hung.bounds(under))
     }
 }
 
@@ -275,7 +282,7 @@ pub struct Menus {
 
 impl Menus {
     pub fn show(&mut self, what: &'static str, at: Point<Pixels>, entries: Vec<Entry>) {
-        self.open = Some(Menu { what, at, least: None, under: None, entries, room: None, born: Default::default(), lit: Default::default(), keys: Default::default() });
+        self.open = Some(Menu { what, at, least: None, under: None, hung: Hung::default(), entries, room: None, born: Default::default(), lit: Default::default(), keys: Default::default() });
         self.rows = ScrollHandle::new();
     }
 
@@ -480,7 +487,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .children(crate::host().and_then(|h| h.covers("file-menu", 1. - going.map_or(0., |g| (g.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.)))))
         .child(v_flex().id("menu-rows").max_h(px(tall)).overflow_y_scroll().track_scroll(scroll).children(rows))
         .when(tall < m.entries.iter().map(line_tall).sum(), |d| d.child(div().absolute().inset_0().flashing_scrollbar(scroll)));
-    let up = m.under.filter(|under| crate::widgets::goes_up(*under, tall + 12.));
+    let up = m.control().filter(|under| crate::widgets::goes_up(*under, tall + 12.));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as
     // the menu came to rest or began to go (`docs/design.md`, A motion
@@ -500,6 +507,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
             body.opacity(crate::widgets::eased(left)).when(left > 0., |d| d.child(crate::widgets::next_frame())).into_any_element()
         }
     };
+    let loose = close.clone();
     let sheet = div().absolute().inset_0();
     let sheet = match going {
         // A press anywhere off the card puts it away; the pointer's hover
@@ -519,8 +527,9 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .child(
             match up {
                 Some(over) => anchored().anchor(Anchor::BottomLeft).position(point(over.left(), over.top() - px(4.))),
-                None => anchored().position(touch::over_the_keys(m.at, tall + 12.)),
+                None => anchored().position(touch::over_the_keys(m.hung.moved(m.at), tall + 12.)),
             }
+            .hangs(&m.hung, m.under.map_or(Hook::Point(m.at), Hook::Control), crate::widgets::told(cx, move |this, _, cx| loose(this, cx)))
             .snap_to_window_with_margin(touch::margin(8.))
             .child(body),
         )

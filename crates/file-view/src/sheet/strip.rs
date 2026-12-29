@@ -201,7 +201,7 @@ impl SheetPane {
 
     /// How large its cells are, for the foot.
     pub(crate) fn size_now(&self) -> crate::viewer::SizeNow {
-        crate::viewer::SizeNow { fit: self.shown, percent: self.zoom, fits: Some(phrase("Fit Page")), wide: false, whole: None }
+        crate::viewer::SizeNow { fit: crate::size::Fit::At(self.zoom), percent: self.zoom, fits: None, wide: false, whole: None }
     }
 
     /// The faces the workbook's cells are in.

@@ -94,15 +94,17 @@ scripts/splash/            the Windows installer's splash and the script that dr
 scripts/windows-msix.ps1   the Microsoft Store's package, from a Windows build; scripts/windows-store-assets.py draws its tiles
 scripts/linux-snap.sh      the Snap Store's package, from a Linux build; its metadata is in crates/emaki-app/linux/snap/
 scripts/release-notes.sh   one version's section of CHANGELOG.md, the release notes
-scripts/release-check.sh   before a tag: version, lock, changelog, the notary credential, tests, build, Windows type check
+scripts/release-check.sh   before a tag: version, lock, changelog, the notary credential, tests, build, Windows type check, the records' columns
 scripts/release-publish.sh after CI: the notarized Mac images onto the draft release, then publish
 scripts/release-clean.sh   after a release: deletes target/ and dist/, then quits the dev build and opens the installed app
 scripts/statusline.sh      Claude Code's status line, ours: prints the line, leaves the rate limits
 scripts/licenses.R         the notices of all that is linked in, gathered into assets/licenses.txt, with the usual texts in scripts/licenses/
+scripts/records.R          what is kept over time, asked, added to and held to its columns (`records/`)
 scripts/relaunch.sh        quit the running Emaki and start the new build, once the agent's turn is over; --installed starts /Applications/Emaki.app
 scripts/remote-build.R     from a session on a remote computer: built here, the program and the changes sent to the person's computer and relaunched there; --commit after a commit
 scripts/dev-app.sh         start the build in target/debug as an app: on a Mac a bundle opened through the system, never a bare executable
 scripts/home-scroll.py     the landscape on the handscroll over the greeting, as line drawings a depth each
+records/                   what is added to over time, a CSV each, through scripts/records.R: optimize.csv, a row a thing a pass timed, looked at or left
 docs/                      how each part works and its traps; the index below says which to read; docs/release.md, how to cut a release; docs/attribution.md, the code and ideas taken from others
 CHANGELOG.md               one section per release; the release job reads it
 .github/workflows/rust.yml     tests and a build on macOS, Windows, Linux, every push

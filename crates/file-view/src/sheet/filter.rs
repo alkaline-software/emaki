@@ -16,6 +16,7 @@ use crate::menu::Entry;
 pub(super) struct Pop {
     pub(super) col: u32,
     at: Point<Pixels>,
+    hung: Hung,
     born: Instant,
     /// What the column says and how often; none while it is being read.
     values: Option<Vec<(String, usize)>>,
@@ -267,7 +268,7 @@ impl SheetPane {
                 _ => {}
             }
         }
-        self.pop = Some(Pop { col, at, born: Instant::now(), values: None, off: std::mem::take(&mut off), rule: kind, list: UniformListScrollHandle::new() });
+        self.pop = Some(Pop { col, at, hung: Hung::default(), born: Instant::now(), values: None, off: std::mem::take(&mut off), rule: kind, list: UniformListScrollHandle::new() });
         self.pop_rule.update(cx, |s, cx| s.set_value(words, window, cx));
         self.pop_find.update(cx, |s, cx| {
             s.set_value("", window, cx);
@@ -548,8 +549,8 @@ impl SheetPane {
                 this.close_pop(cx);
                 window.focus(&this.focus_handle(cx), cx);
             })));
-        let at = p.at;
-        Some(self.floating("sheet-pop", at, card.into_any_element(), cx))
+        let (at, hung) = (p.at, p.hung.clone());
+        Some(self.floating("sheet-pop", at, (hung, false), card.into_any_element(), cx))
     }
 
     /// What else a workbook's column is filtered by: its colors and marks, its days by the calendar, and how its figures stand among the others.

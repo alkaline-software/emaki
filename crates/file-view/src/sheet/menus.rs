@@ -15,6 +15,7 @@ use crate::menu::Entry;
 pub(super) struct Ask {
     pub(super) kind: AskFor,
     at: Point<Pixels>,
+    hung: Hung,
     born: Instant,
 }
 
@@ -681,7 +682,7 @@ impl SheetPane {
             AskFor::Split => ",".to_string(),
             AskFor::Join => " ".to_string(),
         };
-        self.ask = Some(Ask { kind, at: self.menu_at, born: Instant::now() });
+        self.ask = Some(Ask { kind, at: self.menu_at, hung: Hung::default(), born: Instant::now() });
         self.ask_field.update(cx, |s, cx| {
             let end = words.len();
             s.set_value(words, window, cx);
@@ -776,11 +777,11 @@ impl SheetPane {
             .text_size(px(12.))
             .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(label))
             .child(div().w(px(84.)).child(Input::new(&self.ask_field).small().focus_bordered(false)));
-        Some(self.floating("sheet-ask", ask.at, card.into_any_element(), cx))
+        Some(self.floating("sheet-ask", ask.at, (ask.hung.clone(), true), card.into_any_element(), cx))
     }
 
-    /// A card over the window at a point, put away by a press beside it.
-    pub(super) fn floating(&self, id: &'static str, at: Point<Pixels>, card: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    /// A card over the window at a point, put away by a press beside it; one with words written in it stays where its place is gone.
+    pub(super) fn floating(&self, id: &'static str, at: Point<Pixels>, (hung, stays): (Hung, bool), card: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         deferred(
             div()
                 .id(id)
@@ -793,7 +794,7 @@ impl SheetPane {
                     window.prevent_default();
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_pop(cx)))
-                .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card))),
+                .child(anchored().position(hung.moved(at)).map(|d| if stays { d.hangs_on(&hung, at) } else { d.hangs(&hung, at, crate::widgets::told(cx, |this: &mut Self, _, cx| this.close_pop(cx))) }).snap_to_window_with_margin(px(8.)).child(div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(card))),
         )
         .with_priority(1)
         .into_any_element()

@@ -33,10 +33,13 @@ const TEMP: &str = "\u{1}temporary";
 
 /// A session's card up: whose, the place it stands over or by, and where it
 /// was asked for.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct UsageCard {
     pub(crate) key: String,
+    /// The figure, or, of no size, the point a menu asked for it at.
     pub(crate) by: Bounds<Pixels>,
+    /// What keeps it by that, wherever it goes.
+    pub(crate) hung: Hung,
 }
 
 /// What the page shows and what it was worked out from.
@@ -587,7 +590,6 @@ impl Workbench {
         let key = key_of(self.selected_ref()?);
         let n: u64 = self.usage_lines(&key)?.iter().map(|l| l.tokens.total()).sum();
         let theme = cx.theme().clone();
-        let at = self.usage_at.clone();
         let up = self.usage_card.as_ref().is_some_and(|c| c.key == key);
         Some(
             h_flex()
@@ -597,7 +599,7 @@ impl Workbench {
                 .items_center()
                 .cursor_pointer()
                 .child(hover_layer(light("usage-piece")))
-                .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
+                .child(anchor(&self.drops, "usage-piece"))
                 .text_color(if up { theme.foreground } else { toward(theme.muted_foreground, theme.foreground, "usage-piece") })
                 .child(div().child(tf("{n} tokens", &[("n", &tokens(n))])))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
@@ -612,7 +614,7 @@ impl Workbench {
     /// The session's figure pressed.
     pub(super) fn usage_press(&mut self, cx: &mut Context<Self>) {
         self.usage_card = match (self.usage_card.take(), self.selected_ref()) {
-            (None, Some(r)) => Some(UsageCard { key: key_of(r), by: self.usage_at.get() }),
+            (None, Some(r)) => Some(UsageCard { key: key_of(r), by: self.drops.borrow().get("usage-piece").copied().unwrap_or_default(), hung: Hung::default() }),
             _ => None,
         };
         cx.notify();
@@ -695,16 +697,26 @@ impl Workbench {
                 )
             });
         let view = window.viewport_size();
-        let left = card.by.left().min(view.width - px(CARD_W + 8.)).max(px(8.));
+        let hook = if card.by.size.width > px(0.) { Hook::Control(card.by) } else { Hook::Point(card.by.origin) };
+        let by = match hook {
+            Hook::Control(was) => card.hung.bounds(was),
+            Hook::Point(at) => Bounds::new(card.hung.moved(at), card.by.size),
+        };
+        let left = by.left().min(view.width - px(CARD_W + 8.)).max(px(8.));
         // Over the figure in the window's foot; under where a menu asked
         // for it higher up.
-        let body = if card.by.center().y > view.height * 0.5 { body.bottom(view.height - card.by.top() + px(8.)) } else { body.top(card.by.bottom() + px(8.)) };
+        let body = if by.center().y > view.height * 0.5 { body.bottom(view.height - by.top() + px(8.)) } else { body.top(by.bottom() + px(8.)) };
+        let gone = told(cx, |this: &mut Self, _, cx| {
+            this.usage_card = None;
+            cx.notify();
+        });
+        let body = hanging(&card.hung, hook, gone, body.left(left));
         let shut = |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
             swallow_click(window, cx);
             this.usage_card = None;
             cx.notify();
         };
-        Some(div().id("usage-card-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(body.left(left)).into_any_element())
+        Some(div().id("usage-card-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(body).into_any_element())
     }
 }
 

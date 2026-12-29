@@ -6,7 +6,7 @@
 //! window draws the workbench's own state (`SettingsView`), so every change
 //! is drawn at once in both windows and written to `config.json`.
 
-use file_view::widgets::{chosen, hover_layer, lit, lively, mix, turned};
+use file_view::widgets::{chosen, hover_layer, lit, lively, mix, told, turned};
 use crate::look::{light, over, toward, under};
 use emaki_core::remote::Account;
 use settings_panel::{card_ground, group, halves, line, line_noted, passing, rail_ground, APART, CARD_R, CONTROL_H, CONTROL_W, FOOT, LEAST, NOTE_FOR, PAGE_X, RAIL_ROW, RAIL_W, SIZE, TOP_H};
@@ -677,11 +677,7 @@ impl Workbench {
             .when_some(self.menu_gone.clone().filter(|(m, at)| m.in_settings && at.elapsed() < MENU_OUT), |d, (m, at)| d.child(self.render_menu(m, Some(at.elapsed()), window, cx)))
             .when_some(self.menu.clone().filter(|m| m.in_settings), |d, m| d.child(self.render_menu(m, None, window, cx)))
             .when_some(self.pick_gone.clone().filter(|(m, at)| m.in_settings && at.elapsed() < MENU_OUT), |d, (m, _)| d.child(self.render_pick(m, true, window, cx)))
-            // Where its field is now, not where it was when the list opened.
-            .when_some(self.pick.clone().filter(|m| m.in_settings), |d, mut m| {
-                m.by = self.pill_at.borrow().get(&(m.what, true)).copied().unwrap_or(m.by);
-                d.child(self.render_pick(m, false, window, cx))
-            })
+            .when_some(self.pick.clone().filter(|m| m.in_settings), |d, m| d.child(self.render_pick(m, false, window, cx)))
             .when_some(self.font_list.clone(), |d, list| d.child(self.render_font_list(list, window, cx)))
             .child(self.notice_over(true, window, cx))
             .children(crate::csd::chrome(window, TOP_H / 2. - px(12.), |window, _| window.remove_window(), cx))
@@ -1298,6 +1294,7 @@ impl Workbench {
             .when_some(full, |d, full| d.managed_tooltip(move |window, cx| crate::workbench::tip(full.clone(), window, cx)))
             .children(clear)
             .child(canvas(move |b, _, _| { tiles.borrow_mut().insert(slot, b); }, |_, _, _, _| {}).absolute().inset_0())
+            .child(gpui::mark("font-tile"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 if !family.is_empty() && !active {
@@ -1324,7 +1321,7 @@ impl Workbench {
         let chosen = crate::fonts::Custom::of(&self.cfg.app, &self.cfg.terminal);
         let (family, style) = (slot.family(&chosen).to_string(), slot.style(&chosen).to_string());
         let open = (!style.is_empty()).then(|| family.clone());
-        self.font_list = Some(FontList { slot, at: 0, serial, open, closing: None, turn: None });
+        self.font_list = Some(FontList { slot, by: self.font_tiles.borrow().get(&slot).copied().unwrap_or_default(), hung: Hung::default(), at: 0, serial, open, closing: None, turn: None });
         if let Some(query) = self.font_query.clone() {
             query.update(cx, |s, cx| s.set_value("", window, cx));
             let handle = query.read(cx).focus_handle(cx);
@@ -1509,7 +1506,7 @@ impl Workbench {
     fn render_font_list(&self, list: FontList, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = window.viewport_size();
-        let by = self.font_tiles.borrow().get(&list.slot).copied().unwrap_or_default();
+        let by = list.hung.bounds(list.by);
         let rows = Rc::new(self.font_list_rows(&list, cx));
         let chosen = crate::fonts::Custom::of(&self.cfg.app, &self.cfg.terminal);
         let (now, now_style) = (list.slot.family(&chosen).to_string(), list.slot.style(&chosen).to_string());
@@ -1691,11 +1688,13 @@ impl Workbench {
             .child(field)
             .child(body)
             .with_animation(ElementId::Name(format!("font-list-in-{}", list.serial).into()), Animation::new(MENU_IN).with_easing(ease_out_quint()), move |d, t| d.opacity(t));
-        let shut = |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+        let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.font_list = None;
             window.focus(&this.settings_focus, cx);
             cx.notify();
         };
+        let card = hanging(&list.hung, list.by, told(cx, close), card);
+        let shut = move |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| close(this, window, cx);
         div().id("font-list-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
 
@@ -4177,9 +4176,12 @@ fn section(title: &'static str, groups: Vec<AnyElement>, theme: &gpui_component:
 /// for, the row ↑ and ↓ are on, and the opening it belongs to; the family
 /// whose styles show, one whose styles are going, and the last family
 /// opened or shut (whether it opened, a count, and when).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct FontList {
     pub(crate) slot: crate::fonts::Slot,
+    /// Its tile as it opened, and what keeps it by that, wherever it goes.
+    pub(crate) by: Bounds<Pixels>,
+    pub(crate) hung: Hung,
     pub(crate) at: usize,
     pub(crate) serial: u32,
     pub(crate) open: Option<String>,

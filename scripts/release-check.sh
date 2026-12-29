@@ -41,6 +41,9 @@ elif [[ "$(uname)" == Darwin ]]; then
 ${said##*Error: }"
 fi
 
+# What is kept over time is in its columns (docs/docs.md of the standards, Records).
+Rscript scripts/records.R --check || fail "a record is not as it should be (Rscript scripts/records.R --check)"
+
 # It thanks those whose work the app is built on (docs/docs.md of the standards, The README).
 grep -q "^## Acknowledgments" README.md || fail "README.md has no Acknowledgments"
 

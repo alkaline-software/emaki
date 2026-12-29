@@ -17,8 +17,10 @@ const CONTEXT: &str = "OfficePicker";
 /// What the window's edge is kept clear by.
 const EDGE: f32 = 8.;
 
+#[derive(Clone)]
 struct Out {
     under: Bounds<Pixels>,
+    hung: Hung,
     at: Instant,
     going: bool,
 }
@@ -46,13 +48,13 @@ impl Shell {
 
     /// What it drops from.
     pub fn under(&self) -> Option<Bounds<Pixels>> {
-        self.out.as_ref().map(|o| o.under)
+        self.out.as_ref().map(|o| o.hung.bounds(o.under))
     }
 
     /// It stands under another place from now on.
     pub fn stand_under(&mut self, under: Bounds<Pixels>) {
         if let Some(out) = self.out.as_mut().filter(|o| !o.going) {
-            out.under = under;
+            (out.under, out.hung) = (under, Hung::default());
         }
     }
 }
@@ -72,7 +74,7 @@ pub fn drop_card<V: Drops>(v: &mut V, under: Bounds<Pixels>, window: &mut Window
     let back = window.focused(cx);
     let shell = v.shell();
     shell.back = back;
-    shell.out = Some(Out { under, at: Instant::now(), going: false });
+    shell.out = Some(Out { under, hung: Hung::default(), at: Instant::now(), going: false });
     cx.notify();
     true
 }
@@ -107,7 +109,7 @@ pub fn width(wide: f32, window: &Window) -> f32 {
 /// one with no room under it stands higher.
 pub fn height<V: Drops>(v: &mut V, tall: f32, least: f32, window: &Window) -> f32 {
     let room = f32::from(window.viewport_size().height);
-    let under = v.shell().out.as_ref().map_or(0., |o| f32::from(o.under.bottom()));
+    let under = v.shell().out.as_ref().map_or(0., |o| f32::from(o.hung.bounds(o.under).bottom()));
     tall.min((room - under - 4. - EDGE).max(least)).min(room - 2. * EDGE)
 }
 
@@ -115,9 +117,10 @@ pub fn height<V: Drops>(v: &mut V, tall: f32, least: f32, window: &Window) -> f3
 /// of. `focus` has the keyboard while nothing in it does.
 pub fn render<V: Drops>(v: &mut V, focus: &FocusHandle, body: Div, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
-    let Some(Out { under, at, going }) = v.shell().out else { return div().into_any_element() };
+    let Some(Out { under: tied, hung, at, going }) = v.shell().out.clone() else { return div().into_any_element() };
     let (t, moving) = run(at, if going { MENU_OUT } else { MENU_IN });
     let t = if going { 1. - t } else { t };
+    let under = hung.bounds(tied);
     let at = point(under.left(), under.bottom() + px(4. * t));
     let card = v_flex()
         .id("part-card")
@@ -142,7 +145,7 @@ pub fn render<V: Drops>(v: &mut V, focus: &FocusHandle, body: Div, window: &mut 
     deferred(
         div()
             .child(anchored().position(Point::default()).child(div().relative().w(room.width).h(room.height).child(sheet)))
-            .child(anchored().position(at).snap_to_window_with_margin(px(EDGE)).child(card)),
+            .child(anchored().position(at).hangs(&hung, tied, crate::widgets::told(cx, |this: &mut V, window, cx| put_away(this, window, cx))).snap_to_window_with_margin(px(EDGE)).child(card)),
     )
     .with_priority(1)
     .into_any_element()

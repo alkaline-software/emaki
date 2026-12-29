@@ -45,6 +45,9 @@ pub struct Card<W> {
     pub what: W,
     pub(crate) fields: Vec<(SharedString, Entity<InputState>)>,
     at: Point<Pixels>,
+    /// What it stands by, wherever that goes: a card with words in it stays.
+    hung: Hung,
+    spot: Bounds<Pixels>,
     /// Whether it stands over that place: its tool is at the window's foot.
     up: bool,
     dress: Dress,
@@ -160,7 +163,7 @@ pub fn open<V: Asks>(v: &mut V, what: V::What, fields: Vec<(SharedString, String
     let tall = if many { 34. * fields.len() as f32 + 60. } else { 44. };
     let up = crate::widgets::goes_up(spot, tall);
     let at = if up { spot.origin - point(px(0.), px(6.)) } else { spot.bottom_left() + point(px(0.), px(6.)) };
-    *v.card_mut() = Some(Card { what, fields, at, up, dress, born: Instant::now() });
+    *v.card_mut() = Some(Card { what, fields, at, hung: Hung::default(), spot, up, dress, born: Instant::now() });
     cx.notify();
 }
 
@@ -260,9 +263,9 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
     let sheet = press_round("ask-sheet", window.viewport_size(), v.bare(window), cx.listener(|this, _, window, cx| {
         close(this, window, cx);
     }));
-    let at = ask.at;
+    let (at, hung, spot) = (ask.hung.moved(ask.at), ask.hung.clone(), ask.spot);
     Some(
-        deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(at).when(ask.up, |a| a.anchor(Anchor::BottomLeft)).snap_to_window_with_margin(px(8.)).child(card)))
+        deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(at).hangs_on(&hung, spot).when(ask.up, |a| a.anchor(Anchor::BottomLeft)).snap_to_window_with_margin(px(8.)).child(card)))
             .with_priority(1)
             .into_any_element(),
     )

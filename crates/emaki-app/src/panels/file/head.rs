@@ -287,10 +287,8 @@ impl Workbench {
                 .children(part(1. - there.apps, STEP, || {
                     // The menu hangs under the button and leaves all of it
                     // clear, so a second press on it shuts the menu.
-                    let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-                    let drawn = at.clone();
                     act("file-more", "icons/ellipsis.svg", t("More"))
-                        .child(canvas(move |b, _, _| drawn.set(b), |_, _, _, _| ()).absolute().inset_0())
+                        .child(anchor(&self.drops, "file-more"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             swallow_click(window, cx);
                             let mut rows = Vec::new();
@@ -312,7 +310,8 @@ impl Workbench {
                             if !plan.enlarge {
                                 rows.push((if big { t("Restore") } else { t("Enlarge") }, MenuDo::FileHead(HeadDo::Enlarge)));
                             }
-                            this.open_menu(at.get().bottom_left() + point(px(0.), px(4.)), rows, cx);
+                            let at = this.drops.borrow().get("file-more").copied().unwrap_or_default().bottom_left();
+                            this.open_menu(at + point(px(0.), px(4.)), rows, cx);
                         }))
                         .into_any_element()
                 }))

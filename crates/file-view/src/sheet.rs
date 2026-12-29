@@ -343,10 +343,6 @@ type Kept = (u64, Arc<RenderImage>);
 
 /// The least and the most a zoom goes to.
 const ENDS: (f32, f32) = (0.25, 4.);
-/// How small a table is made to bring all its columns into the room.
-const LEAST_FIT: f32 = 0.8;
-/// What the scrollbar at the right has of the room.
-const BAR_ROOM: f32 = 14.;
 
 pub struct SheetPane {
     pub path: PathBuf,
@@ -381,14 +377,10 @@ pub struct SheetPane {
     at: Rc<Cell<(f64, f64)>>,
     /// Where the whole drawing is in the window.
     frame: Rc<Cell<Bounds<Pixels>>>,
+    /// 100% for every table as it opens, whatever its room: most are larger than any window, and one drawn small to bring its columns in was drawn at the least size there was.
     pub zoom: f32,
-    /// How that was come to: by the room (`Fit::Page`), or chosen.
-    shown: Fit,
-    /// The sheet's room across, said before each draw, and what the table
-    /// takes of it at 100% as it was when it was last fitted: a column
-    /// written in or pulled wider does not turn the size of the rest.
+    /// The sheet's room across, said before each draw.
     pub(crate) wide: f32,
-    table_w: Option<f32>,
     magnet: Magnet,
     geo: RefCell<Option<(GeoKey, Rc<Geo>)>>,
     size: Option<(bool, u32, f32)>,
@@ -654,9 +646,7 @@ impl SheetPane {
             at: Default::default(),
             frame: Default::default(),
             zoom: 1.,
-            shown: Fit::Page,
             wide: 0.,
-            table_w: None,
             magnet: Magnet::default(),
             geo: Default::default(),
             size: None,
@@ -744,7 +734,7 @@ impl SheetPane {
 
     /// Where a file opens: a text's first cell of data, a workbook where it
     /// was left. How large it was is the file's to keep, and no size it
-    /// opens at: every file opens at the size that fits (`fit_on`).
+    /// opens at: every table opens at 100%.
     fn land(&mut self) {
         if let Some(b) = self.data.book() {
             let (at, top) = (b.doc().selection.active, b.sheet().view_top_left);
@@ -2189,72 +2179,18 @@ impl SheetPane {
         cx.notify();
     }
 
-    /// How large the table is where it fits the room by itself: 100%, and
-    /// in a room too narrow for all its columns as much smaller as brings
-    /// them in, down to where it is still read well. What is wider than that
-    /// is scrolled across.
-    fn fitted(&mut self) -> f32 {
-        let (geo, zoom) = (self.geo(), self.zoom as f64);
-        let cols = self.data.filled().1.min(geo.n.1);
-        let table = *self.table_w.get_or_insert_with(|| (geo.x(cols) / zoom) as f32);
-        if self.wide <= 0. || table <= 0. {
-            return self.zoom;
-        }
-        ((self.wide - geo.num_w - BAR_ROOM) / table).clamp(LEAST_FIT, 1.)
-    }
-
-    /// The size kept to the room, before each draw.
-    fn fit_on(&mut self) {
-        if self.shown != Fit::Page {
-            return;
-        }
-        let to = self.fitted();
-        if (to - self.zoom).abs() > 1e-4 {
-            let (at, k) = (self.at.get(), (to / self.zoom) as f64);
-            self.zoom = to;
-            self.at.set((at.0 * k, at.1 * k));
-        }
-    }
-
-    /// As the file opened: the size its room gives it.
-    pub fn fit_page(&mut self, cx: &mut Context<Self>) {
-        (self.shown, self.table_w) = (Fit::Page, None);
-        self.fit_across();
-        cx.notify();
-    }
-
-    /// A table that fits its room stands at its beginning, with none of it left out at the left.
-    fn fit_across(&mut self) {
-        let to = self.fitted();
-        if self.table_w.is_some_and(|w| w * to + self.geo().num_w <= self.wide) {
-            self.at.set((0., self.at.get().1));
-        }
-    }
-
-    /// A pinch, or ⌘ and the wheel: through every size, held at 100% and at
-    /// the one that fits (`magnet.rs`).
+    /// A pinch, or ⌘ and the wheel: through every size, held at 100%
+    /// (`magnet.rs`).
     fn zoom_by(&mut self, by: f32, about: Point<Pixels>, cx: &mut Context<Self>) {
-        let fit = self.fitted();
-        let notches = size::notches(fit, None, fit);
-        match size::turned(self.magnet.turn(self.zoom, by, &notches.iter().map(|n| n.1).collect::<Vec<_>>(), ENDS), &notches) {
-            Fit::At(to) => self.zoom_to(to, Some(about), cx),
-            // Come to by hand, about the pointer, and kept to the room.
-            _ => {
-                self.zoom_to(fit, Some(about), cx);
-                self.shown = Fit::Page;
-                self.fit_across();
-                cx.notify();
-            }
+        let whole = (Fit::At(1.), 1.);
+        if let Fit::At(to) = size::turned(self.magnet.turn(self.zoom, by, &[whole.1], ENDS), &[whole]) {
+            self.zoom_to(to, Some(about), cx);
         }
     }
 
     /// Larger or smaller about a point of the window, or about the view's
     /// top left, and so until another size is chosen.
     pub fn zoom_to(&mut self, to: f32, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        if self.shown != Fit::At(to) {
-            self.shown = Fit::At(to);
-            cx.notify();
-        }
         if (to - self.zoom).abs() < 1e-4 {
             return;
         }
@@ -2269,14 +2205,18 @@ impl SheetPane {
         let k = (to / self.zoom) as f64;
         self.zoom = to;
         self.panes_sized(k);
-        self.scroll_to((x + at.0) * k - x, (y + at.1) * k - y);
+        // By a key the first row and column in sight stay the first: what is frozen over them is as much larger, and to hold a point under it pushed a row up behind it.
+        match about {
+            Some(_) => self.scroll_to((x + at.0) * k - x, (y + at.1) * k - y),
+            None => self.scroll_to(at.0 * k, at.1 * k),
+        }
         cx.notify();
     }
 
     /// One of the steps a zoom key takes, or with none as the file opened.
     pub fn zoom_step(&mut self, by: i32, cx: &mut Context<Self>) {
         if by == 0 {
-            return self.fit_page(cx);
+            return self.zoom_to(1., None, cx);
         }
         self.zoom_to(size::step(self.zoom, by > 0, ENDS), None, cx);
     }
@@ -2326,7 +2266,7 @@ impl SheetPane {
 
     /// The sheet that has come to show, where it was left.
     fn on_sheet(&mut self, ix: usize, cx: &mut Context<Self>) {
-        (self.object, self.table_w) = (None, None);
+        self.object = None;
         (self.controls.making, self.controls.drawing) = (None, None);
         match self.places.get(&ix).cloned() {
             Some((sel, at)) => {
@@ -2354,7 +2294,6 @@ impl Render for SheetPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _within = crate::widgets::within();
         self.drag_on(window, cx);
-        self.fit_on();
         crate::left::keep(self, window, cx);
         let theme = cx.theme().clone();
         self.panes_sync();
