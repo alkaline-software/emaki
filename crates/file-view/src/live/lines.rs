@@ -181,6 +181,26 @@ impl Doc {
         self.end()
     }
 
+    /// The places at many offsets, one after another down the text: each is looked
+    /// for from the last one's line. From the text's start each time, a letter found
+    /// two hundred thousand times in a long one kept its window waiting.
+    pub fn places(&self) -> impl FnMut(usize) -> Pos + '_ {
+        let (mut line, mut start) = (0, 0);
+        move |offset| {
+            if offset < start {
+                (line, start) = (0, 0);
+            }
+            while offset > start + self.lines[line].len() {
+                if line + 1 == self.lines.len() {
+                    return self.end();
+                }
+                start += self.lines[line].len() + 1;
+                line += 1;
+            }
+            self.clamp(Pos::new(line, offset - start))
+        }
+    }
+
     /// The offset of a place in UTF-16 units, as an input method counts.
     pub fn utf16_of(&self, p: Pos) -> usize {
         let p = self.clamp(p);
@@ -423,14 +443,16 @@ impl Doc {
     /// The text made into another, as a step on neither list yet.
     fn turned_into(&mut self, text: &str, foreign: bool) -> (Edit, Changes) {
         let changes = merge::edits(&self.text(), text);
-        let parts = changes
+        let mut place = self.places();
+        let mut parts: Vec<Part> = changes
             .iter()
-            .rev()
             .map(|(r, with)| {
-                let (from, to) = (self.pos_of(r.start), self.pos_of(r.end));
+                let (from, to) = (place(r.start), place(r.end));
                 Part { from, removed: self.slice(from, to), inserted: with.clone() }
             })
             .collect();
+        parts.reverse();
+        drop(place);
         let e = Edit { parts, sel_before: Sel::default(), sel_after: Sel::default(), others_before: Vec::new(), others_after: Vec::new(), at: Instant::now() - COALESCE, foreign };
         self.apply(&e);
         (e, changes)
@@ -938,6 +960,15 @@ mod tests {
         assert_eq!(d.utf16_len(), 16);
         assert_eq!(d.offset_of(Pos::new(1, 2)), 19);
         assert_eq!(d.pos_of(19), Pos::new(1, 2));
+    }
+
+    #[test]
+    fn many_places_are_those_found_one_by_one() {
+        let d = Doc::from_text("first\n\nthe sécond line\nlast");
+        let mut at = d.places();
+        for offset in (0..40).chain([3, 9, 0, 27]) {
+            assert_eq!(at(offset), d.pos_of(offset), "{offset}");
+        }
     }
 
     #[test]

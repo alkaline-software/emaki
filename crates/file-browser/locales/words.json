@@ -530,6 +530,15 @@
   "de": "{day}. {month} {year}",
   "es": "{day} {month} {year}"
  },
+ "{name} cannot be a folder's name": {
+  "zh-Hans": "“{name}”不能用作文件夹名称",
+  "zh-Hant": "「{name}」不能用作檔案夾名稱",
+  "ja": "“{name}”はフォルダ名に使えません",
+  "ko": "“{name}”은(는) 폴더 이름으로 쓸 수 없습니다",
+  "fr": "« {name} » ne peut pas être un nom de dossier",
+  "de": "„{name}“ kann kein Ordnername sein",
+  "es": "«{name}» no puede ser el nombre de una carpeta"
+ },
  "{name} cannot be moved into itself": {
   "zh-Hans": "无法将 {name} 移到其自身中",
   "zh-Hant": "無法將 {name} 移到其自身中",
@@ -548,6 +557,15 @@
   "de": "{name} ist ein Ordner",
   "es": "{name} es una carpeta"
  },
+ "{name} is already there": {
+  "zh-Hans": "{name} 已经存在",
+  "zh-Hant": "{name} 已經存在",
+  "ja": "{name} はすでにあります",
+  "ko": "{name}이(가) 이미 있습니다",
+  "fr": "{name} existe déjà",
+  "de": "{name} ist bereits vorhanden",
+  "es": "{name} ya existe"
+ },
  "{name} is already there. Replace it?": {
   "zh-Hans": "{name} 已经存在，要替换它吗？",
   "zh-Hant": "{name} 已經存在，要取代它嗎？",
@@ -556,6 +574,15 @@
   "fr": "{name} existe déjà. Le remplacer ?",
   "de": "{name} ist bereits vorhanden. Ersetzen?",
   "es": "{name} ya existe. ¿Reemplazarlo?"
+ },
+ "{name} is no longer there": {
+  "zh-Hans": "{name} 已不存在",
+  "zh-Hant": "{name} 已不存在",
+  "ja": "{name} はもうありません",
+  "ko": "{name}이(가) 더 이상 없습니다",
+  "fr": "{name} n’existe plus",
+  "de": "{name} ist nicht mehr vorhanden",
+  "es": "{name} ya no existe"
  },
  "{name} moved": {
   "zh-Hans": "已移动 {name}",

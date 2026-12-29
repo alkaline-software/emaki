@@ -11,6 +11,14 @@ use crate::widgets::Lights as _;
 /// How tall a section's name is in the list.
 pub(super) const HEAD: f32 = 28.;
 
+/// The deck before a section was made, and as it was `made`.
+pub(super) struct Unmade {
+    deck: Arc<Presentation>,
+    selection: deckcraft_engine::Selection,
+    history: deckcraft_engine::History,
+    made: Arc<Presentation>,
+}
+
 /// Which section each slide is in, in the order of the deck; nothing where there are none.
 pub(super) fn of_slides(deck: &Presentation) -> Vec<usize> {
     if deck.sections.is_empty() {
@@ -181,8 +189,9 @@ impl DeckPane {
     }
 
     /// A section from the first slide chosen on, its name written in its head
-    /// as it is made.
+    /// as it is made: Escape there and none is (`section_named`).
     fn add_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.session.doc().ok().map(|st| (st.doc.clone(), st.selection.clone(), st.history.clone()));
         // The slides before the first section made are in one of their own, named in the person's language.
         let (at, first) = (self.first_chosen(), self.deck().is_some_and(|d| d.sections.is_empty()));
         self.section_run("section.add", json!({"at": at, "name": t("Untitled Section")}), cx);
@@ -196,7 +205,16 @@ impl DeckPane {
         }
         if let Some(n) = self.deck().and_then(|d| of_slides(d).get(at).copied()) {
             self.name_section(n, window, cx);
+            self.part_new = was.zip(self.deck().cloned()).map(|((deck, selection, history), made)| Unmade { deck, selection, history, made });
         }
+    }
+
+    /// The section just made was not to be: the deck and its steps as they were.
+    fn unmake_section(&mut self, new: Unmade, cx: &mut Context<Self>) {
+        if let Some(st) = self.session.active_mut().filter(|st| Arc::ptr_eq(&st.doc, &new.made)) {
+            (st.doc, st.selection, st.history) = (new.deck, new.selection, new.history);
+        }
+        self.after(cx);
     }
 
     /// A section's name written in its head, which is brought into sight.
@@ -214,12 +232,20 @@ impl DeckPane {
 
     fn section_named(&mut self, over: Over, window: &mut Window, cx: &mut Context<Self>) {
         let Some(naming) = self.part_named.take() else { return };
+        let new = self.part_new.take();
         let (name, n) = (naming.typed(cx).trim().to_string(), naming.of);
         let had = self.deck().and_then(|d| d.sections.get(n)).map(|s| s.name.clone());
         if over != Over::Undone && !name.is_empty() && had.is_some_and(|had| had != name) {
             let was = self.is_folded(n);
             self.section_run("section.rename", json!({"index": n, "name": name}), cx);
+            // Made and named are one step.
+            if let Some(st) = self.session.active_mut().filter(|_| new.is_some()) {
+                st.history.undo.pop();
+            }
             self.fold(n, was, cx);
+        }
+        if let Some(new) = new.filter(|_| over == Over::Undone) {
+            self.unmake_section(new, cx);
         }
         if over != Over::Left {
             window.focus(&self.focus, cx);

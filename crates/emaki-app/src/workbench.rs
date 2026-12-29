@@ -896,7 +896,7 @@ pub const SETTINGS_PAGES: &[(&str, &[(&str, &str)])] = &[
     ("shortcuts", &[("window", phrase("Window")), ("file", phrase("Files")), ("editor", phrase("Editor"))]),
 ];
 
-/// The names sections had until v0.8.4, each with where its rows went.
+/// The names sections had until v0.9.0, each with where its rows went.
 const SETTINGS_ONCE: &[(&str, &str)] = &[("appearance", "general"), ("text", "fonts"), ("models", "agents"), ("sessions", "agents"), ("panels", "conversation"), ("remote", "devices"), ("updates", "about")];
 
 /// The section a name stands for, and the page in it when it names a

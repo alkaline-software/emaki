@@ -921,6 +921,10 @@ mod tests {
             p.path = dir.join(name).to_string_lossy().into();
             write(&p).unwrap();
             assert_eq!(read(FilePath::new(&p.path), None).unwrap().unwrap(), p, "{name}");
+            // One just made has nobody in it yet.
+            p.all.clear();
+            write(&p).unwrap();
+            assert_eq!(read(FilePath::new(&p.path), None).unwrap().unwrap(), p, "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

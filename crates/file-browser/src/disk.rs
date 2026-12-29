@@ -16,6 +16,8 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::words::tf;
+
 /// The person's home.
 pub fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -50,19 +52,16 @@ pub const MOST: usize = 50_000;
 pub fn make_folder(path: &str, name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || (cfg!(windows) && name.contains('\\')) {
-        return Err(format!("{name:?} cannot be a folder's name"));
+        return Err(tf("{name} cannot be a folder's name", &[("name", &name)]));
     }
     let to = Path::new(path).join(name);
-    std::fs::create_dir(&to).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { tf("{name} is already there", &[("name", &name)]) } else { e.to_string() })?;
     Ok(to.to_string_lossy().to_string())
 }
 
-/// A new folder in `path`, named `name`, or `name 2` and on where that is
-/// taken: its path.
-pub fn make_new(path: &str, name: &str) -> Result<String, String> {
-    let dir = Path::new(path);
-    let free = (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|n| std::fs::symlink_metadata(dir.join(n)).is_err());
-    make_folder(path, &free.unwrap_or_else(|| name.to_string()))
+/// A name for a new folder: `name`, or `name 2` and on where that is `taken`.
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|n| !taken(n)).unwrap_or_else(|| name.to_string())
 }
 
 /// The parent of a folder as `list` names it; none at the top.
@@ -276,10 +275,10 @@ const DONE_MOST: usize = 100;
 /// all this does, so nothing is ever half copied.
 pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
     if std::fs::symlink_metadata(from).is_err() {
-        return Err(format!("{} is no longer there", name(from)));
+        return Err(tf("{name} is no longer there", &[("name", &name(from))]));
     }
     if std::fs::symlink_metadata(to).is_ok() {
-        return Err(format!("{} is already there", name(to)));
+        return Err(tf("{name} is already there", &[("name", &name(to))]));
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -525,10 +524,11 @@ mod tests {
         let made = make_folder(&at, "gamma").unwrap();
         assert!(std::path::Path::new(&made).is_dir());
         assert!(make_folder(&at, "a/b").is_err());
-        // A new one never takes another's name, nor a file's.
+        assert!(make_folder(&at, "gamma").is_err(), "one there already is not made again");
+        // A new one is never offered another's name, nor a file's.
         std::fs::write(dir.join("gamma 2"), "x").unwrap();
-        assert_eq!(make_new(&at, "gamma").as_deref(), Ok(dir.join("gamma 3").to_string_lossy().as_ref()));
-        std::fs::remove_dir(dir.join("gamma 3")).unwrap();
+        assert_eq!(free_name("gamma", |n| dir.join(n).exists()), "gamma 3");
+        assert_eq!(free_name("delta", |n| dir.join(n).exists()), "delta");
         std::fs::remove_file(dir.join("gamma 2")).unwrap();
         let l = list(&at).unwrap();
         let names: Vec<(&str, bool)> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();

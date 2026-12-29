@@ -307,7 +307,13 @@ impl Pane {
     /// Whether it may have another name now: a save under way is written to the
     /// old one.
     pub fn may_be_renamed(&self, cx: &App) -> bool {
-        self.untitled.is_none() && !self.formatting && !self.deck().is_some_and(|d| d.read(cx).saving()) && self.path.is_file()
+        self.has_a_name(cx) && self.path.is_file()
+    }
+
+    /// The same by what is known of it, with no look at the disk: for what asks
+    /// at every frame.
+    pub fn has_a_name(&self, cx: &App) -> bool {
+        self.untitled.is_none() && !self.gone && !self.formatting && !self.deck().is_some_and(|d| d.read(cx).saving())
     }
 
     /// The keyboard is about to be another's for a moment, a question's or a

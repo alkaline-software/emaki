@@ -393,6 +393,8 @@ pub struct DeckPane {
     anchors: crate::widgets::Anchors,
     /// The section whose name is written in its head.
     part_named: Option<crate::naming::Naming<usize>>,
+    /// What the deck was before the section being named was made, for as long as it is.
+    part_new: Option<sections::Unmade>,
     /// A chart's title being written over on its slide.
     titles: titles::Titles,
     /// How many words each slide has, for the foot.
@@ -602,6 +604,7 @@ impl DeckPane {
             notes_at: Default::default(),
             anchors: Default::default(),
             part_named: None,
+            part_new: None,
             titles: Default::default(),
             counted: Default::default(),
             picker,

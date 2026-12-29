@@ -31,7 +31,7 @@ use cursors::Cursor;
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::input;
 
-use super::layout::{Cache, Reader, Rhythm, Row, Target, TextRow, Widget, CELL_X};
+use super::layout::{Cache, Haste, Reader, Rhythm, Row, Target, TextRow, Widget, CELL_X};
 use super::lines::{list_line, next_marker, quote_line, Doc, ListKind, Pos, Sel};
 use super::markdown::{self, Analysis, LineKind, SpanKind};
 use super::rhythm;
@@ -584,6 +584,10 @@ pub struct Editor {
     /// frame: what is painted is moved by it, and the scroller has it at the
     /// next (`prepaint`).
     nudge: Pixels,
+    /// Where the page would be, had the text all its lines (`put_down`).
+    short: Option<f32>,
+    /// This frame's time for the lines out of sight is given (`haste`).
+    hasted: bool,
     /// The part of the window the element showed in when last painted,
     /// where a caret out of it is scrolled to, and the scroller's offset
     /// then, which `origin` is of.
@@ -691,6 +695,10 @@ struct Held {
 }
 
 const PIN_FRAMES: u8 = 3;
+/// A text of more lines than this is laid out in haste at another width or size,
+/// and how long a frame gives to the lines out of sight.
+const HASTY: usize = 400;
+const HASTE: Duration = Duration::from_millis(5);
 /// An event of a gesture this long after the last begins another.
 const PIN_REST: Duration = Duration::from_millis(260);
 
@@ -927,6 +935,8 @@ impl Editor {
             eye: None,
             pin: None,
             nudge: px(0.),
+            short: None,
+            hasted: false,
             view: None,
             preferred_x: None,
             lower: None,
@@ -1023,7 +1033,9 @@ impl Editor {
         if foreign {
             self.doc.take_foreign(&text);
         } else {
-            let places = changes.into_iter().map(|(r, with)| (self.doc.pos_of(r.start), self.doc.pos_of(r.end), with)).collect();
+            let mut place = self.doc.places();
+            let places = changes.into_iter().map(|(r, with)| (place(r.start), place(r.end), with)).collect();
+            drop(place);
             self.doc.replace_many(places, before, before);
         }
         let (start, end) = (self.doc.pos_of(start), self.doc.pos_of(end));
@@ -1069,7 +1081,8 @@ impl Editor {
     /// A range that begins past the text, over an earlier one or where an
     /// earlier one begins is left out.
     pub fn apply_edits(&mut self, edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) {
-        let len = self.doc.text().len();
+        let written = self.doc.text();
+        let len = written.len();
         let mut edits: Vec<(Range<usize>, String)> = edits.into_iter().filter(|(r, _)| r.start <= r.end && r.start <= len).map(|(r, t)| (r.start..r.end.min(len), t.replace("\r\n", "\n").replace('\r', "\n"))).collect();
         edits.sort_by_key(|(r, _)| (r.start, r.end));
         // Each as places, held to characters' starts, none over another
@@ -1078,9 +1091,10 @@ impl Editor {
         let mut changes: Vec<(Pos, Pos, String)> = Vec::with_capacity(edits.len());
         let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(edits.len());
         let mut last: Option<(usize, usize)> = None;
+        let mut place = self.doc.places();
         for (r, text) in edits {
-            let (a, b) = (self.doc.pos_of(r.start), self.doc.pos_of(r.end));
-            let (from, to) = (self.doc.offset_of(a), self.doc.offset_of(b));
+            let (from, to) = (written.floor_char_boundary(r.start), written.floor_char_boundary(r.end));
+            let (a, b) = (place(from), place(to));
             if last.is_some_and(|(start, end)| from < end || from == start) || (from == to && text.is_empty()) {
                 continue;
             }
@@ -1088,6 +1102,7 @@ impl Editor {
             spans.push((from, to, text.len()));
             changes.push((a, b, text));
         }
+        drop(place);
         if changes.is_empty() {
             return;
         }
@@ -1867,7 +1882,8 @@ impl Editor {
             Vec::new()
         } else {
             let (reading, _) = self.reading();
-            finder.find(&reading).into_iter().map(|f| (self.doc.pos_of(f.source.start), self.doc.pos_of(f.source.end))).collect()
+            let mut place = self.doc.places();
+            finder.find(&reading).into_iter().map(|f| (place(f.source.start), place(f.source.end))).collect()
         };
         self.find = Rc::new(found);
         if self.find_at >= self.find.len() {
@@ -3322,10 +3338,52 @@ impl Editor {
     fn relayout(&mut self, width: f32, window: &mut Window) {
         self.ghost_lifted();
         self.settle_pieces(width);
+        let haste = self.haste();
         let mut cache = self.cache.borrow_mut();
-        self.reader().lay_out_note(&mut cache, width, window);
+        self.reader().lay_out_in(&mut cache, width, haste, window);
         drop(cache);
         self.lay_ghost(width, window);
+    }
+
+    /// The lines in a view, the text's top where it was last put down.
+    fn lines_seen(&self, view: Bounds<Pixels>) -> Range<usize> {
+        let cache = self.cache.borrow();
+        let (top, foot) = (f32::from(view.top() - self.origin.y) - 1., f32::from(view.bottom() - self.origin.y) + 1.);
+        cache.tops.partition_point(|y| *y <= top).saturating_sub(1)..cache.tops.partition_point(|y| *y <= foot)
+    }
+
+    /// Whether another width or size is laid out in haste (`Haste`): a long text
+    /// that has been drawn is, by what was in sight.
+    fn haste(&mut self) -> Option<Haste> {
+        let (view, _) = self.view.filter(|_| self.painted && self.doc.line_count() > HASTY)?;
+        // It is laid out more than once a frame, and the time is one.
+        let budget = if std::mem::replace(&mut self.hasted, true) { Duration::ZERO } else { HASTE };
+        Some(Haste { near: self.lines_seen(view), budget })
+    }
+
+    /// The page put down, every line in sight laid out: one that was not may come
+    /// to be another height, so the page is put down again. Whether it moved.
+    fn put_down_whole(&mut self, bounds: Bounds<Pixels>, view: Bounds<Pixels>, window: &mut Window) -> (Bounds<Pixels>, bool) {
+        let (mut at, mut moved) = (bounds, false);
+        self.hasted = false;
+        let held = self.pin.as_ref().map(|p| p.frames);
+        for _ in 0..4 {
+            let seek = self.seek;
+            if let (Some(pin), Some(frames)) = (&mut self.pin, held) {
+                pin.frames = frames;
+            }
+            at.origin.y = self.put_down(at, view);
+            moved |= self.nudge != px(0.);
+            self.origin = at.origin;
+            self.view = Some((view, self.scroll.offset().y));
+            self.eye = self.eye_now(view);
+            let seen = self.lines_seen(view);
+            if !self.reader().lay_seen(&mut self.cache.borrow_mut(), seen, window) {
+                break;
+            }
+            self.seek = seek;
+        }
+        (at, moved)
     }
 
     // -- what the view around draws ------------------------------------
@@ -3938,24 +3996,38 @@ impl Editor {
     fn put_down(&mut self, bounds: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
         self.origin = bounds.origin;
         let from = self.scroll.offset();
+        let rough = self.cache.borrow().rough > 0;
+        // Lines still to be laid out (`Haste`) may leave less text than there is, and
+        // the page at its foot short of where it was: it goes on to there as they
+        // are, unless the person has scrolled.
+        let left = self.view.map_or(0., |(_, y)| f32::from(y));
+        let still = [left, left.clamp(-self.most(), 0.)].iter().any(|y| (y - f32::from(from.y)).abs() < 0.5);
+        let owed = if still && (rough || self.short.is_some()) { self.short.unwrap_or(left) - f32::from(from.y) } else { 0. };
         let mut to = f32::from(from.y);
         // What is under the fingers stays there, whatever the eye was on.
         let pinned = self.pin.as_ref().filter(|p| p.frames > 0).and_then(|p| Some(f32::from(p.y - bounds.top()) - self.pin_at(&p.pin)?));
         if let Some(p) = &mut self.pin {
             p.frames = p.frames.saturating_sub(1);
         }
-        let mut held = pinned.unwrap_or_else(|| -self.hold_eye());
+        let mut held = pinned.unwrap_or_else(|| owed - self.hold_eye());
         // A card come out over the text, or gone: the words stay in the window
         // where they were, but at the text's very start.
         if let Some((was, _)) = self.view.filter(|(was, _)| (was.bottom() - view.bottom()).abs() < px(0.5) && from.y < px(0.)) {
             held -= f32::from(view.top() - was.top());
         }
+        self.short = None;
         if held.abs() > 0.01 {
-            to = (to + held).clamp(-self.most(), 0.);
+            let wanted = to + held;
+            to = wanted.clamp(-self.most(), 0.);
+            self.short = (rough && (wanted - to).abs() > 0.5).then_some(wanted);
         }
         let top = |to: f32| bounds.top() + px(to) - from.y;
         let seek = std::mem::replace(&mut self.seek, Seek::Rest);
-        to += self.seek_shift(seek, top(to), view, px(to));
+        let sought = self.seek_shift(seek, top(to), view, px(to));
+        if sought != 0. {
+            self.short = None;
+        }
+        to += sought;
         if (to - f32::from(from.y)).abs() > 0.01 {
             self.scroll.set_offset(point(from.x, px(to)));
         }
@@ -4686,13 +4758,9 @@ impl Element for EditorElement {
             let reached = e.take_reach(bounds);
             // The table first: it moves the caret the page then goes to.
             let slid = e.seek != Seek::Rest && e.slide_to_caret();
-            let top = e.put_down(bounds, view);
-            let bounds = Bounds::new(point(bounds.left(), top), bounds.size);
-            e.origin = bounds.origin;
-            e.view = Some((view, e.scroll.offset().y));
-            e.eye = e.eye_now(view);
+            let (bounds, moved) = e.put_down_whole(bounds, view, window);
             e.painted = true;
-            (bounds, e.nudge != px(0.) || reached || slid || e.pin.as_ref().is_some_and(|p| p.frames > 0))
+            (bounds, moved || reached || slid || e.pin.as_ref().is_some_and(|p| p.frames > 0) || e.cache.borrow().rough > 0)
         });
         if moved {
             window.request_animation_frame();

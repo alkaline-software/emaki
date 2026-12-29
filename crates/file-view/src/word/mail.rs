@@ -536,7 +536,7 @@ impl WordPane {
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = asked.await.ok().flatten().and_then(|a| a.files().into_iter().next()) else { return };
             let _ = this.update_in(cx, |this, window, cx| {
-                let people = People { path: path.to_string_lossy().into(), fields: COLUMNS.map(|c| t(c).to_string()).to_vec(), all: vec![vec![String::new(); COLUMNS.len()]], ..Default::default() };
+                let people = People { path: path.to_string_lossy().into(), fields: COLUMNS.map(|c| t(c).to_string()).to_vec(), ..Default::default() };
                 if let Err(why) = merge::write(&people) {
                     return cx.emit(WordEvent::Said(why));
                 }
@@ -545,7 +545,7 @@ impl WordPane {
                     this.turn_tray(Lists::People, cx);
                 }
                 this.tell_kind(cx);
-                // Its first person is there to be filled in.
+                // Its first person, to be filled in.
                 this.ask(ask::Asked::Person(0), None, window, cx);
             });
         })
@@ -626,12 +626,8 @@ impl WordPane {
     pub(super) fn person_act(&mut self, key: &str, act: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut people) = self.people.clone() else { return };
         match key {
-            "new" => {
-                people.all.push(vec![String::new(); people.fields.len()]);
-                let i = people.all.len() - 1;
-                self.write_list(people, cx);
-                return self.ask(ask::Asked::Person(i), None, window, cx);
-            }
+            // One more than there are, who is in the list once the card is done with.
+            "new" => return self.ask(ask::Asked::Person(people.all.len()), None, window, cx),
             "columns" => return self.ask(ask::Asked::Columns, None, window, cx),
             _ => {}
         }
@@ -668,16 +664,19 @@ impl WordPane {
         .detach();
     }
 
-    /// The fields of one of them, for the card that asks.
+    /// The fields of one of them, for the card that asks: blank for one who is not in the list yet.
     pub(super) fn person(&self, i: usize) -> Vec<(SharedString, String)> {
-        self.people.as_ref().map(|p| p.fields.iter().zip(p.all.get(i).cloned().unwrap_or_default()).map(|(f, v)| (SharedString::from(f.clone()), v)).collect()).unwrap_or_default()
+        self.people.as_ref().map(|p| p.fields.iter().zip(p.all.get(i).cloned().unwrap_or_else(|| vec![String::new(); p.fields.len()])).map(|(f, v)| (SharedString::from(f.clone()), v)).collect()).unwrap_or_default()
     }
 
     pub(super) fn person_is(&mut self, i: usize, typed: Vec<String>, cx: &mut Context<Self>) {
-        if let Some(mut people) = self.people.clone().filter(|p| i < p.all.len()) {
-            people.all[i] = typed;
-            self.write_list(people, cx);
+        let Some(mut people) = self.people.clone() else { return };
+        match people.all.get_mut(i) {
+            Some(one) => *one = typed,
+            None if typed.iter().all(|v| v.trim().is_empty()) => return,
+            None => people.all.push(typed),
         }
+        self.write_list(people, cx);
     }
 
     /// The columns by other names, more of them or fewer: a name left as it was keeps what is in it.

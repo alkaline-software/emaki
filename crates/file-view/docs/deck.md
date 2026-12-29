@@ -83,6 +83,7 @@ What PowerPoint has there and this does not: a sound recorded onto a slide, Ink 
 - **Escape and Tab are bound, in the deck's own contexts.** The window binds both, and a key that is bound reaches no `on_key_down`.
 - **A press is let go in `on_mouse_up`, never only in a listener a drag's frame puts up.** A quick click is over before there is a frame with the press in it.
 - **The view moves by `sight.rs`'s rule** (`bring` in `stage.rs`, `list_jump` in `slides.rs`): the find, a number, a link and an undo jump, the caret and the arrows go no farther than they must, and ⌘A and a format move nothing, on the slide and among the slides. Where a place is comes by sum (`stands`): what was last drawn may be another slide at another size.
+- **A section is made with its name** (`Unmade` in `sections.rs`): Escape in the name puts the deck, the selection and the steps back as they were before it, and made and named are one step of undo.
 - **A step done again goes to the slide it changed** (`came_back`). The engine keeps with it the selection from when it was undone, which may be on any slide, and the change was out of sight.
 - **Escape in a drag takes back the engine's `interaction`** (`drop_drag`). Left open, nothing done after it was a step to undo, and the next undo took away the step before the drag.
 - **A box of words left empty goes** (`leave_box`), with the step that made it. One that is empty in the file stays: looking at a deck changes nothing in it.

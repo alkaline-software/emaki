@@ -52,6 +52,8 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 A file's top is drawn small, on a card that stands for it, by the editor's own reading, layout and rows: `live/editor/still.rs` is an element with no caret, no pointer and no keyboard, `pane/still.rs` what a product asks for (`top` off the window's thread, then `Sheet::new` and `Sheet::draw` with a size, a ground and the first picture). What the pane draws as a view of its own, a callout's formula, a block of HTML, is that view here too.
 
 - Never draw a file's words small by any other way: a second setting is always a little unlike the first, and the two are seen side by side.
+- **At another size or width a long text is laid out where it is looked at, and the rest after** (`Haste` in `live/layout.rs`; December 29, 2026). The lines in sight are right in the frame itself, the others are as tall as they are thought to be (`guess`), and each frame after lays out as many as a few milliseconds hold, those under the page first. What is in sight stands still meanwhile: the line the eye is on, or what is under the fingers, is held (`put_down_whole`), and a page at the text's foot goes back to where it was once there is as much text again (`short`). What asks for the whole at once (a print, a card's still) gives no `Haste`.
+- **Many places of a text are found in one walk** (`Doc::places`), and `pos_of` is for one.
 - The rooms round the words that are a number of points go down with them by `Look::k`; a new one in `layout.rs` is asked for through `Reader::by`, and one in a `paint_` function times `Over::k`.
 - A language's grammar is made ready off the window's thread before a still text is colored (`grammar`), since a page of them would stop for each.
 

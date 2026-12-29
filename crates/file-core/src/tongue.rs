@@ -88,18 +88,47 @@ impl Says {
 /// every pause, and only what was written in it is new.
 const KEPT: usize = 20_000;
 
-type Known = HashMap<u64, Arc<Says>>;
+/// What paragraphs said: the newest, and those before them, which go as the newest
+/// are as many as are kept. All of one document's own are there at its end,
+/// however many: with a bound inside one, a longer one was told whole again at
+/// every pause.
+#[derive(Default)]
+struct Known {
+    now: HashMap<u64, Arc<Says>>,
+    before: HashMap<u64, Arc<Says>>,
+}
+
+impl Known {
+    fn get(&mut self, key: u64) -> Option<Arc<Says>> {
+        if let Some(had) = self.now.get(&key) {
+            return Some(had.clone());
+        }
+        let had = self.before.remove(&key)?;
+        self.now.insert(key, had.clone());
+        Some(had)
+    }
+
+    /// Room made for a document, before it is told.
+    fn turn(&mut self) {
+        if self.now.len() > KEPT {
+            self.before = std::mem::take(&mut self.now);
+        }
+    }
+}
+
+fn known() -> &'static Mutex<Known> {
+    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
 
 fn says(text: &str, tell: Tell) -> Arc<Says> {
-    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
     let key = {
         let mut h = DefaultHasher::new();
         (text, tell as usize).hash(&mut h);
         h.finish()
     };
-    if let Some(had) = crate::held(known).get(&key) {
-        return had.clone();
+    if let Some(had) = crate::held(known()).get(key) {
+        return had;
     }
     let block = text.chars().filter(|c| check::is_block(*c) && c.is_alphabetic()).count();
     let mut end = text.len().min(ENOUGH);
@@ -110,7 +139,8 @@ fn says(text: &str, tell: Tell) -> Arc<Says> {
     let words = latin.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count();
     let letters = latin.chars().filter(|c| c.is_alphabetic()).count();
     let (tag, sure) = match by_short_words(&text[..end]) {
-        _ if letters + block == 0 => Default::default(),
+        // A line of a few letters says nothing that is listened to.
+        _ if letters + block * 3 < SOME_LETTERS => Default::default(),
         // So many of one language's and no other's need no asking, which costs a
         // long document seconds.
         Some((tag, sure)) if block == 0 && sure >= 1. => (tag, sure),
@@ -118,11 +148,7 @@ fn says(text: &str, tell: Tell) -> Arc<Says> {
     };
     let sides = if base(&tag) == "en" || sure < SURE { sides_of_english(text) } else { (0, 0) };
     let new = Arc::new(Says { tag, sure, letters: letters + block * 3, words, block, sides });
-    let mut known = crate::held(known);
-    if known.len() >= KEPT {
-        known.clear();
-    }
-    known.insert(key, new.clone());
+    crate::held(known()).now.insert(key, new.clone());
     new
 }
 
@@ -174,6 +200,7 @@ impl Here {
 /// checked in: none for one in a language there is no check of. What is no prose
 /// in them is blanked before.
 pub fn tell(paragraphs: &[&str], here: &Here, tell: Tell) -> (Told, Vec<Option<&'static str>>) {
+    crate::held(known()).turn();
     let all: Vec<Arc<Says>> = paragraphs.iter().map(|p| says(p, tell)).collect();
     let sides = all.iter().fold((0, 0), |n, s| (n.0 + s.sides.0, n.1 + s.sides.1));
     // The one most of its letters are in, by those that say.
@@ -310,6 +337,29 @@ mod tests {
     fn the_latin_words_of_a_chinese_text_are_still_checked() {
         let here = mac(&["zh-Hans-AU", "en-AU"], "AU");
         assert_eq!(of(&["今天的天气很好，我们去公园散步。", "这个 model 的 output 不对，要再看一遍。"], &here), ("zh".into(), vec![Some("en-GB"); 2]));
+    }
+
+    /// A document of more paragraphs than are kept is told once, and a pause in it
+    /// asks for what is new alone.
+    #[test]
+    fn a_long_document_is_told_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        fn counts(_: &str) -> Option<(String, f32)> {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            Some(("nl".into(), 0.95))
+        }
+        let here = mac(&["en-US"], "US");
+        let all: Vec<String> = (0..KEPT + 5_000).map(|n| format!("Zin nummer {n} staat hier met wat woorden erbij")).collect();
+        let told = |all: &[String]| tell(&all.iter().map(String::as_str).collect::<Vec<_>>(), &here, counts).0.tag;
+        assert_eq!(told(&all), "nl");
+        let once = ASKED.load(Ordering::Relaxed);
+        for n in 0..3 {
+            let mut now = all.clone();
+            now[7] = format!("Een andere zin die {n} keer is geschreven");
+            told(&now);
+        }
+        assert!((KEPT..=all.len()).contains(&once) && ASKED.load(Ordering::Relaxed) <= once + 3, "{once} {}", ASKED.load(Ordering::Relaxed));
     }
 
     #[test]

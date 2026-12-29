@@ -193,47 +193,47 @@ date,version,commit,part,item,unit,before,after,status,note
 2026-12-27,0.8.3,3a12b3ea,transcript,A long round is measured whole the first time it is drawn and at a change of width,ms,100,,left,"A turn of 3,370 rows, debug; some 18 ms for a round of forty steps scrolled to."
 2026-12-27,0.8.3,3a12b3ea,transcript,A round is drawn whole at each frame while words are chosen in it,,,,left,Debug; as every frame of it was before stretch.rs.
 2026-12-27,0.8.3,3a12b3ea,transcript,"Codex's, Pi's and the Antigravity CLI's sessions are read whole at each write",,,,left,Only Claude Code's is built on as it grows (build/grow.rs); still so by the code on December 29.
-2026-12-27,0.8.4,4be8e564,pass,"The foot and narrow rows of a file in the files panel, and the look for computers nearby, from 3a12b3ea",,,,checked,"The foot and the rows are the shared crates', timed in Sekai, and their numbers are in the standards' record."
-2026-12-27,0.8.4,4be8e564,files,Which of the card's corners the file's pane reaches,,,,checked,Three flags read at a draw; not timed.
-2026-12-27,0.8.4,4be8e564,remote,The look for computers nearby,,,,checked,It ends with Emaki; the shell beside it waits on its input and does nothing else.
-2026-12-28,0.8.4,f5c14ac6,pass,"Names written where they stand, the account's limits, pages and players under the window's drawing, from 4be8e564",,,,checked,"The shared crates and the engine were timed in Sekai, and their numbers are in the standards' record: a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest."
-2026-12-28,0.8.4,f5c14ac6,status line,The status line's script at a redraw,ms,54,55,checked,"Fifteen runs each, turn about."
-2026-12-28,0.8.4,f5c14ac6,agents,The account asked for its limits,s,,0.6,checked,"One short run of Claude Code with no model called, only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes."
-2026-12-28,0.8.4,f5c14ac6,files,A video or a page under the window's drawing,,,,checked,"Let go of with its file, as before."
-2026-12-28,0.8.4,72578962,pass,"The settings on settings-panel, and a box that cuts what it holds to its curves, from f5c14ac6",,,,checked,"The engine (scene_mask.rs) and the shared crates were timed in Sekai, three builds turn about: no frame is longer. Their numbers are in the standards' record."
-2026-12-28,0.8.4,72578962,settings,"The settings open on the page with the panels' picture, CPU in ten seconds",s,,0.03,checked,No gpui: waste.
-2026-12-29,0.8.4,5219cace,pass,"The tokens' index, the Usage page, the agents' marks, the CLI screens' readers and the openers, from 72578962",,,,checked,"Made-up home, debug builds turn about: 5,701 sessions in 300 projects, 700 of them Codex's, one of 219 MB with 300 subagents. Before is the pass's start; v0.8.4 without tokens is in the notes. The engine's part is in the standards' record."
-2026-12-29,0.8.4,5219cace,tokens,The first count of all sessions,s,9.3,0.6,done,"256 files are written at a time, where each was a transaction. 9.2 to 9.4 before."
-2026-12-29,0.8.4,5219cace,tokens,"The first count of all sessions, written",MB,330,29,done,
-2026-12-29,0.8.4,5219cace,tokens,"The tokens' index, a look with nothing new",ms,4.2,0.3,done,"A size and a time in memory for each session, where the disk was asked about each at every row."
-2026-12-29,0.8.4,5219cace,tokens,"The long session grown by a reply, counted",ms,17,2.1,done,20 KB were written each time; it is counted in memory now and written with the rest every half minute.
-2026-12-29,0.8.4,5219cace,tokens,"One Codex session written to, counted",ms,25,0.8,done,Codex's folders were walked whole for a subagent's rollout; they are listed again when their time changes.
-2026-12-29,0.8.4,5219cace,tokens,"A second launch, the count read",ms,248,32,done,30 to 34 after.
-2026-12-29,0.8.4,5219cace,tokens,"The sums of everything, all time",ms,7.6,2.4,done,
-2026-12-29,0.8.4,5219cace,search,"The search index's look with nothing new, 5,701 sessions",ms,12.4,0.3,done,"It holds which are indexed as they are, and asked its database about each before."
-2026-12-29,0.8.4,5219cace,window,"A draw with a session showing, 5,701 sessions",ms,13.3,12.5,checked,13.6 without tokens. 12.3 to 14.3 before.
-2026-12-29,0.8.4,5219cace,sessions,"A draw of All Sessions, 5,701 in 300 projects",ms,29.85,19.5,done,"30.6 without tokens. Every session was copied, each folder asked of the disk and every project built. 27.8 to 31.9 before, 18.5 to 20.5 after."
-2026-12-29,0.8.4,5219cace,tokens,"A draw of the Usage page, everything",ms,80.5,12.5,done,"Each session was looked for among all of them and every project drawn; worked out as it changes now. 74 to 87 before, 12 to 13 after."
-2026-12-29,0.8.4,5219cace,tokens,"A draw of the Usage page, a folder",ms,30.5,13.5,done,28 to 33 before.
-2026-12-29,0.8.4,5219cace,transcript,"The long session written to each second, its conversation showing, CPU",%,13.5,8.1,done,Half a minute; 15.4 without tokens.
-2026-12-29,0.8.4,5219cace,transcript,"The long session written to each second, its conversation showing, written",KB,876,216,done,In half a minute.
-2026-12-29,0.8.4,5219cace,tokens,"The long session written to each second, the Usage page showing, CPU",%,28.8,9.0,done,Half a minute.
-2026-12-29,0.8.4,5219cace,rest,"Nothing going on, CPU",%,1.00,1.02,checked,0.95 without tokens; no draw and no process under Emaki in all three.
-2026-12-29,0.8.4,5219cace,rest,"Nothing going on, wakeups a second",count,6,6,checked,The same in all three builds.
-2026-12-29,0.8.4,5219cace,memory,"The counting alone, memory",MB,256,259,checked,
-2026-12-29,0.8.4,5219cace,memory,"The whole app, memory",MB,316,422,checked,"407 without tokens; read once a build, too few times to say anything of."
-2026-12-29,0.8.4,5219cace,tokens,The person's own transcripts counted by both builds,,,,checked,"The same tokens and dollars, session by session."
-2026-12-29,0.8.4,5219cace,window,A tab's right-click menu,,,,done,Made at the press; at every draw it read config.json and looked for Claude Code on the disk.
-2026-12-29,0.8.4,5219cace,sessions,"paths::is_temp_dir, asked of every session at a draw",,,,done,It copies nothing now.
-2026-12-29,0.8.4,5219cace,settings,Whether the Writing section's agent is ready,,,,done,"One found ready is asked again after a minute (suggest_look_again), where its program was started each time the window came to the front; read in the code, not timed."
-2026-12-29,0.8.4,5219cace,terminal,"Codex's screen read, a look",ms,0.09,0.12,checked,Once a second.
-2026-12-29,0.8.4,5219cace,terminal,"Claude Code's screen read, a look",ms,,0.05,checked,Once a second.
-2026-12-29,0.8.4,5219cace,composer,The figure under the composer,,,,checked,A sum of a session's few lines; not said to be timed.
-2026-12-29,0.8.4,5219cace,agents,The agents' marks,,,,checked,"A color each; read, not timed."
-2026-12-29,0.8.4,5219cace,transcript,The ends of a subagent in build.rs,,,,checked,"Kept only as one is told; read, not timed."
-2026-12-29,0.8.4,5219cace,agents,The Antigravity CLI's process,,,,checked,"Let go of after three minutes at rest, as the others are; read, not timed."
-2026-12-29,0.8.4,5219cace,window,The openers as buttons beside the handles,,,,checked,"Read, not timed."
-2026-12-29,0.8.4,5219cace,scan,The archive's state.json written whole at a copy,MB,,1.3,checked,A session at work has one in five minutes.
+2026-12-27,0.9.0,4be8e564,pass,"The foot and narrow rows of a file in the files panel, and the look for computers nearby, from 3a12b3ea",,,,checked,"The foot and the rows are the shared crates', timed in Sekai, and their numbers are in the standards' record."
+2026-12-27,0.9.0,4be8e564,files,Which of the card's corners the file's pane reaches,,,,checked,Three flags read at a draw; not timed.
+2026-12-27,0.9.0,4be8e564,remote,The look for computers nearby,,,,checked,It ends with Emaki; the shell beside it waits on its input and does nothing else.
+2026-12-28,0.9.0,f5c14ac6,pass,"Names written where they stand, the account's limits, pages and players under the window's drawing, from 4be8e564",,,,checked,"The shared crates and the engine were timed in Sekai, and their numbers are in the standards' record: a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest."
+2026-12-28,0.9.0,f5c14ac6,status line,The status line's script at a redraw,ms,54,55,checked,"Fifteen runs each, turn about."
+2026-12-28,0.9.0,f5c14ac6,agents,The account asked for its limits,s,,0.6,checked,"One short run of Claude Code with no model called, only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes."
+2026-12-28,0.9.0,f5c14ac6,files,A video or a page under the window's drawing,,,,checked,"Let go of with its file, as before."
+2026-12-28,0.9.0,72578962,pass,"The settings on settings-panel, and a box that cuts what it holds to its curves, from f5c14ac6",,,,checked,"The engine (scene_mask.rs) and the shared crates were timed in Sekai, three builds turn about: no frame is longer. Their numbers are in the standards' record."
+2026-12-28,0.9.0,72578962,settings,"The settings open on the page with the panels' picture, CPU in ten seconds",s,,0.03,checked,No gpui: waste.
+2026-12-29,0.9.0,5219cace,pass,"The tokens' index, the Usage page, the agents' marks, the CLI screens' readers and the openers, from 72578962",,,,checked,"Made-up home, debug builds turn about: 5,701 sessions in 300 projects, 700 of them Codex's, one of 219 MB with 300 subagents. Before is the pass's start; v0.8.4 without tokens is in the notes. The engine's part is in the standards' record."
+2026-12-29,0.9.0,5219cace,tokens,The first count of all sessions,s,9.3,0.6,done,"256 files are written at a time, where each was a transaction. 9.2 to 9.4 before."
+2026-12-29,0.9.0,5219cace,tokens,"The first count of all sessions, written",MB,330,29,done,
+2026-12-29,0.9.0,5219cace,tokens,"The tokens' index, a look with nothing new",ms,4.2,0.3,done,"A size and a time in memory for each session, where the disk was asked about each at every row."
+2026-12-29,0.9.0,5219cace,tokens,"The long session grown by a reply, counted",ms,17,2.1,done,20 KB were written each time; it is counted in memory now and written with the rest every half minute.
+2026-12-29,0.9.0,5219cace,tokens,"One Codex session written to, counted",ms,25,0.8,done,Codex's folders were walked whole for a subagent's rollout; they are listed again when their time changes.
+2026-12-29,0.9.0,5219cace,tokens,"A second launch, the count read",ms,248,32,done,30 to 34 after.
+2026-12-29,0.9.0,5219cace,tokens,"The sums of everything, all time",ms,7.6,2.4,done,
+2026-12-29,0.9.0,5219cace,search,"The search index's look with nothing new, 5,701 sessions",ms,12.4,0.3,done,"It holds which are indexed as they are, and asked its database about each before."
+2026-12-29,0.9.0,5219cace,window,"A draw with a session showing, 5,701 sessions",ms,13.3,12.5,checked,13.6 without tokens. 12.3 to 14.3 before.
+2026-12-29,0.9.0,5219cace,sessions,"A draw of All Sessions, 5,701 in 300 projects",ms,29.85,19.5,done,"30.6 without tokens. Every session was copied, each folder asked of the disk and every project built. 27.8 to 31.9 before, 18.5 to 20.5 after."
+2026-12-29,0.9.0,5219cace,tokens,"A draw of the Usage page, everything",ms,80.5,12.5,done,"Each session was looked for among all of them and every project drawn; worked out as it changes now. 74 to 87 before, 12 to 13 after."
+2026-12-29,0.9.0,5219cace,tokens,"A draw of the Usage page, a folder",ms,30.5,13.5,done,28 to 33 before.
+2026-12-29,0.9.0,5219cace,transcript,"The long session written to each second, its conversation showing, CPU",%,13.5,8.1,done,Half a minute; 15.4 without tokens.
+2026-12-29,0.9.0,5219cace,transcript,"The long session written to each second, its conversation showing, written",KB,876,216,done,In half a minute.
+2026-12-29,0.9.0,5219cace,tokens,"The long session written to each second, the Usage page showing, CPU",%,28.8,9.0,done,Half a minute.
+2026-12-29,0.9.0,5219cace,rest,"Nothing going on, CPU",%,1.00,1.02,checked,0.95 without tokens; no draw and no process under Emaki in all three.
+2026-12-29,0.9.0,5219cace,rest,"Nothing going on, wakeups a second",count,6,6,checked,The same in all three builds.
+2026-12-29,0.9.0,5219cace,memory,"The counting alone, memory",MB,256,259,checked,
+2026-12-29,0.9.0,5219cace,memory,"The whole app, memory",MB,316,422,checked,"407 without tokens; read once a build, too few times to say anything of."
+2026-12-29,0.9.0,5219cace,tokens,The person's own transcripts counted by both builds,,,,checked,"The same tokens and dollars, session by session."
+2026-12-29,0.9.0,5219cace,window,A tab's right-click menu,,,,done,Made at the press; at every draw it read config.json and looked for Claude Code on the disk.
+2026-12-29,0.9.0,5219cace,sessions,"paths::is_temp_dir, asked of every session at a draw",,,,done,It copies nothing now.
+2026-12-29,0.9.0,5219cace,settings,Whether the Writing section's agent is ready,,,,done,"One found ready is asked again after a minute (suggest_look_again), where its program was started each time the window came to the front; read in the code, not timed."
+2026-12-29,0.9.0,5219cace,terminal,"Codex's screen read, a look",ms,0.09,0.12,checked,Once a second.
+2026-12-29,0.9.0,5219cace,terminal,"Claude Code's screen read, a look",ms,,0.05,checked,Once a second.
+2026-12-29,0.9.0,5219cace,composer,The figure under the composer,,,,checked,A sum of a session's few lines; not said to be timed.
+2026-12-29,0.9.0,5219cace,agents,The agents' marks,,,,checked,"A color each; read, not timed."
+2026-12-29,0.9.0,5219cace,transcript,The ends of a subagent in build.rs,,,,checked,"Kept only as one is told; read, not timed."
+2026-12-29,0.9.0,5219cace,agents,The Antigravity CLI's process,,,,checked,"Let go of after three minutes at rest, as the others are; read, not timed."
+2026-12-29,0.9.0,5219cace,window,The openers as buttons beside the handles,,,,checked,"Read, not timed."
+2026-12-29,0.9.0,5219cace,scan,The archive's state.json written whole at a copy,MB,,1.3,checked,A session at work has one in five minutes.
 2026-12-29,0.8.3,0c2d34f,conversation,"Find reads each text as the view draws it, off the window's thread",ms,,98,done,"200 rounds, 2000 texts of 1.6 KB, 6000 outputs of 80 lines, made up; one item written 0.3 ms, a scan 3 to 20 ms. The scan ran on the window's thread before."
 2026-12-29,0.8.3,d46e5a4,sidebar,The sidebar builds every project at each draw of its own,ms,10.2,3.6,done,"The whole window drawn, CPU a draw over a hundred, 5,000 sessions in 300 projects, one of 3,000 rounds open; debug, turn about: 10.2, 9.7 and 11.1 against 7.7 (the Mac busiest), 2.8, 4.4 and 2.8. Projects over a screen away are room of their height; their rows were 2.3 ms to make, 0.4 now, and as much again and more to lay out. Twelve states of the list the same to the pixel."
 2026-12-29,0.8.3,d46e5a4,sidebar,sync_folders asks every session whether it is live at every draw of the window,us,360,46,done,"5,000 sessions, none live, debug. Only those that may be live are asked (Hub::may_live): written lately, or with something of ours or a Claude Code behind them. After a second's rest the walk alone is some 290, the list being out of the processor's cache."

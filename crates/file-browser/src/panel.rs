@@ -273,8 +273,6 @@ pub struct Browser {
     renaming: Option<(String, Name)>,
     /// How tall a name being written under an icon came out.
     name_tall: Rc<Cell<f32>>,
-    /// A folder just made, whose name is written over once its row is there.
-    rename_after: Option<String>,
     /// What was just done, or why it was not, at the foot for a moment.
     note: Option<(SharedString, bool, Instant)>,
     /// The folders read again after a change, and the rows that came
@@ -419,7 +417,6 @@ impl Browser {
             menu_was: Default::default(),
             renaming: Default::default(),
             name_tall: Default::default(),
-            rename_after: Default::default(),
             note: Default::default(),
             reload_serial: Default::default(),
             rows_coming: Default::default(),
@@ -614,8 +611,12 @@ fn open_window(browser: Entity<Browser>, host: Rc<dyn Host>, title: SharedString
     );
     match opened {
         Ok(handle) => {
-            let _ = handle.update(cx, |_, window, _| {
+            let _ = handle.update(cx, |_, window, cx| {
                 crate::system::close_only(window);
+                window.on_window_should_close(cx, move |_, cx| {
+                    browser.update(cx, |b, _| b.naming_lets_go());
+                    true
+                });
                 host.opened(window);
                 window.activate_window();
             });
@@ -826,7 +827,7 @@ impl Browser {
         self.back.clear();
         self.ahead.clear();
         self.replacing = None;
-        (self.renaming, self.rename_after) = (None, None);
+        self.renaming = None;
         self.note = None;
         (self.crumbs, self.ordering, self.computers, self.menu) = (false, false, false, None);
         self.picker_go(place, start.unwrap_or_default(), false, cx);
@@ -934,6 +935,11 @@ impl Browser {
         self.save_field(window, cx);
     }
 
+    /// The panel is on its way out: a folder still being named is not made.
+    fn naming_lets_go(&mut self) {
+        (self.naming, self.naming_failed) = (None, None);
+    }
+
     fn picker_detach(&mut self) {
         self.done(None);
         self.window = None;
@@ -954,8 +960,8 @@ impl Browser {
     /// off the main thread. `record` keeps where it was for Back.
     fn picker_go(&mut self, place: Option<String>, path: String, record: bool, cx: &mut Context<Self>) {
         self.rename_keep(cx);
+        self.naming_keep(false, cx);
         let p = &mut *self;
-        p.rename_after = None;
         if record && matches!(p.read, Read::Ready(_)) {
             p.back.push((p.place.clone(), p.path.clone()));
             p.ahead.clear();
@@ -1311,9 +1317,12 @@ impl Browser {
 
     /// Do what the panel is for, and close it.
     fn picker_choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A name still being written is the file's before the file is taken.
+        // A name still being written is the file's before the file is taken, and
+        // a folder being made is made: another computer's is on its way, and the
+        // one chosen before it is not what is asked for.
         self.rename_keep(cx);
-        if !self.picker_can_go(cx) {
+        self.naming_keep(false, cx);
+        if self.making || !self.picker_can_go(cx) {
             return;
         }
         let rows = self.picker_rows(cx);
@@ -1378,19 +1387,28 @@ impl Browser {
         self.ask.folder() || self.ask.saves()
     }
 
-    /// New Folder: on this computer it is made at once under a name of its
-    /// own, and that name is written over in its row. On another computer,
-    /// where nothing can be renamed, a row at the head of the list has the
-    /// name, and the folder is made with it.
+    /// New Folder: a row at the head of the list has the name offered, to be
+    /// written over, and the folder is made with it (`naming_keep`): nothing is on
+    /// the disk before, so Escape there leaves nothing made.
     fn picker_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.read, Read::Ready(_)) || !self.makes() {
             return;
         }
-        if self.picker_local() {
-            return self.picker_new_here(window, cx);
+        self.rename_keep(cx);
+        self.naming_keep(false, cx);
+        // What is searched for would leave its row out.
+        if let Some(s) = self.search.clone().filter(|s| !s.read(cx).value().is_empty()) {
+            s.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        let taken = |name: &str| matches!(&self.read, Read::Ready(l) if l.entries.iter().any(|e| e.name == name));
-        let offered = self.ask.fresh.clone().filter(|name| !taken(name)).unwrap_or_else(|| t("Untitled Folder").into());
+        let here = self.picker_here();
+        let taken = |name: &str| match self.picker_local() {
+            true => std::fs::symlink_metadata(Path::new(&here).join(name)).is_ok(),
+            false => match if here == self.path { Some(&self.read) } else { self.kids.get(&here) } {
+                Some(Read::Ready(l)) => l.entries.iter().any(|e| e.name == name),
+                _ => false,
+            },
+        };
+        let offered = self.ask.fresh.clone().filter(|name| !taken(name)).map_or_else(|| disk::free_name(t("Untitled Folder"), taken), |name| name.to_string());
         self.name_tall.set(0.);
         self.naming = Some(Name::begin(&offered, 0..offered.len(), self.view == View::Icons, Self::naming_heard, window, cx));
         self.naming_failed = None;
@@ -1404,54 +1422,64 @@ impl Browser {
     /// The new folder's name is written, or left as it is.
     fn naming_heard(&mut self, field: EntityId, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.naming.as_ref().filter(|n| n.is(field) && !self.making).map(|n| n.typed(cx)) else { return };
-        self.picker_make(name.trim().to_string(), back, window, cx);
-    }
-
-    /// A new folder of this computer, made where the panel is under the name
-    /// offered, or the next free one like it; the list read again with it, its
-    /// name is written over where it stands (`rename_after`).
-    fn picker_new_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rename_keep(cx);
-        // What is searched for would leave its row out.
-        if let Some(s) = self.search.clone().filter(|s| !s.read(cx).value().is_empty()) {
-            s.update(cx, |s, cx| s.set_value("", window, cx));
+        if !self.picker_local() {
+            return self.picker_make(name.trim().to_string(), back, window, cx);
         }
-        let (dir, serial) = (self.picker_here(), self.serial);
-        let offered = self.ask.fresh.clone().filter(|name| !Path::new(&dir).join(name.as_ref()).exists()).unwrap_or_else(|| t("Untitled Folder").into());
-        let task = cx.background_spawn(async move { disk::make_new(&dir, &offered) });
-        cx.spawn(async move |this, cx| {
-            let got = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.serial != serial {
-                    return;
-                }
-                match got {
-                    Ok(made) => {
-                        let to = PathBuf::from(&made);
-                        let slot = this.journal().slot(&to);
-                        this.did(disk::Kind::Made, vec![(slot, to)]);
-                        this.chosen = vec![made.clone()];
-                        this.anchor = Some(made.clone());
-                        this.rename_after = Some(made);
-                        this.picker_reload(cx);
-                    }
-                    Err(e) => this.picker_say(e, true, cx),
-                }
-            });
-        })
-        .detach();
+        self.naming_keep(back, cx);
+        if let Some(f) = self.focus.clone().filter(|_| back && self.naming.is_none()) {
+            window.focus(&f, cx);
+        }
     }
 
-    /// The row of a folder just made is there: it is brought into sight, and
-    /// its name written over.
-    fn picker_name_made(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.rename_after.clone().filter(|p| self.picker_rows(cx).iter().any(|r| r.path == *p)) else { return };
-        self.rename_after = None;
-        self.picker_reveal(&path, cx);
-        self.picker_rename_start(path, window, cx);
+    /// The folder being named is made, on this computer, its row where it stands
+    /// among the others at once: at Return (`back`), which keeps the field where it
+    /// could not be, and when the name is left for something else. With no name
+    /// there is none.
+    fn naming_keep(&mut self, back: bool, cx: &mut Context<Self>) {
+        if !self.picker_local() {
+            return;
+        }
+        let Some(field) = self.naming.take() else { return };
+        cx.notify();
+        let (name, here) = (field.typed(cx).trim().to_string(), self.picker_here());
+        if name.is_empty() {
+            self.naming = back.then_some(field);
+            return;
+        }
+        match disk::make_folder(&here, &name) {
+            Ok(made) => {
+                self.naming_failed = None;
+                let to = PathBuf::from(&made);
+                let slot = self.journal().slot(&to);
+                self.did(disk::Kind::Made, vec![(slot, to)]);
+                self.made_here(&here, &name);
+                self.chosen = vec![made.clone()];
+                self.anchor = Some(made.clone());
+                self.reveal_after = Some(made);
+                self.picker_reload(cx);
+            }
+            Err(why) if back && self.view == View::List => (self.naming, self.naming_failed) = (Some(field), Some(why)),
+            Err(why) => {
+                self.naming = back.then_some(field);
+                self.picker_say(why, true, cx);
+            }
+        }
     }
 
-    /// The folder named is made where the panel is, and chosen there; the
+    /// A folder just made, in the rows there are before they are read again: what
+    /// is pressed next finds it.
+    fn made_here(&mut self, dir: &str, name: &str) {
+        let how = self.how();
+        let read = if dir == self.path { Some(&mut self.read) } else { self.kids.get_mut(dir) };
+        if let Some(Read::Ready(l)) = read {
+            let mut to = Listing::clone(l);
+            to.entries.push(Entry { name: name.to_string(), dir: true, modified: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64), size: None });
+            how.set(&mut to);
+            *l = Rc::new(to);
+        }
+    }
+
+    /// The folder named is made where the panel is on another computer, and chosen there; the
     /// keyboard is the list's again (`back`), or stays where it went.
     fn picker_make(&mut self, name: String, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if name.is_empty() {
@@ -2140,6 +2168,9 @@ impl Browser {
                 }
                 cx.stop_propagation();
                 cx.notify();
+            } else if cmd && k.key == "w" {
+                cx.stop_propagation();
+                window.remove_window();
             }
             return;
         }
@@ -2264,7 +2295,6 @@ impl Browser {
             }
         }
         self.names_turn(window, cx);
-        self.picker_name_made(window, cx);
         // Name's width at this draw: as dragged, else as the longest name
         // showing needs, between its default and its most; never more
         // than the pane leaves it, never under its least.
@@ -3523,7 +3553,7 @@ impl Browser {
                     .child(words)
                     .with_animation(ElementId::Name(format!("browser-note-{:?}", at).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(t))
             })))
-            .child(choice_pill("browser-cancel", "icons/close.svg", t("Cancel"), Press::Quiet, false, &theme).on_click(cx.listener(|_, _, window, _| window.remove_window())))
+            .child(choice_pill("browser-cancel", "icons/close.svg", t("Cancel"), Press::Quiet, false, &theme).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.naming_lets_go())).on_click(cx.listener(|_, _, window, _| window.remove_window())))
             .child(choice_pill("browser-go", icon, word, Press::Primary, !go, &theme).when(go, |b| b.on_click(cx.listener(|this, _, window, cx| this.picker_choose(window, cx)))))
             .into_any_element()
     }

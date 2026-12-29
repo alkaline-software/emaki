@@ -533,6 +533,10 @@ pub struct Cache {
     pub entries: Vec<Entry>,
     pub tops: Vec<f32>,
     pub total: f32,
+    /// How many lines are as tall as they are thought to be, their rows those of
+    /// another width or size (`Haste`), and how tall a line of words was in it.
+    pub rough: usize,
+    pub line_px: f32,
     /// The key of what the last layout read (`Reader::inputs_key`).
     pub read: Option<u64>,
     /// Each code block's colors, by its first line: the key of the text
@@ -551,6 +555,19 @@ pub struct Cache {
     /// key of what the row is made from (`Reader::row_asks`): its longest
     /// line and its longest run that cannot break.
     pub asks: HashMap<u64, Rc<Vec<(f32, f32)>>>,
+}
+
+/// The key of a row that is not laid out for how the text is drawn now.
+const ROUGH: u64 = 0;
+
+/// A layout that does not keep the window waiting: at another width or size the
+/// lines `near` what is in sight are laid out, and of the rest as many as go into
+/// `budget`, the others as tall as they are thought to be till a later frame has
+/// them. A whole long text laid out at every step of a pinch was a tenth of a
+/// second a step.
+pub struct Haste {
+    pub near: Range<usize>,
+    pub budget: std::time::Duration,
 }
 
 /// The narrow no-break space set around code among words, as the reading
@@ -798,6 +815,11 @@ impl<'a> Reader<'a> {
     /// The whole text laid out at `width`, line by line, each only when
     /// its key changed. The tops and the total follow.
     pub fn lay_out_note(&self, cache: &mut Cache, width: f32, window: &mut Window) {
+        self.lay_out_in(cache, width, None, window);
+    }
+
+    /// The same, in haste where the text is drawn while it is laid out.
+    pub fn lay_out_in(&self, cache: &mut Cache, width: f32, haste: Option<Haste>, window: &mut Window) {
         let look_key = self.look_key();
         let n = self.doc.line_count();
         // Nothing a layout reads has changed: the layout stands. It is
@@ -805,6 +827,7 @@ impl<'a> Reader<'a> {
         // in one.
         let read = self.inputs_key(look_key, width);
         if cache.read == Some(read) {
+            self.lay_rough(cache, width, haste, window);
             return;
         }
 
@@ -814,119 +837,207 @@ impl<'a> Reader<'a> {
             cache.asks.clear();
         }
         if cache.width != width || cache.look_key != look_key {
-            cache.entries.clear();
+            match haste.is_some() && cache.entries.len() == n {
+                true => self.guess(cache, width),
+                false => {
+                    cache.entries.clear();
+                    cache.rough = 0;
+                }
+            }
             cache.width = width;
             cache.look_key = look_key;
+            cache.line_px = self.look.line_px;
         }
         // Lines come or go: a line's row is found by its key where the
         // line now stands elsewhere, so what is under an edit is not laid
         // out again.
-        let moved: HashMap<u64, (f32, Rc<Row>)> = if cache.entries.len() != n { cache.entries.iter().map(|e| (e.key, (e.height, e.row.clone()))).collect() } else { HashMap::new() };
+        let moved: HashMap<u64, (f32, Rc<Row>)> = if cache.entries.len() != n { cache.entries.iter().filter(|e| e.key != ROUGH).map(|e| (e.key, (e.height, e.row.clone()))).collect() } else { HashMap::new() };
         cache.entries.truncate(n);
         self.color_code(cache);
-        self.make_grids(cache, width, window);
-        let mut tops = Vec::with_capacity(n);
-        let mut y = 0.;
+        let near = haste.as_ref().map(|h| h.near.clone());
+        self.make_grids(cache, width, near.as_ref(), window);
+        cache.rough = 0;
         for line in 0..n {
-            let hidden = self.hidden_on(line);
-            let colors: Vec<(Range<usize>, Hsla)> = code_colors_of(self.analysis, cache, line).to_vec();
-            let revealed = self.revealed(line);
-            let text = self.doc.line(line);
-            let info = &self.analysis.lines[line];
-            // In order, so the one a line may be in is the last that begins by it:
-            // looked for from the first at every line, a text of two thousand
-            // formulas took a quarter of its key here.
-            let piece = self.pieces[..self.pieces.partition_point(|(f, ..)| *f <= line)].last().filter(|(_, l, _)| line <= *l).map(|(f, _, h)| (*f == line, *h));
-            let mut h = Keys::new();
-            piece.map(|(first, tall)| (first, tall.to_bits())).hash(&mut h);
-            text.hash(&mut h);
-            for (r, c) in &colors {
-                r.hash(&mut h);
-                c.hash(&mut h);
+            let piece = self.piece_on(line);
+            if piece.is_none() && near.as_ref().is_some_and(|near| !near.contains(&line)) && cache.entries.get(line).is_some_and(|e| e.key == ROUGH) {
+                cache.rough += 1;
+                continue;
             }
-            hidden.hash(&mut h);
-            info.kind.hash_key(&mut h);
-            info.task_done.hash(&mut h);
-            info.list_depth.hash(&mut h);
-            info.quote_depth.hash(&mut h);
-            info.quote_in.hash(&mut h);
-            info.alert.hash(&mut h);
-            info.lead.hash(&mut h);
-            revealed.hash(&mut h);
-            (line == 0).hash(&mut h);
-            // Ranges by the line's own bytes, as the row is made from them:
-            // by the whole text's, a letter typed changed the key of every
-            // line under it.
-            let start = self.analysis.line_starts[line];
-            let local = |r: &Range<usize>| r.start.saturating_sub(start).min(text.len())..r.end.saturating_sub(start).min(text.len());
-            for i in self.issues_on(line) {
-                local(&i.range).hash(&mut h);
-                (i.kind == Kind::Spelling).hash(&mut h);
-                (self.quiet == Some(i.range.end)).hash(&mut h);
-            }
-            for (r, style) in self.marks_on(line) {
-                local(r).hash(&mut h);
-                style.hash(&mut h);
-            }
-            for &ix in &self.analysis.line_spans[line] {
-                let s = &self.analysis.spans[ix];
-                for r in [&s.range, &s.open, &s.close] {
-                    local(r).hash(&mut h);
-                }
-                if s.kind == SpanKind::Math && self.maths.is_some() {
-                    self.formula(s).is_some().hash(&mut h);
-                }
-                // Where a link by name leads is found after its words are drawn.
-                if let SpanKind::Link(url) = &s.kind {
-                    url.starts_with("[[?").hash(&mut h);
-                }
-            }
-            // A table's row, apart from its grid.
-            let mut made_of = 0;
-            if let LineKind::TableFirst(t) | LineKind::TableRow(t) = info.kind {
-                // The grid it is laid out on, not the key of the table's
-                // words: by that, a letter typed in one cell laid out
-                // every row of its table again, their columns as before.
-                let table = &self.analysis.tables[t];
-                table.aligns.iter().for_each(|a| std::mem::discriminant(a).hash(&mut h));
-                made_of = h.clone().finish();
-                cache.grids.get(&table.first).map(|(_, g)| g.serial).hash(&mut h);
-            }
-            let key = h.finish();
-            let fresh = cache.entries.get(line).is_none_or(|e| e.key != key);
-            let found = if fresh { moved.get(&key) } else { None };
-            if let Some((height, row)) = found {
-                let entry = Entry { key, height: *height, row: row.clone() };
-                if line < cache.entries.len() {
-                    cache.entries[line] = entry;
-                } else {
-                    cache.entries.push(entry);
-                }
-            } else if fresh {
-                let row = match piece {
-                    // A piece's first line holds its height; the rest none.
-                    Some((true, tall)) => Row::Pad { lang: None, h: tall },
-                    Some((false, _)) => Row::Hidden,
-                    None => {
-                        // The row that stood here, for a table's row on a
-                        // new grid to keep its cells from.
-                        let was = cache.entries.get(line).map(|e| e.row.clone());
-                        self.lay_out(line, &hidden, &colors, revealed, width, &cache.grids, (made_of, was.as_deref()), window)
-                    }
-                };
-                let height = row.height();
-                let entry = Entry { key, height, row: Rc::new(row) };
-                if line < cache.entries.len() {
-                    cache.entries[line] = entry;
-                } else {
-                    cache.entries.push(entry);
-                }
-            }
-            tops.push(y);
-            y += cache.entries[line].height;
+            self.lay_line(cache, line, piece, width, &moved, window);
         }
-        cache.tops = tops;
+        self.put_tops(cache);
+        self.lay_rough(cache, width, haste, window);
+    }
+
+    /// Every row as tall as it is likely to be at another width and size, for its
+    /// lines to be laid out as they come to be looked at.
+    fn guess(&self, cache: &mut Cache, width: f32) {
+        let (line, k) = (cache.line_px.max(1.), self.look.line_px / cache.line_px.max(1.));
+        // A line of words breaks where it did when its room grows with them.
+        let by = k * cache.width / width.max(1.);
+        for e in &mut cache.entries {
+            e.key = ROUGH;
+            e.height *= if e.height < line * 1.5 { k } else { k * by };
+        }
+    }
+
+    /// Lines still to be laid out are, those by what is in sight first, for as long
+    /// as there is time in this frame; all of them where there is no haste.
+    fn lay_rough(&self, cache: &mut Cache, width: f32, haste: Option<Haste>, window: &mut Window) {
+        if cache.rough == 0 {
+            return;
+        }
+        let n = cache.entries.len();
+        let (near, budget) = haste.map_or((0..n, None), |h| (h.near.start.min(n)..h.near.end.min(n), Some(h.budget)));
+        let since = std::time::Instant::now();
+        let none = HashMap::new();
+        let mut table = None;
+        for line in near.clone().chain(near.end..n).chain((0..near.start).rev()) {
+            if cache.entries[line].key != ROUGH {
+                continue;
+            }
+            if budget.is_some_and(|b| since.elapsed() >= b) && !near.contains(&line) {
+                break;
+            }
+            // Its columns first, which may still be another width's.
+            if let LineKind::TableFirst(t) | LineKind::TableRow(t) = self.analysis.lines[line].kind {
+                if table.replace(t) != Some(t) {
+                    let mut was = std::mem::take(&mut cache.grids);
+                    self.make_grid(cache, &self.analysis.tables[t], &mut was, false, width, window);
+                    was.extend(std::mem::take(&mut cache.grids));
+                    cache.grids = was;
+                }
+            }
+            self.lay_line(cache, line, self.piece_on(line), width, &none, window);
+            cache.rough -= 1;
+            if cache.rough == 0 {
+                break;
+            }
+        }
+        self.put_tops(cache);
+    }
+
+    /// The lines about to be drawn are laid out, whatever the time: whether any of
+    /// them was not.
+    pub fn lay_seen(&self, cache: &mut Cache, lines: Range<usize>, window: &mut Window) -> bool {
+        if cache.rough == 0 || cache.entries.get(lines.start..lines.end.min(cache.entries.len())).is_none_or(|all| all.iter().all(|e| e.key != ROUGH)) {
+            return false;
+        }
+        let width = cache.width;
+        self.lay_rough(cache, width, Some(Haste { near: lines, budget: std::time::Duration::ZERO }), window);
+        true
+    }
+
+    fn put_tops(&self, cache: &mut Cache) {
+        let mut y = 0.;
+        cache.tops.clear();
+        for e in &cache.entries {
+            cache.tops.push(y);
+            y += e.height;
+        }
         cache.total = y;
+    }
+
+    /// The piece a line is in, whether it is its first, and how tall the piece is.
+    fn piece_on(&self, line: usize) -> Option<(bool, f32)> {
+        // In order, so the one a line may be in is the last that begins by it:
+        // looked for from the first at every line, a text of two thousand
+        // formulas took a quarter of its key here.
+        self.pieces[..self.pieces.partition_point(|(f, ..)| *f <= line)].last().filter(|(_, l, _)| line <= *l).map(|(f, _, h)| (*f == line, *h))
+    }
+
+    /// One line's row, where what it is made from is another than it was.
+    fn lay_line(&self, cache: &mut Cache, line: usize, piece: Option<(bool, f32)>, width: f32, moved: &HashMap<u64, (f32, Rc<Row>)>, window: &mut Window) {
+        let hidden = self.hidden_on(line);
+        let colors: Vec<(Range<usize>, Hsla)> = code_colors_of(self.analysis, cache, line).to_vec();
+        let revealed = self.revealed(line);
+        let text = self.doc.line(line);
+        let info = &self.analysis.lines[line];
+        let mut h = Keys::new();
+        piece.map(|(first, tall)| (first, tall.to_bits())).hash(&mut h);
+        text.hash(&mut h);
+        for (r, c) in &colors {
+            r.hash(&mut h);
+            c.hash(&mut h);
+        }
+        hidden.hash(&mut h);
+        info.kind.hash_key(&mut h);
+        info.task_done.hash(&mut h);
+        info.list_depth.hash(&mut h);
+        info.quote_depth.hash(&mut h);
+        info.quote_in.hash(&mut h);
+        info.alert.hash(&mut h);
+        info.lead.hash(&mut h);
+        revealed.hash(&mut h);
+        (line == 0).hash(&mut h);
+        // Ranges by the line's own bytes, as the row is made from them:
+        // by the whole text's, a letter typed changed the key of every
+        // line under it.
+        let start = self.analysis.line_starts[line];
+        let local = |r: &Range<usize>| r.start.saturating_sub(start).min(text.len())..r.end.saturating_sub(start).min(text.len());
+        for i in self.issues_on(line) {
+            local(&i.range).hash(&mut h);
+            (i.kind == Kind::Spelling).hash(&mut h);
+            (self.quiet == Some(i.range.end)).hash(&mut h);
+        }
+        for (r, style) in self.marks_on(line) {
+            local(r).hash(&mut h);
+            style.hash(&mut h);
+        }
+        for &ix in &self.analysis.line_spans[line] {
+            let s = &self.analysis.spans[ix];
+            for r in [&s.range, &s.open, &s.close] {
+                local(r).hash(&mut h);
+            }
+            if s.kind == SpanKind::Math && self.maths.is_some() {
+                self.formula(s).is_some().hash(&mut h);
+            }
+            // Where a link by name leads is found after its words are drawn.
+            if let SpanKind::Link(url) = &s.kind {
+                url.starts_with("[[?").hash(&mut h);
+            }
+        }
+        // A table's row, apart from its grid.
+        let mut made_of = 0;
+        if let LineKind::TableFirst(t) | LineKind::TableRow(t) = info.kind {
+            // The grid it is laid out on, not the key of the table's
+            // words: by that, a letter typed in one cell laid out
+            // every row of its table again, their columns as before.
+            let table = &self.analysis.tables[t];
+            table.aligns.iter().for_each(|a| std::mem::discriminant(a).hash(&mut h));
+            made_of = h.clone().finish();
+            cache.grids.get(&table.first).map(|(_, g)| g.serial).hash(&mut h);
+        }
+        let key = h.finish().max(ROUGH + 1);
+        let fresh = cache.entries.get(line).is_none_or(|e| e.key != key);
+        let found = if fresh { moved.get(&key) } else { None };
+        if let Some((height, row)) = found {
+            let entry = Entry { key, height: *height, row: row.clone() };
+            if line < cache.entries.len() {
+                cache.entries[line] = entry;
+            } else {
+                cache.entries.push(entry);
+            }
+        } else if fresh {
+            let row = match piece {
+                // A piece's first line holds its height; the rest none.
+                Some((true, tall)) => Row::Pad { lang: None, h: tall },
+                Some((false, _)) => Row::Hidden,
+                None => {
+                    // The row that stood here, for a table's row on a
+                    // new grid to keep its cells from.
+                    let was = cache.entries.get(line).map(|e| e.row.clone());
+                    self.lay_out(line, &hidden, &colors, revealed, width, &cache.grids, (made_of, was.as_deref()), window)
+                }
+            };
+            let height = row.height();
+            let entry = Entry { key, height, row: Rc::new(row) };
+            if line < cache.entries.len() {
+                cache.entries[line] = entry;
+            } else {
+                cache.entries.push(entry);
+            }
+        }
     }
 
     fn font(&self, family: &SharedString, weight: FontWeight, italic: bool) -> Font {
@@ -1518,55 +1629,14 @@ impl<'a> Reader<'a> {
     /// the grid. As far as the room goes each column is as wide as its
     /// longest line asks; past that each keeps its longest word and the
     /// room left is shared by what the rest ask, as a browser sets a
-    /// table, so a word is broken only where the room gives out.
-    fn make_grids(&self, cache: &mut Cache, width: f32, window: &mut Window) {
+    /// table, so a word is broken only where the room gives out. In haste a
+    /// table none of whose rows is laid out keeps the grid it had till one is.
+    fn make_grids(&self, cache: &mut Cache, width: f32, near: Option<&Range<usize>>, window: &mut Window) {
         // As the code's colors: carried by first line or by key.
         let mut was = std::mem::take(&mut cache.grids);
-        let grids = &mut cache.grids;
         for t in &self.analysis.tables {
-            let mut h = Keys::new();
-            width.to_bits().hash(&mut h);
-            // Where it stands in its line, which its room goes by.
-            self.inset_of(&self.analysis.lines[t.first]).to_bits().hash(&mut h);
-            self.look.text_family.hash(&mut h);
-            self.look.text_px.to_bits().hash(&mut h);
-            t.rows.hash(&mut h);
-            t.shares.iter().flatten().for_each(|s| s.to_bits().hash(&mut h));
-            let held = self.hold.filter(|(first, _)| *first == t.first);
-            held.iter().flat_map(|(_, c)| c).for_each(|c| c.to_bits().hash(&mut h));
-            let key = h.finish();
-            let kept = match was.get(&t.first) {
-                Some((k, _)) if *k == key => was.remove(&t.first),
-                _ => was.iter().find(|(_, (k, _))| *k == key).map(|(f, _)| *f).and_then(|f| was.remove(&f)),
-            };
-            if let Some(kept) = kept {
-                grids.insert(t.first, kept);
-                continue;
-            }
-            let room = (width - self.inset_of(&self.analysis.lines[t.first])).max(80.);
-            let cols = match held {
-                Some((_, c)) if c.len() == t.columns() => c.clone(),
-                _ => self.columns_of(t, room, &mut cache.asks, window),
-            };
-            // The same columns in the same room, as after most letters
-            // typed in a cell: the grid stands, and with it every row
-            // laid out on it but the one typed in.
-            if let Some((_, old)) = was.get(&t.first).filter(|(_, g)| g.cols == cols && g.room == room) {
-                grids.insert(t.first, (key, old.clone()));
-                continue;
-            }
-            let mut xs = Vec::with_capacity(cols.len());
-            let mut x = 0.;
-            for c in &cols {
-                xs.push(x);
-                x += c;
-            }
-            // Made again as its words change, it stays scrolled where it was.
-            let slid = was.get(&t.first).map_or(0., |(_, g)| g.slide.get());
-            cache.grid_serial += 1;
-            let grid = Grid { cols, xs, width: x, room, slide: Cell::new(0.), serial: cache.grid_serial };
-            grid.slide_to(slid);
-            grids.insert(t.first, (key, Rc::new(grid)));
+            let late = near.is_some_and(|near| (t.last < near.start || near.end <= t.first) && cache.entries.get(t.first..=t.last).is_some_and(|all| all.iter().all(|e| e.key == ROUGH)));
+            self.make_grid(cache, t, &mut was, late, width, window);
         }
         // What is kept of rows that are gone (each letter typed in a row
         // leaves the row as it was) is let go once it outgrows the rows
@@ -1577,6 +1647,57 @@ impl<'a> Reader<'a> {
             let live: std::collections::HashSet<u64> = self.analysis.tables.iter().flat_map(|t| (0..t.cells.len()).map(|ri| at_rest.asks_key(t, ri, &at_rest.hidden_on(t.line_of(ri))))).collect();
             cache.asks.retain(|key, _| live.contains(key));
         }
+    }
+
+    /// One table's, from what it `was`: the one it had, where it is `late`.
+    fn make_grid(&self, cache: &mut Cache, t: &Table, was: &mut HashMap<usize, (u64, Rc<Grid>)>, late: bool, width: f32, window: &mut Window) {
+        let mut h = Keys::new();
+        width.to_bits().hash(&mut h);
+        // Where it stands in its line, which its room goes by.
+        self.inset_of(&self.analysis.lines[t.first]).to_bits().hash(&mut h);
+        self.look.text_family.hash(&mut h);
+        self.look.text_px.to_bits().hash(&mut h);
+        t.rows.hash(&mut h);
+        t.shares.iter().flatten().for_each(|s| s.to_bits().hash(&mut h));
+        let held = self.hold.filter(|(first, _)| *first == t.first);
+        held.iter().flat_map(|(_, c)| c).for_each(|c| c.to_bits().hash(&mut h));
+        let key = h.finish();
+        let kept = match was.get(&t.first) {
+            Some((k, _)) if *k == key => was.remove(&t.first),
+            _ => was.iter().find(|(_, (k, _))| *k == key).map(|(f, _)| *f).and_then(|f| was.remove(&f)),
+        };
+        if let Some(kept) = kept {
+            cache.grids.insert(t.first, kept);
+            return;
+        }
+        if let Some(old) = late.then(|| was.remove(&t.first)).flatten() {
+            cache.grids.insert(t.first, old);
+            return;
+        }
+        let room = (width - self.inset_of(&self.analysis.lines[t.first])).max(80.);
+        let cols = match held {
+            Some((_, c)) if c.len() == t.columns() => c.clone(),
+            _ => self.columns_of(t, room, &mut cache.asks, window),
+        };
+        // The same columns in the same room, as after most letters
+        // typed in a cell: the grid stands, and with it every row
+        // laid out on it but the one typed in.
+        if let Some((_, old)) = was.get(&t.first).filter(|(_, g)| g.cols == cols && g.room == room) {
+            cache.grids.insert(t.first, (key, old.clone()));
+            return;
+        }
+        let mut xs = Vec::with_capacity(cols.len());
+        let mut x = 0.;
+        for c in &cols {
+            xs.push(x);
+            x += c;
+        }
+        // Made again as its words change, it stays scrolled where it was.
+        let slid = was.get(&t.first).map_or(0., |(_, g)| g.slide.get());
+        cache.grid_serial += 1;
+        let grid = Grid { cols, xs, width: x, room, slide: Cell::new(0.), serial: cache.grid_serial };
+        grid.slide_to(slid);
+        cache.grids.insert(t.first, (key, Rc::new(grid)));
     }
 
     /// The key of what a table's row asks at rest (`row_asks`): its line
