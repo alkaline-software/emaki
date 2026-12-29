@@ -294,7 +294,7 @@ impl Viewer {
             });
             return;
         }
-        let written = pane.read(cx).writes_here();
+        let written = !pane.read(cx).sized_to_read();
         cx.emit(ViewerEvent::Size { written, closer });
     }
 

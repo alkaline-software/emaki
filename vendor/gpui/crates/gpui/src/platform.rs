@@ -2789,6 +2789,10 @@ pub struct TextInputConfiguration {
     pub autocapitalize: Autocapitalize,
     /// Whether software keyboards may offer word suggestions and spellcheck.
     pub suggestions: bool,
+    /// Quotes, dashes and the spaces round what is put in or taken out stay as
+    /// they are typed though words are corrected: for a text whose signs are its
+    /// marks, as markdown's are. (Studio addition.)
+    pub plain_marks: bool,
     /// The action advertised on a software keyboard's confirm ("enter") key.
     pub input_action: TextInputAction,
 }

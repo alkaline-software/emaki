@@ -57,7 +57,9 @@ A file is exported and printed from the viewer (`export.md`). `Host::export` say
 | Fit Width, Whole Page | the room's width, however wide; the page whole in the room. They go with the window too. |
 | a percent | chosen by hand, and nothing but another choice changes it |
 
-The control at the foot's right end says the first three by name and the last by its percent. A text has a percent of the size its kind is set in (`Settings::whole` is 100%), a setting, and a press on it has the words as they were. No size is kept with a file: opened again it fits again, a workbook's own zoom included, which stays in the file. ⌘0 is Fit Page, and 100% for a table. Code, and a text as it is written, fill the window.
+The control at the foot's right end says the first three by name and the last by its percent. A text has a percent of the size its kind is set in (`Settings::whole` is 100%), a setting, and a press on it has the words as they were. No size is kept with a file: opened again it fits again, a workbook's own zoom included, which stays in the file. ⌘0 is Fit Page, and 100% for a table. Code, a log and a markdown file as it is written fill the window.
+
+**A text file of words is a page** (`.txt`, `.text`; `pane/plain.rs`; the owner's decision, December 29, 2026): the column a markdown file has, on the same desk, in the face and at the size words are read in, with no line numbers, its long lines folded always. It is the code editor's text with room round it (`Editor::room`), so it scrolls and is pressed from edge to edge of the window. A text whose columns are made with spaces or tabs, or that is drawn with signs (`lined_up`, read once as it opens), keeps a face whose letters are one width, and Wrap Lines with it.
 
 In a Word document or a PDF of pages of several sizes the three fits go by the size most of them have, and one with no room at that is drawn just small enough to be whole (`size::Scales`). The rest are as large as in a file without it. At a percent every page has that size, and a wide one is gone to sideways. A pinch from a fit takes the wide pages there over a moment, about the pointer (`size::Loose`).
 

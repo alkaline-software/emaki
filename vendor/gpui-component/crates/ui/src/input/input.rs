@@ -271,6 +271,9 @@ pub struct Input {
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
     /// No room round the text of a multi-line field. (Studio addition.)
     flush: bool,
+    /// The room round the text of a multi-line field, where it is not the size's
+    /// own. (Studio addition.)
+    room: Option<Edges<gpui::Pixels>>,
     /// See [`Input::in_place`]. (Studio addition.)
     in_place: bool,
 }
@@ -339,6 +342,14 @@ impl Input {
     /// the text around it. (Studio addition.)
     pub fn flush(mut self, flush: bool) -> Self {
         self.flush = flush;
+        self
+    }
+
+    /// The room round the text of a multi-line field: a page's margins, inside
+    /// which the field still scrolls and is pressed from edge to edge. (Studio
+    /// addition.)
+    pub fn room(mut self, room: Option<Edges<gpui::Pixels>>) -> Self {
+        self.room = room;
         self
     }
 }
@@ -419,6 +430,7 @@ impl Input {
             context_menu_builder: None,
             secondary_click: None,
             flush: false,
+            room: None,
             in_place: false,
             paste_handler: None,
             token_renderer: None,
@@ -811,7 +823,9 @@ impl RenderOnce for Input {
         );
         let presentation = state.presentation(cx);
         state.set_editor_paddings(
-            if presentation.is_multi_line() && !self.flush {
+            if let Some(room) = self.room.filter(|_| presentation.is_multi_line()) {
+                room
+            } else if presentation.is_multi_line() && !self.flush {
                 // Studio: the room before the line numbers is a field's own,
                 // since they have no empty column of theirs. Upstream has 6.
                 let gutter_padding = self.size.input_px();

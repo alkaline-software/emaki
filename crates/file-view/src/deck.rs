@@ -51,7 +51,6 @@ mod ghost;
 mod ground;
 mod inks;
 mod keep;
-mod left;
 mod masters;
 mod more;
 mod moves;
@@ -324,7 +323,6 @@ pub struct DeckPane {
     pub mtime: Option<std::time::SystemTime>,
     session: Session,
     kept: Kept,
-    left: crate::left::Left,
     /// The pages of tools (`tools.rs`), what was chosen when they were last
     /// turned, and the menu and the card of fields a tool dropped.
     pages: crate::ribbon::Kept<tools::Tab>,
@@ -563,7 +561,6 @@ impl DeckPane {
             mtime: mtime(path),
             session,
             kept: Kept::New,
-            left: crate::left::Left::of(path),
             pages: crate::ribbon::Kept::new(tools::Tab::Home),
             was_here: None,
             menus: Default::default(),
@@ -2598,7 +2595,6 @@ impl Render for DeckPane {
         crate::parts::spell::Spells::spell_stand(self, window, cx);
         self.ink_sync(cx);
         self.things_sync(window, cx);
-        crate::left::keep(self, window, cx);
         if self.focus.is_focused(window) {
             self.side = Side::Stage;
         } else if self.list_focus.is_focused(window) {

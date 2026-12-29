@@ -1647,6 +1647,12 @@ impl Editor {
         markdown::prose(&self.doc.text(), &self.analysis)
     }
 
+    /// Whether a byte is in words (`in_words`).
+    fn words_at(&self, at: usize) -> bool {
+        let pos = self.doc.pos_of(at);
+        in_words(&self.analysis, pos.line, &self.doc.slice(Pos::new(pos.line, 0), pos), at)
+    }
+
     /// A text the marks and styles were not made on: they go.
     fn decor_afresh(&mut self) {
         self.issues.clear();
@@ -3855,6 +3861,27 @@ impl Editor {
     }
 }
 
+/// Whether a byte of a line is in words, as against code, a formula, an
+/// address, or a mark still being written that will be one of them. `before` is
+/// the line up to there.
+fn in_words(a: &markdown::Analysis, line: usize, before: &str, at: usize) -> bool {
+    use markdown::SpanKind::*;
+    // A fence with no end runs to the text's, its last empty line with it.
+    if a.lines.get(line).is_some_and(|l| l.is_code()) || a.code_blocks.iter().any(|b| !b.closed && line >= b.first) {
+        return false;
+    }
+    let around = |r: &Range<usize>| r.start < at && at < r.end;
+    if a.spans.iter().any(|s| match s.kind {
+        Code | Math | Footnote | Image(_) | Quiet | Source => around(&s.range),
+        Link(_) => around(&s.close),
+        _ => false,
+    }) {
+        return false;
+    }
+    let open = |mark: &str, end: &str| before.rfind(mark).is_some_and(|i| !before[i + mark.len()..].contains(end));
+    !(open("[[", "]]") || open("](", ")") || before.matches('`').count() % 2 == 1)
+}
+
 enum Hit {
     Task(usize),
     Link(Target),
@@ -3876,10 +3903,19 @@ impl EntityInputHandler for Editor {
         self.wants_keys()
     }
 
-    /// What a touch keyboard does for the words: nothing of its own. A
-    /// sentence's capital and the marks are the editor's, as at any keyboard.
+    /// What a touch keyboard does for the words: it corrects them and offers
+    /// others, as it does everywhere else on the phone, where the caret is in
+    /// words. In code, an address and a name being linked it leaves the letters
+    /// as they come. A sentence's capital is the keyboard's too, given by its
+    /// shift as everywhere else on the phone: changed after the letter is in, as
+    /// at other keyboards (`capitals.rs`), the word it began was never
+    /// corrected. The editor's own is left for where the keyboard sees no
+    /// sentence, a list's item. Quotes and dashes stay as typed, since
+    /// markdown's marks are made of them.
     fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
-        TextInputConfiguration::default()
+        let words = cfg!(target_os = "ios") && !self.locked() && self.dialect.is_none() && self.words_at(self.doc.offset_of(self.sel.head));
+        let autocapitalize = if words && self.capitals.is_some() { gpui::Autocapitalize::Sentences } else { gpui::Autocapitalize::None };
+        TextInputConfiguration { autocorrect: words, autocapitalize, suggestions: words, plain_marks: true, ..Default::default() }
     }
 
     fn text_for_range(&mut self, range_utf16: Range<usize>, adjusted_range: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
@@ -5335,6 +5371,24 @@ mod tests {
         let drawn = "Run \u{202F}\u{202F}\u{202F}cargo build\u{202F}\u{202F}\u{202F} now.";
         let at3 = drawn_in_source(md, drawn, drawn.find("build").unwrap(), "").unwrap();
         assert_eq!(&md[at3..at3 + 5], "build");
+    }
+
+    #[test]
+    fn a_touch_keyboard_corrects_words_and_leaves_code_and_addresses() {
+        // The caret stands at the bar.
+        let words = |marked: &str| {
+            let at = marked.find('¦').unwrap();
+            let text = marked.replacen('¦', "", 1);
+            let line = text[..at].matches('\n').count();
+            let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            super::in_words(&markdown::analyze_with(&text, true), line, &text[from..at], at)
+        };
+        for yes in ["teh¦", "# A headng¦\n", "- one tw¦", "Some **bol¦d** words", "See [the pag¦e](https://a.example) now", "After `code` wor¦ds", "Done [[Plan]] an¦d", "| a cel¦l | b |\n|---|---|\n| c | d |"] {
+            assert!(words(yes), "{yes}");
+        }
+        for no in ["```r\nx <- lenght¦(y)\n```\n", "Run `carg¦o build` now", "Run `carg¦", "```r\nx\n¦", "```r\n¦\n```\n", "```r\n¦", "[the page](https://a.exa¦mple)", "[the page](https://a.exa¦", "See [[Pla¦", "---\ntitel: A¦\n---\n", "So $x_¦1$ is"] {
+            assert!(!words(no), "{no}");
+        }
     }
 
     /// The matches of `query` in `text` as the editor reads it with no

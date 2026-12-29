@@ -51,6 +51,10 @@ pub struct ModelChoice {
     /// 0 where it does not.
     #[serde(default)]
     pub window: u64,
+    /// The agent says this one has no automatic mode (Claude Code's
+    /// `supportsAutoMode`).
+    #[serde(default)]
+    pub no_auto: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,10 +70,99 @@ pub struct Options {
     /// and a session running that id is called by the named one.
     #[serde(default)]
     pub default_model: String,
-    /// The mode a session starts in where none is picked, for an agent whose
-    /// own config says.
+    /// The mode the agent's own config names for a new session, empty where
+    /// it names none.
     #[serde(default)]
     pub default_mode: String,
+}
+
+/// The agent's own automatic mode: it does the work, and asks for what looks
+/// unsafe. What a new session begins in where nothing else is chosen; empty
+/// for an agent with no modes.
+pub fn automatic(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::ClaudeCode | AgentId::Antigravity => "auto",
+        AgentId::Codex => "workspace",
+        AgentId::Pi(_) => "",
+    }
+}
+
+/// Whether a mode lets everything through. Never one nobody chose here.
+fn lets_all_through(mode: &str) -> bool {
+    matches!(mode, "bypassPermissions" | "danger-full-access")
+}
+
+/// What a new session begins in: the mode the pill says, and the one its CLI
+/// is told, empty where the CLI is left to begin as it does by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Begins {
+    pub mode: String,
+    pub told: String,
+}
+
+impl Begins {
+    /// In a mode someone chose.
+    pub fn chosen(mode: &str) -> Begins {
+        Begins { mode: mode.into(), told: mode.into() }
+    }
+}
+
+/// What a new session of `agent` begins in when none is picked for it alone.
+/// `kept` is the default set in Settings, `own` the mode the agent's own
+/// config names, and `has_auto` whether the automatic mode can be had, as far
+/// as what surrounds the list says.
+pub fn begins_in(agent: AgentId, options: &Options, kept: &str, own: &str, model: &str, has_auto: bool) -> Begins {
+    let auto = automatic(agent);
+    if auto.is_empty() {
+        return Begins::default();
+    }
+    let has_auto = has_auto && options.mode(auto).is_some() && !options.model(model).is_some_and(|m| m.no_auto);
+    if !kept.is_empty() && (kept != auto || has_auto) {
+        return Begins::chosen(kept);
+    }
+    // Chosen in the agent itself, which is left to go by it.
+    if !own.is_empty() && !lets_all_through(own) && (own != auto || has_auto) {
+        return Begins { mode: own.into(), told: String::new() };
+    }
+    if has_auto {
+        return Begins::chosen(auto);
+    }
+    // The agent was never heard: nothing is told to it, and nothing said.
+    if options.modes.is_empty() {
+        return Begins::default();
+    }
+    match (options.mode("default").is_some(), own) {
+        // Its config would let everything through.
+        (true, own) if !own.is_empty() && lets_all_through(own) => Begins::chosen("default"),
+        (true, _) => Begins { mode: "default".into(), told: String::new() },
+        (false, own) => Begins { mode: own.into(), told: String::new() },
+    }
+}
+
+/// The modes picked for sessions begun here, each its session's alone.
+#[derive(Debug, Clone, Default)]
+pub struct Picked(BTreeMap<(AgentId, String), String>);
+
+impl Picked {
+    pub fn pick(&mut self, agent: AgentId, session_id: &str, mode: &str) {
+        self.0.insert((agent, session_id.to_string()), mode.to_string());
+    }
+
+    pub fn of(&self, agent: AgentId, session_id: &str) -> Option<&str> {
+        self.0.get(&(agent, session_id.to_string())).map(String::as_str)
+    }
+
+    /// A session goes by another id now.
+    pub fn moved(&mut self, agent: AgentId, from: &str, to: &str) {
+        if let Some(mode) = self.0.remove(&(agent, from.to_string())) {
+            self.0.insert((agent, to.to_string()), mode);
+        }
+    }
+
+    /// A session closed with nothing sent.
+    pub fn forget(&mut self, session_id: &str) {
+        self.0.retain(|(_, id), _| id != session_id);
+    }
 }
 
 /// What a folder's sessions know: the slash commands, and the choices.

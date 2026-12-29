@@ -94,7 +94,7 @@ Four settings in `config.json` under `app`, changed in the settings window (the 
 - `chat_font`, one of the eight chat faces (The faces).
 - `chat_size` (`small`, `medium`, `large`, `custom`) and `sizes`: how large text is set in each place (`AppConfig::text_sizes`), a preset's set or, Custom, the person's own, kept in `sizes` while a preset is chosen (Text Size, `docs/window.md`). `chat_px` is the reply's size, the prompt and thoughts a little under. Medium's conversation is the Claude desktop app's body size and line height, read from its stylesheet, which also sets bold to weight 600, matched through the vendored toolkit's `strong_font_weight`.
 
-The window also sets `driver.default_mode` and `driver.default_model`. The terminal's own settings are under `terminal`, in the window's Terminal section (`docs/channels.md`, The terminal panel). `driver.claude_path` names the `claude` binary when `PATH` does not.
+The window also sets `driver.default_mode`, from Settings alone (`docs/modes.md`, What a new session begins in), and `driver.default_model`. The terminal's own settings are under `terminal`, in the window's Terminal section (`docs/channels.md`, The terminal panel). `driver.claude_path` names the `claude` binary when `PATH` does not.
 
 ## The picture and the name
 

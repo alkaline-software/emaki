@@ -341,6 +341,9 @@ fn claude_help() -> &'static str {
 /// what `--help` lists for `--permission-mode` and `--effort`. No request
 /// lists the modes: `set_permission_mode` only takes one or refuses it.
 pub fn options_from(reply: &Value, help: &str) -> Options {
+    // Said of the models that have it; an older one says it of none.
+    let auto = |m: &Value| m.get("supportsAutoMode").and_then(Value::as_bool) == Some(true);
+    let says_auto = arr_of(reply, "models").iter().any(auto);
     let mut options = Options {
         modes: help_values(help, "--permission-mode").iter().map(|k| mode_choice(k)).collect(),
         efforts: help_values(help, "--effort").iter().map(|k| effort_choice(k)).collect(),
@@ -358,6 +361,7 @@ pub fn options_from(reply: &Value, help: &str) -> Options {
             detail: str_of(m, "description").into(),
             resolved: str_of(m, "resolvedModel").into(),
             efforts: arr_of(m, "supportedEffortLevels").iter().filter_map(Value::as_str).map(effort_choice).collect(),
+            no_auto: says_auto && !auto(m),
             ..Default::default()
         });
     }
@@ -365,6 +369,60 @@ pub fn options_from(reply: &Value, help: &str) -> Options {
         options.default_model = "default".into();
     }
     options
+}
+
+/// The first release that begins a session in auto by itself. One older on
+/// another computer is not asked for it: a release with no such mode ends at
+/// once on the word.
+const AUTO_SINCE: &str = "2.1.228";
+
+/// Whether a Claude Code of this version has the automatic mode.
+pub fn has_auto(version: &str) -> bool {
+    version_cmp(version, AUTO_SINCE) != std::cmp::Ordering::Less
+}
+
+/// What Claude Code's own settings say of the mode a session begins in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnMode {
+    /// `permissions.defaultMode`, by its name on the wire; empty for none.
+    pub mode: String,
+    /// `disableAutoMode`: there is no automatic mode.
+    pub no_auto: bool,
+}
+
+/// The settings' word on the mode, `files` in the order they win in, each
+/// with whether it is the folder's: a folder's may not name a mode that asks
+/// less than its reader would (auto, bypass), and is passed over there.
+pub fn own_mode_from(files: &[(bool, Value)]) -> OwnMode {
+    let permissions = |v: &Value, key: &str| v.get("permissions").map(|p| str_of(p, key).to_string()).unwrap_or_default();
+    let named = files.iter().find_map(|(folders, v)| {
+        let mode = permissions(v, "defaultMode");
+        (!mode.is_empty() && !(*folders && matches!(mode.as_str(), "auto" | "bypassPermissions"))).then_some(mode)
+    });
+    OwnMode {
+        mode: named.map(|m| if m == "manual" { "default".into() } else { m }).unwrap_or_default(),
+        no_auto: files.iter().any(|(_, v)| permissions(v, "disableAutoMode") == "disable" || str_of(v, "disableAutoMode") == "disable"),
+    }
+}
+
+/// The same read from this computer's files, for a session in `cwd`: the
+/// organization's, the folder's two, the person's.
+pub fn own_mode(cwd: &str) -> OwnMode {
+    let managed = if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode\managed-settings.json"
+    } else {
+        "/etc/claude-code/managed-settings.json"
+    };
+    let mut files = vec![(false, PathBuf::from(managed))];
+    if !cwd.is_empty() {
+        let folder = Path::new(cwd).join(".claude");
+        files.extend([(true, folder.join("settings.local.json")), (true, folder.join("settings.json"))]);
+    }
+    files.push((false, crate::paths::claude_home().join("settings.json")));
+    let read: Vec<(bool, Value)> = files.into_iter().filter_map(|(folders, path)| Some((folders, crate::paths::read_json(&path)?))).collect();
+    own_mode_from(&read)
 }
 
 /// The permission mode a terminal session's screen shows. Claude Code
@@ -2356,6 +2414,12 @@ impl Driver {
         }
         g.caps.options = options_from(reply, claude_help());
         let mode = str_of(reply, "current_permission_mode");
+        // Asked for none, a mode other than a headless child's own is one
+        // its settings name. Here they are read themselves (`own_mode`);
+        // another computer's are heard of this way alone.
+        if g.mode.is_empty() && mode != "default" && crate::remote::is_remote(&self.cwd) {
+            g.caps.options.default_mode = mode.into();
+        }
         if !mode.is_empty() && g.mode.is_empty() {
             g.caps.mode = mode.into();
             g.mode = mode.into();

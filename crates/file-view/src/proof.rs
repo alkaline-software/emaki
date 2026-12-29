@@ -105,6 +105,14 @@ pub fn language(cx: &App) -> Option<&'static str> {
     cx.try_global::<Proof>().and_then(|p| p.language)
 }
 
+/// The language a table's cells are marked in; none until the person asks for
+/// the marks (`Kept::tables_checked`), whatever texts have. A check asked for
+/// (F7) reads a table all the same.
+pub fn language_of_tables(cx: &App) -> Option<&'static str> {
+    let of = crate::kept().tables_checked?;
+    Some(check::LANGUAGES.iter().find(|(key, _)| *key == of).map_or_else(|| language_asked(cx), |(key, _)| *key))
+}
+
 /// The language to check in where the person asks for a check: the settings' own, or, where nothing is checked as it is written, the window's, and English where there is no check of that.
 pub fn language_asked(cx: &App) -> &'static str {
     language(cx).or_else(|| spoken(Some(crate::i18n::lang()), "en-US")).unwrap_or("en-US")

@@ -20,7 +20,7 @@ pub(crate) fn turn_wrap(window: &mut Window, cx: &mut App) {
     let wrap = !wraps();
     crate::on(|k| k.unwrapped = Some(!wrap));
     for pane in all(cx) {
-        if let Some(state) = pane.read(cx).editor.as_ref().map(|ed| ed.state.clone()) {
+        if let Some(state) = pane.read(cx).editor.as_ref().filter(|ed| !plain::is_plain(&ed.path) || ed.lined_up).map(|ed| ed.state.clone()) {
             state.update(cx, |s, cx| s.set_soft_wrap(wrap, window, cx));
         }
         pane.update(cx, |_, cx| cx.notify());
@@ -50,7 +50,11 @@ impl Pane {
     pub(crate) fn written_menu(&self, under: Bounds<Pixels>, cx: &mut Context<Self>) {
         let Some((_, ends)) = self.written_how() else { return };
         let row = |id: &str, icon: &'static str, label: &str, chosen: bool| Entry::Choice { id: id.to_string().into(), icon, label: label.to_string().into(), picture: false, chosen };
-        let mut rows = vec![row("wrap", "icons/text-wrap.svg", t("Wrap Lines"), wraps()), Entry::Rule];
+        let mut rows = Vec::new();
+        // A page of words has its lines folded always.
+        if !self.plain_page() || self.editor.as_ref().is_some_and(|ed| ed.lined_up) {
+            rows.extend([row("wrap", "icons/text-wrap.svg", t("Wrap Lines"), wraps()), Entry::Rule]);
+        }
         rows.extend([("CRLF", "Windows"), ("LF", "macOS, Linux"), ("CR", "Mac OS 9")].map(|(name, whose)| row(name, "icons/key-return.svg", &format!("{name} ({whose})"), ends == name)));
         rows.push(Entry::Rule);
         // What is not saved would be lost to a file read anew.

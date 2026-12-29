@@ -1198,7 +1198,12 @@ impl Hub {
         {
             let mut g = self.options.lock().unwrap();
             g.insert((agent, cwd.to_string()), options.clone());
-            g.insert((agent, String::new()), options.clone());
+            // Another computer's settings are no other folder's.
+            let mut anywhere = options.clone();
+            if emaki_core::remote::is_remote(cwd) {
+                anywhere.default_mode.clear();
+            }
+            g.insert((agent, String::new()), anywhere);
         }
         options.remember(agent);
         self.send(HubEvent::Commands);

@@ -39,7 +39,7 @@ use emaki_core::driver::{self, image_block, model_label, acts_alone, slash_token
 use emaki_core::find::{FindIndex, Hit};
 use emaki_core::limits::{Limits, SessionContext};
 use emaki_core::model::{questions_of, AgentId, Item, Session};
-use emaki_core::options::{humanize, Choice, Options};
+use emaki_core::options::{humanize, Begins, Choice, Options};
 use emaki_core::search::Results;
 use emaki_core::transcript::{Naming, SessionRef};
 
@@ -1972,6 +1972,12 @@ pub struct Workbench {
     claude_usage_at: f64,
     /// The models whose window was asked of the CLI since the launch.
     agy_windows_asked: HashSet<String>,
+    /// The modes picked for the sessions begun here, each its session's
+    /// alone.
+    modes_picked: emaki_core::options::Picked,
+    /// What Claude Code's settings say of a new session's mode, by folder,
+    /// read once for each session begun and once more as it is sent to.
+    claude_own: std::cell::RefCell<HashMap<String, emaki_core::driver::OwnMode>>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
     codex_before_plan: HashMap<String, String>,
     pub detail: Option<Detail>,
@@ -2395,7 +2401,6 @@ pub struct Workbench {
     /// Calls a model is explaining right now.
     pub explaining: HashSet<String>,
     /// Open a Project's folder picker (`picker.rs`).
-    pub next_mode: String,
     pub next_model: String,
     /// The effort level a new Claude Code session is started at; empty
     /// for Claude Code's own.
@@ -4719,11 +4724,11 @@ impl Workbench {
         })
         .detach();
 
-        let next_mode = cfg.driver.default_mode.clone();
         let next_model = cfg.driver.default_model.clone();
         let next_effort = cfg.driver.default_effort.clone();
         // Last time's tabs and sidebar come back; the window opens on the
-        // new-session page, as the Claude app opens on a new chat.
+        // home page all the same: a person arrives there before they begin to
+        // work, and the sidebar is one press from any project.
         // `EMAKI_OPEN=<session-id prefix>` opens a session on launch instead
         // and `EMAKI_PAGE=new|sessions` picks the page. For probing
         // the window from a script with no accessibility access,
@@ -5101,6 +5106,8 @@ impl Workbench {
             begun_sent: HashSet::new(),
             new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
             codex_before_plan: HashMap::new(),
+            modes_picked: Default::default(),
+            claude_own: Default::default(),
             codex_next: {
                 let mut next = ui.codex_next.clone().unwrap_or_default();
                 if !ui.codex_mode_told && next[0] == "workspace" {
@@ -5115,7 +5122,7 @@ impl Workbench {
                     }
                     next
                 }
-                None => ["auto".into(), String::new(), String::new()],
+                None => Default::default(),
             },
             pi_next: ui.pi_next.clone(),
             agy_usage_at: None,
@@ -5302,7 +5309,6 @@ impl Workbench {
             explanations: HashMap::new(),
             explaining: HashSet::new(),
             copied: None,
-            next_mode,
             next_model,
             next_effort,
             limits: {
@@ -6884,6 +6890,7 @@ impl Workbench {
         if self.begun_sent.remove(from) {
             self.begun_sent.insert(to.to_string());
         }
+        self.modes_picked.moved(agent, from, to);
         for t in self.tabs.iter_mut().filter(|t| **t == old) {
             *t = new.clone();
         }
@@ -6946,6 +6953,11 @@ impl Workbench {
         }
         if let Some(left) = left.filter(|_| !begun && have.is_none_or(|i| self.refs[i].blank)) {
             let stamp = chrono::Utc::now().to_rfc3339();
+            // The same process, in the mode it was in.
+            let seen = self.mode_seen.as_ref().filter(|(sid, _, _)| sid == from).and_then(|(_, m, _)| m.clone());
+            if let Some(mode) = seen.or_else(|| Some(left.state.mode.clone()).filter(|m| !m.is_empty())).or_else(|| self.modes_picked.of(agent, from).map(str::to_string)) {
+                self.modes_picked.pick(agent, to, &mode);
+            }
             let title = if left.named.is_empty() { t(NEW_TITLE).to_string() } else { left.title.clone() };
             let draft = SessionRef {
                 agent,
@@ -7026,6 +7038,9 @@ impl Workbench {
     /// is started for the purpose when none is behind it.
     fn codex_set(&mut self, pill: Pill, key: &str, cx: &mut Context<Self>) {
         if self.codex_unstarted() {
+            if pill == Pill::Mode {
+                return self.pick_begun_mode(key, cx);
+            }
             return self.codex_next_set(self.agent_now(), pill, key, cx);
         }
         let Some(r) = self.selected_ref().cloned() else { return };
@@ -7150,6 +7165,7 @@ impl Workbench {
         if self.home_gone.remove(cwd).is_some() {
             self.save_ui(true);
         }
+        self.claude_own.borrow_mut().remove(cwd);
         let project = emaki_core::paths::project_slug(cwd);
         let key = match self.begun.iter().find(|d| d.cwd == cwd && !self.begun_sent.contains(&d.session_id)) {
             Some(d) => key_of(d),
@@ -8395,6 +8411,7 @@ impl Workbench {
         // folds away where it is.
         if let Some(draft) = self.begun.iter().find(|d| key_of(d) == key && !self.begun_sent.contains(&d.session_id)).cloned() {
             let id = draft.session_id.clone();
+            self.modes_picked.forget(&id);
             self.begun.retain(|d| d.session_id != id);
             self.refs.retain(|r| r.session_id != id);
             self.stashed.remove(key);
@@ -9271,12 +9288,11 @@ impl Workbench {
         cx.notify();
     }
 
-    /// What a session started from this window begins in. A running
-    /// session's own pills under the composer change it for that session.
+    /// What every new Claude Code session begins in, from Settings alone:
+    /// the pills under a composer change it for their session.
     fn set_default_mode(&mut self, choice: &str, cx: &mut Context<Self>) {
-        let v = if choice == "default" { String::new() } else { choice.to_string() };
+        let v = choice.to_string();
         self.cfg.driver.default_mode = v.clone();
-        self.next_mode = v.clone();
         if let Err(e) = Config::edit(move |c| c.driver.default_mode = v) {
             self.kept(Err(e));
         }
@@ -9391,14 +9407,50 @@ impl Workbench {
         }
     }
 
-    /// The mode a new session of `agent`'s starts in, by name: the one picked, else the one its own config says.
-    pub(crate) fn next_mode_of(&self, agent: AgentId) -> String {
-        let picked = &self.next_of(agent)[0];
-        if !picked.is_empty() || agent != AgentId::Codex {
-            return picked.clone();
+    /// What a new session of `agent`'s in `cwd` begins in when no mode is picked for it alone (`options::begins_in`).
+    pub(crate) fn begins_in(&self, agent: AgentId, cwd: &str) -> Begins {
+        let options = self.hub.options_for(agent, cwd);
+        if agent != AgentId::ClaudeCode {
+            let [kept, model, _] = self.next_of(agent);
+            return emaki_core::options::begins_in(agent, &options, kept, &options.default_mode, model, true);
         }
-        let own = self.new_options(agent).default_mode;
-        if own.is_empty() { "workspace".into() } else { own }
+        let kept = &self.cfg.driver.default_mode;
+        let model = if self.next_model.is_empty() { &options.default_model } else { &self.next_model };
+        let (own, has_auto) = match emaki_core::remote::split(cwd) {
+            Some((id, _)) => {
+                let version = emaki_core::remote::probed(id).map(|p| p.claude_version).unwrap_or_default();
+                // Its release not known, nothing is asked of it or said.
+                if version.is_empty() && matches!(kept.as_str(), "" | "auto") && options.default_mode.is_empty() {
+                    return Begins::default();
+                }
+                (options.default_mode.clone(), driver::has_auto(&version))
+            }
+            None => {
+                let own = self.claude_own.borrow_mut().entry(cwd.to_string()).or_insert_with(|| driver::own_mode(cwd)).clone();
+                (own.mode, !own.no_auto)
+            }
+        };
+        emaki_core::options::begins_in(agent, &options, kept, &own, model, has_auto)
+    }
+
+    /// The default Settings shows for `agent`. Of one never heard, the automatic mode, which it will be once it is.
+    pub(crate) fn default_mode_of(&self, agent: AgentId) -> String {
+        Some(self.begins_in(agent, "").mode).filter(|m| !m.is_empty()).unwrap_or_else(|| emaki_core::options::automatic(agent).into())
+    }
+
+    /// What the session `r`, begun here, begins in: the mode picked for it, else its agent's default.
+    fn begins(&self, r: &SessionRef) -> Begins {
+        match self.modes_picked.of(r.agent, &r.session_id) {
+            Some(mode) => Begins::chosen(mode),
+            None => self.begins_in(r.agent, r.folder()),
+        }
+    }
+
+    /// The mode a session begun and not sent to is to begin in, picked on its pill or by ⇧Tab. It is that session's alone: what every new one begins in is set in Settings.
+    fn pick_begun_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let Some(r) = self.begun_showing() else { return };
+        self.modes_picked.pick(r.agent, &r.session_id, mode);
+        cx.notify();
     }
 
     /// Keep one of the three a new session of `agent`'s starts in.
@@ -10203,7 +10255,7 @@ impl Workbench {
                 let now = next_model(self, next_agent);
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
             }
-            PickFor::CodexMode | PickFor::AgyMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.next_mode_of(next_agent)),
+            PickFor::CodexMode | PickFor::AgyMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.default_mode_of(next_agent)),
             PickFor::Model => {
                 let now = options.model(&self.current_model()).map(|m| m.key.clone()).unwrap_or_default();
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
@@ -10239,7 +10291,7 @@ impl Workbench {
                 (rows, self.agent_now().as_str().to_string())
             }
             PickFor::DefaultMode => {
-                let now = if self.cfg.driver.default_mode.is_empty() { "default".to_string() } else { self.cfg.driver.default_mode.clone() };
+                let now = self.default_mode_of(AgentId::ClaudeCode);
                 (self.modes(&options).into_iter().map(|m| PickRow::tinted(m.key.clone(), m.label, m.detail, mode_color(&options, &m.key, theme))).collect(), now)
             }
             // Every computer, by its icon in its link's color, then under
@@ -10504,6 +10556,9 @@ impl Workbench {
     fn pill_picked(&mut self, pill: Pill, key: &str, cx: &mut Context<Self>) {
         if self.agent_now().wired() {
             return self.codex_set(pill, key, cx);
+        }
+        if pill == Pill::Mode && self.begun_showing().is_some() {
+            return self.pick_begun_mode(key, cx);
         }
         let Some(r) = self.selected_ref().cloned() else { return };
         if self.terminal_peer().is_none() && self.driven(&r.session_id) {
@@ -11792,7 +11847,7 @@ impl Workbench {
                             return m;
                         }
                         let picked = this.mode_seen.as_ref().filter(|(s, _, _)| *s == sid).and_then(|(_, m, _)| m.clone());
-                        let known = [picked.unwrap_or_default(), r.map(|r| r.state.mode.clone()).unwrap_or_default(), this.codex_before_plan.get(&sid).cloned().unwrap_or_default(), this.next_mode_of(AgentId::Codex)];
+                        let known = [picked.unwrap_or_default(), r.map(|r| r.state.mode.clone()).unwrap_or_default(), this.codex_before_plan.get(&sid).cloned().unwrap_or_default(), r.map(|r| this.begins(r).mode).unwrap_or_default()];
                         known.into_iter().find(|m| !m.is_empty() && m != emaki_core::codex::PLAN).unwrap_or_else(|| "workspace".into())
                     });
                     // Another mode than the pill had: a change.
@@ -12613,6 +12668,13 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // The mode a session begun here begins in, and one left goes on in.
+        self.claude_own.borrow_mut().clear();
+        let begins = match self.selected_ref() {
+            Some(r) if self.is_draft(&r.session_id) => self.begins(r),
+            Some(r) if r.agent == AgentId::ClaudeCode => Begins::chosen(&self.left_mode(r)),
+            _ => Begins::default(),
+        };
         // A session with no process behind it, or none yet: the process is
         // an interactive Claude Code on a terminal of our own, and the
         // message is typed there. Only when that cannot be started (or
@@ -12626,12 +12688,13 @@ impl Workbench {
             let agent = self.agent_now();
             // What a new session starts in, each agent its own; a resumed
             // one goes on in whatever it was left in.
-            let (mode, model, effort) = match agent {
-                AgentId::ClaudeCode => (self.next_mode.clone(), self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
-                _ if resume => (String::new(), String::new(), String::new()),
+            let mode = begins.told.clone();
+            let (model, effort) = match agent {
+                AgentId::ClaudeCode => (self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
+                _ if resume => (String::new(), String::new()),
                 _ => {
-                    let next = self.next_of(agent).clone();
-                    (next[0].clone(), next[1].clone(), next[2].clone())
+                    let [_, model, effort] = self.next_of(agent).clone();
+                    (model, effort)
                 }
             };
             // Every agent but Claude Code runs as its CLI and nothing
@@ -12697,17 +12760,19 @@ impl Workbench {
                 let agent = self.agent_now();
                 // What the session starts in: a new Codex session its
                 // own three, a resumed one whatever it was left in.
-                let (mode, model, effort) = match agent {
-                    AgentId::Codex if resume => (String::new(), String::new(), String::new()),
+                let mode = begins.told.clone();
+                let (model, effort) = match agent {
+                    AgentId::Codex if resume => (String::new(), String::new()),
                     // The model the pill shows, said outright: Codex's config
                     // may name one the account cannot use.
-                    AgentId::Codex => (self.codex_next[0].clone(), self.current_model(), self.codex_next[2].clone()),
+                    AgentId::Codex => (self.current_model(), self.codex_next[2].clone()),
                     // The Antigravity CLI's own model when none is chosen.
-                    AgentId::Antigravity if resume => (String::new(), String::new(), String::new()),
-                    AgentId::Antigravity => (self.agy_next[0].clone(), self.agy_next[1].clone(), self.agy_next[2].clone()),
-                    AgentId::Pi(_) if resume => (String::new(), String::new(), String::new()),
-                    AgentId::Pi(_) => self.next_of(agent).clone().into(),
-                    AgentId::ClaudeCode => (self.next_mode.clone(), self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
+                    AgentId::Antigravity | AgentId::Pi(_) if resume => (String::new(), String::new()),
+                    AgentId::Antigravity | AgentId::Pi(_) => {
+                        let [_, model, effort] = self.next_of(agent).clone();
+                        (model, effort)
+                    }
+                    AgentId::ClaudeCode => (self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
                 };
                 self.drivers.insert(sid.clone(), DriverView { starting: true, state: "starting".into(), mode: mode.clone(), model: model.clone(), effort: effort.clone(), ..Default::default() });
                 self.hub.spawn_driver_and_send(agent, sid.clone(), cwd, resume, mode, model, effort, Some((text.clone(), images)));
@@ -12721,6 +12786,11 @@ impl Workbench {
         }
         // The first message to a session begun here: it is started now.
         if let Some(id) = self.selected_ref().map(|r| r.session_id.clone()).filter(|id| self.is_draft(id)) {
+            // What it was begun in is its own from here on, whatever is
+            // set for the next.
+            if !begins.mode.is_empty() {
+                self.modes_picked.pick(self.agent_now(), &id, &begins.mode);
+            }
             self.begun_sent.insert(id);
             self.notice = Some(Notice::said(tf("starting {agent}…", &[("agent", &self.agent_now().speaker().to_lowercase())])));
         }
@@ -13490,7 +13560,7 @@ impl Workbench {
     fn current_mode(&self) -> String {
         if self.agent_now().wired() {
             if self.codex_unstarted() || self.coming_up() {
-                return self.next_mode_of(self.agent_now());
+                return self.begun_mode();
             }
             if let Some(seen) = self.terminal_mode_seen() {
                 return seen.unwrap_or_default();
@@ -13501,12 +13571,15 @@ impl Workbench {
                 let left = self.selected_ref().and_then(|r| self.hub.modes_left().remove(&r.session_id));
                 return left.unwrap_or_else(|| "auto".into());
             }
-            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).or_else(|| Some(self.next_mode_of(self.agent_now())).filter(|m| self.unrecorded() && !m.is_empty())).unwrap_or_else(|| "default".into());
+            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).or_else(|| Some(self.begun_mode()).filter(|m| self.unrecorded() && !m.is_empty())).unwrap_or_else(|| "default".into());
         }
         let r = self.selected_ref();
         let sid = r.map(|r| r.session_id.clone()).unwrap_or_default();
         if let Some(seen) = self.terminal_mode_seen() {
             return seen.unwrap_or_default();
+        }
+        if self.page != Page::Session || self.begun_showing().is_some() {
+            return self.begun_mode();
         }
         let m = self
             .drivers
@@ -13514,8 +13587,25 @@ impl Workbench {
             .map(|v| v.mode.clone())
             .filter(|m| !m.is_empty())
             .or_else(|| r.filter(|_| self.page == Page::Session).map(|r| r.state.mode.clone()).filter(|m| !m.is_empty()))
-            .unwrap_or_else(|| self.next_mode.clone());
-        if m.is_empty() { "default".into() } else { m }
+            // Sent to a moment ago, or gone on from another by /clear.
+            .or_else(|| r.and_then(|r| self.modes_picked.of(r.agent, &r.session_id)).map(str::to_string))
+            .unwrap_or_default();
+        if m.is_empty() && !self.unrecorded() { "default".into() } else { m }
+    }
+
+    /// The mode the session begun and showing is to begin in, or was begun in; with none showing, what a new one begins in.
+    fn begun_mode(&self) -> String {
+        match self.selected_ref().filter(|_| self.page == Page::Session) {
+            Some(r) => self.begins(r).mode,
+            None => self.begins_in(self.new_agent, "").mode,
+        }
+    }
+
+    /// The mode a session with nothing behind it was left in, for a driver started on it again; empty where nothing says, or where it lets everything through and the config does not allow that.
+    fn left_mode(&self, r: &SessionRef) -> String {
+        let seen = self.drivers.get(&r.session_id).map(|v| v.mode.clone()).filter(|m| !m.is_empty());
+        let mode = seen.unwrap_or_else(|| r.state.mode.clone());
+        if mode == "bypassPermissions" && !self.cfg.driver.allow_bypass { String::new() } else { mode }
     }
 
     /// Whether the turn a session's state was read from began after a time.
@@ -13795,8 +13885,8 @@ impl Workbench {
         Some(row)
     }
 
-    /// Switch the permission mode: for the driver behind this session, and
-    /// for the next session started here. The hub answers with the mode
+    /// Switch the permission mode of this session: for the driver behind it,
+    /// or for when it is started. The hub answers with the mode
     /// Claude Code actually holds, so a refused switch shows on the status
     /// row and the pill goes back.
     fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
@@ -13806,8 +13896,10 @@ impl Workbench {
         if self.terminal_peer().is_some() {
             return self.pick_in_terminal(Pill::Mode, cx);
         }
+        if self.begun_showing().is_some() {
+            return self.pick_begun_mode(mode, cx);
+        }
         let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
-        self.next_mode = mode.to_string();
         if self.hub.set_driver_mode(&sid, mode.to_string()) {
             self.touch_mode(&sid, mode.to_string());
             if let Some(v) = self.drivers.get_mut(&sid) {
@@ -13827,7 +13919,9 @@ impl Workbench {
             let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
             let now = self.current_mode();
             let to = if now == emaki_core::codex::PLAN {
-                self.codex_before_plan.get(&sid).cloned().unwrap_or_else(|| "workspace".into())
+                // Begun in plan, it goes to what a new session begins in.
+                let begun = || self.selected_ref().map(|r| self.begins_in(r.agent, r.folder()).mode).filter(|m| !m.is_empty() && m != emaki_core::codex::PLAN);
+                self.codex_before_plan.get(&sid).cloned().or_else(begun).unwrap_or_else(|| "workspace".into())
             } else {
                 self.codex_before_plan.insert(sid, now);
                 emaki_core::codex::PLAN.to_string()
@@ -13864,7 +13958,7 @@ impl Workbench {
         }
         // A session with no process behind it: its terminal is opened,
         // and the key pressed there once it is up.
-        if self.page == Page::Session && self.selected_ref().is_some_and(|r| !self.driven(&r.session_id)) {
+        if self.page == Page::Session && self.selected_ref().is_some_and(|r| !self.is_draft(&r.session_id) && !self.driven(&r.session_id)) {
             return self.via_terminal(TerminalAction::StepMode, cx);
         }
         let modes = self.modes(&self.options());
@@ -22444,7 +22538,7 @@ impl Workbench {
                             self.pill_words_w[0].set(px(0.));
                         }
                         let mode_el: AnyElement = if fresh && !options.modes.is_empty() {
-                            self.pick_pill(PickFor::DefaultMode, "mode", "icons/shield.svg", mode_text, &fold(0), cx)
+                            self.pick_pill(PickFor::Mode, "mode", "icons/shield.svg", mode_text, &fold(0), cx)
                         } else if on_session && !options.modes.is_empty() {
                             self.pick_pill(PickFor::Mode, "mode", "icons/shield.svg", mode_text, &fold(0), cx)
                         } else {
@@ -24363,14 +24457,13 @@ fn press_over(button: impl IntoElement) -> Div {
 pub(crate) enum PickFor {
     Effort,
     Model,
-    /// A session's mode, for an agent whose mode is picked and not
-    /// stepped to (Codex).
+    /// A session's mode, one not started included.
     Mode,
     /// The agent a session begun and not yet sent to starts with, on its
     /// folder's tray.
     Agent,
-    /// What a new Claude Code session starts in: in Settings, and on
-    /// the pills of a session not started.
+    /// What a new Claude Code session starts in, in Settings; the model's
+    /// and the effort's are on the pills of a session not started too.
     DefaultMode,
     DefaultModel,
     DefaultEffort,

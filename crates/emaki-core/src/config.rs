@@ -27,7 +27,8 @@ impl Default for Markdown {
 pub struct Driver {
     pub enabled: bool,
     pub idle_min: u64,
-    /// "" = Claude Code's own `permissions.defaultMode`.
+    /// What a new Claude Code session begins in, chosen in Settings.
+    /// "" = none chosen: its automatic mode (`options::begins_in`).
     pub default_mode: String,
     /// "" = the account default.
     pub default_model: String,

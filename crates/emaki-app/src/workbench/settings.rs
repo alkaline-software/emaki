@@ -238,6 +238,7 @@ impl Workbench {
                 self.close_pick(cx);
             }
         }
+        self.claude_own.borrow_mut().remove("");
         cx.notify();
         let this = cx.entity().downgrade();
         let open = self.settings_window;
@@ -2171,13 +2172,13 @@ impl Workbench {
             let next = self.next_of(agent).clone();
             let model = if next[1].is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { next[1].clone() };
             (
-                self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &self.next_mode_of(agent), &theme) }, cx),
+                self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &self.default_mode_of(agent), &theme) }, cx),
                 self.pick_field(picks[1], ids[1], "icons/cube.svg", PillText::plain(model_name(&options, &model)), cx),
                 self.pick_field(picks[2], ids[2], "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &next[2], &theme) }, cx),
             )
         } else {
             let options = self.new_options(AgentId::ClaudeCode);
-            let mode = if self.cfg.driver.default_mode.is_empty() { "default".to_string() } else { self.cfg.driver.default_mode.clone() };
+            let mode = self.default_mode_of(agent);
             let model = if self.cfg.driver.default_model.is_empty() { options.default_model.clone() } else { self.cfg.driver.default_model.clone() };
             (
                 self.pick_field(PickFor::DefaultMode, "default-mode", "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &mode, &theme) }, cx),

@@ -283,15 +283,15 @@ define_class!(
         // go with corrections: a text that takes none takes these as typed.
         #[unsafe(method(smartQuotesType))]
         fn smart_quotes_type(&self) -> UITextSmartQuotesType {
-            if self.ivars().configuration.borrow().autocorrect { UITextSmartQuotesType::Default } else { UITextSmartQuotesType::No }
+            if self.smart() { UITextSmartQuotesType::Default } else { UITextSmartQuotesType::No }
         }
         #[unsafe(method(smartDashesType))]
         fn smart_dashes_type(&self) -> UITextSmartDashesType {
-            if self.ivars().configuration.borrow().autocorrect { UITextSmartDashesType::Default } else { UITextSmartDashesType::No }
+            if self.smart() { UITextSmartDashesType::Default } else { UITextSmartDashesType::No }
         }
         #[unsafe(method(smartInsertDeleteType))]
         fn smart_insert_delete_type(&self) -> UITextSmartInsertDeleteType {
-            if self.ivars().configuration.borrow().autocorrect { UITextSmartInsertDeleteType::Default } else { UITextSmartInsertDeleteType::No }
+            if self.smart() { UITextSmartInsertDeleteType::Default } else { UITextSmartInsertDeleteType::No }
         }
         #[unsafe(method(inlinePredictionType))]
         fn inline_prediction_type(&self) -> UITextInlinePredictionType {
@@ -664,6 +664,13 @@ impl TextInputView {
         }
     }
 
+    /// Whether quotes, dashes and spaces are the system's to set. (Studio
+    /// addition.)
+    fn smart(&self) -> bool {
+        let own = self.ivars().configuration.borrow();
+        own.autocorrect && !own.plain_marks
+    }
+
     pub(super) fn set_configuration(&self, configuration: &TextInputConfiguration) {
         if *self.ivars().configuration.borrow() == *configuration {
             return;
@@ -934,6 +941,7 @@ pub(super) mod tests {
             autocapitalize: Autocapitalize::Sentences,
             suggestions: true,
             input_action: TextInputAction::Search,
+            plain_marks: false,
         });
         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
         assert_eq!(

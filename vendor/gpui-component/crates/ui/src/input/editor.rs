@@ -34,6 +34,8 @@ pub struct Editor {
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
     /// (Studio addition.)
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
+    /// (Studio addition.)
+    room: Option<gpui::Edges<gpui::Pixels>>,
 }
 
 impl Editor {
@@ -55,6 +57,7 @@ impl Editor {
             context_menu_builder: None,
             paste_handler: None,
             secondary_click: None,
+            room: None,
         }
     }
 
@@ -160,6 +163,12 @@ impl Editor {
         self.secondary_click = Some(Rc::new(f));
         self
     }
+
+    /// As `Input::room`. (Studio addition.)
+    pub fn room(mut self, room: gpui::Edges<gpui::Pixels>) -> Self {
+        self.room = Some(room);
+        self
+    }
 }
 
 impl Sizable for Editor {
@@ -187,6 +196,7 @@ impl RenderOnce for Editor {
             .appearance(self.appearance)
             .bordered(self.bordered)
             .focus_bordered(false)
+            .room(self.room)
             .disabled(self.disabled)
             .readonly(self.readonly)
             .tab_index(self.tab_index)

@@ -381,7 +381,7 @@ A folder's row in the sidebar shows a plus in place of its count while the point
 - Closed with nothing sent, it is gone with its tab. It is not written to `ui.json`, since a launch would find nothing for its tab. A message typed and not sent is the composer's draft and goes with it.
 - A folder's plus pressed twice goes back to the one begun and does not make a second.
 - It begins with the agent last chosen for a new session, and its composer stands on a tray naming its folder until the first message, the agent to be chosen at the tray's right (`folder_tray`, `begun_agent`). Nothing has been started, so the other agent takes the same record: the tab is re-keyed where it stands and what is typed stays.
-- Until its first message it has no terminal to ask anything of: its pills are lists of what a new session starts in (they open Settings while the agent has not been asked), the composer says "Start a session…", the terminal panel's agent side says Claude Code starts with the first message, and it is not shown as live.
+- Until its first message it has no terminal to ask anything of: its pills are lists of what it starts in, a mode picked there being its own alone (they open Settings while the agent has not been asked), the composer says "Start a session…", the terminal panel's agent side says Claude Code starts with the first message, and it is not shown as live.
 - Nothing starts a hidden terminal for it before that message (`terminal_check` refuses it, `warm_now` passes it by). Every other start is a resume, and `claude --resume` on an id with no transcript ends at once with "No conversation found with session ID".
 
 ## Scroll routing

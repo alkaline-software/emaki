@@ -258,6 +258,10 @@ pub struct Kept {
     /// A long line of a file as it is written goes on past the window's edge
     /// and is scrolled to.
     pub unwrapped: Option<bool>,
+    /// The language the cells of a table are marked in for spelling and grammar,
+    /// by `file_core::check::LANGUAGES`; none until it is asked for, since most
+    /// of what a table holds is names, codes and figures.
+    pub tables_checked: Option<String>,
     /// The faces last chosen for words, the newest first, in every Office file.
     pub recent_faces: Vec<String>,
     /// How the export sheet was last left.

@@ -2084,6 +2084,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             autocapitalize: self.autocapitalize.unwrap_or(if prose { Autocapitalize::Sentences } else { Autocapitalize::None }),
             suggestions: autocorrect,
             input_action,
+            plain_marks: false,
         }
     }
 

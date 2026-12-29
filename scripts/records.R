@@ -13,6 +13,9 @@
 #
 # date, version and commit are filled in where --add does not name them.
 
+# What is told on the command line is read as it was typed where the shell has no language.
+invisible(Sys.setlocale("LC_CTYPE", "en_US.UTF-8"))
+
 here <- normalizePath(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])), ".."))
 setwd(here)
 

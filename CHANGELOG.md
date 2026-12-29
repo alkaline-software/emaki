@@ -4,12 +4,12 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 ## v0.8.4
 
-1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF, and the page, the words, the language and the zoom at its foot. The font list has every font on your Mac with its weights, found by its name in any language, and Font Book's collections. A notebook's cells run in your own Jupyter kernels, and an editor takes several carets at once.
+1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF, and the page, the words, the language and the zoom at its foot. The font list has every font on your Mac with its weights, found by its name in any language, and Font Book's collections. A notebook's cells run in your own Jupyter kernels, and an editor takes several carets at once. A text file is a page with a comfortable width, a deck opens at its first slide, and a table has no spelling marks until you ask for them.
 2. **Copilot**: The next words show in gray as you write in a file, from an agent you already use: Claude Code, Codex or Antigravity. It is off until you turn it on in Settings, which says when the one you chose still has to be installed or signed in to, and takes you there.
 3. **Usage**: See the tokens every session and project used, a folder with all the projects in it, by day and by model, and what the same work would cost at API prices.
 4. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
 5. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.
-6. **Around the conversation**: A button by the composer takes you back to the end, and the outline and the CLI layout can open by buttons in place of the handles, or by their keys alone, as you choose in Settings.
+6. **Around the conversation**: A button by the composer takes you back to the end, and the outline and the CLI layout can open by buttons in place of the handles, or by their keys alone, as you choose in Settings. A mode you pick for a new session is for that session alone: each new one begins in its agent's automatic mode, or the one you set in Settings, Agents.
 7. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
 8. **Long conversations**: They open, scroll and take an answer far more smoothly, in much less memory, and Emaki starts sooner.
 9. **A new icon, colors and cursors**, the CLI under its agent's own mark, settings in fewer sections, the same ones as in our other apps, pictures of your files in every view of the file browser, and names of sessions, projects and computers written where they stand.

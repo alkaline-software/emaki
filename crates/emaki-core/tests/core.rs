@@ -795,6 +795,11 @@ fn options_are_what_the_agent_lists() {
     assert_eq!(level("max").color, None);
     assert_eq!(level("max").spectrum.len(), 7);
     assert_eq!(o.effort_label("opus", "turbo"), "Turbo");
+    // No model says whether it has the automatic mode, as an older release's
+    // do not; once one does, the rest have none.
+    assert!(o.models.iter().all(|m| !m.no_auto));
+    let o = options_from(&json!({"models": [{"value": "opus", "supportsAutoMode": true}, {"value": "haiku"}]}), help);
+    assert_eq!(o.models.iter().map(|m| m.no_auto).collect::<Vec<_>>(), [false, true]);
     assert_eq!(emaki_core::options::humanize("readOnly-fast_mode"), "Read only fast mode");
 }
 
@@ -945,6 +950,151 @@ fn suggestion_on_screen_is_the_dim_prompt() {
     assert_eq!(suggestion_on_screen(&screen("\x1b[39m❯\u{a0}build the app\r")), None);
     assert_eq!(suggestion_on_screen(&screen("\x1b[39m❯\u{a0}\r")), None);
     assert_eq!(suggestion_on_screen("────────────────────────\n❯ build the app\n────────────────────────\n  Context\n"), None);
+}
+
+/// Every agent as its list offers it, with its automatic mode.
+fn offering(modes: &[&str]) -> emaki_core::options::Options {
+    use emaki_core::options::{Choice, Options};
+    Options { modes: modes.iter().map(|m| Choice { key: m.to_string(), label: m.to_string(), ..Default::default() }).collect(), ..Default::default() }
+}
+
+const CLAUDE_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"];
+const CODEX_MODES: &[&str] = &["read-only", "workspace", "ask", "danger-full-access", "plan"];
+const AGY_MODES: &[&str] = &["default", "accept-edits", "auto", "plan"];
+
+/// With nothing chosen a new session begins in its agent's automatic mode,
+/// and the CLI is told that one; Pi has none.
+#[test]
+fn a_new_session_begins_in_the_agents_automatic_mode() {
+    use emaki_core::options::{begins_in, Begins, Options};
+    let (_home, _g) = isolated();
+    let pi = AgentId::Pi(emaki_core::harness::Harness::PI);
+    for (agent, modes, auto) in [(AgentId::ClaudeCode, CLAUDE_MODES, "auto"), (AgentId::Codex, CODEX_MODES, "workspace"), (AgentId::Antigravity, AGY_MODES, "auto")] {
+        assert_eq!(begins_in(agent, &offering(modes), "", "", "", true), Begins::chosen(auto), "{agent:?}");
+        // One chosen in Settings goes before it, whichever it is.
+        for kept in modes {
+            assert_eq!(begins_in(agent, &offering(modes), kept, "", "", true), Begins::chosen(kept), "{agent:?}");
+        }
+        // Never heard of: nothing is told to it, and nothing said.
+        assert_eq!(begins_in(agent, &Options::default(), "", "", "", true), Begins::default());
+    }
+    assert_eq!(begins_in(pi, &Options::default(), "", "", "", true), Begins::default());
+    // What the CLIs are begun with for it.
+    let told = |agent| emaki_core::cli::argv(agent, "s", false, emaki_core::options::automatic(agent), "", "").join(" ");
+    assert!(told(AgentId::ClaudeCode).ends_with("--permission-mode auto"));
+    let codex = told(AgentId::Codex);
+    assert!(codex.contains("--approve-for-me") || codex.contains("--sandbox workspace-write --ask-for-approval on-request"), "{codex}");
+    assert!(!told(AgentId::Antigravity).contains("--dangerously-skip-permissions"));
+}
+
+/// Where there is no automatic mode the CLI begins as it does by itself, and
+/// the pill says that one.
+#[test]
+fn with_no_automatic_mode_a_session_begins_as_its_cli_does() {
+    use emaki_core::options::{begins_in, Begins, ModelChoice};
+    let by_itself = Begins { mode: "default".into(), told: String::new() };
+    let old = offering(&["acceptEdits", "bypassPermissions", "default", "plan"]);
+    let claude = AgentId::ClaudeCode;
+    assert_eq!(begins_in(claude, &old, "", "", "", true), by_itself);
+    // Offered, and turned off by its settings or missing there.
+    assert_eq!(begins_in(claude, &offering(CLAUDE_MODES), "", "", "", false), by_itself);
+    // Kept as the default from before, it is not said either.
+    assert_eq!(begins_in(claude, &old, "auto", "", "", true), by_itself);
+    // The model has none.
+    let mut options = offering(CLAUDE_MODES);
+    options.models = vec![ModelChoice { key: "opus".into(), ..Default::default() }, ModelChoice { key: "haiku".into(), no_auto: true, ..Default::default() }];
+    assert_eq!(begins_in(claude, &options, "", "", "haiku", true), by_itself);
+    assert_eq!(begins_in(claude, &options, "", "", "opus", true), Begins::chosen("auto"));
+    // The Antigravity CLI before 1.6.
+    assert_eq!(begins_in(AgentId::Antigravity, &offering(&["default", "accept-edits", "plan"]), "auto", "", "", true), by_itself);
+    assert!(emaki_core::driver::has_auto("2.1.358") && !emaki_core::driver::has_auto("2.1.90") && !emaki_core::driver::has_auto(""));
+}
+
+/// A mode the person named in the agent's own config is a choice too, and
+/// stays; one that lets everything through is never a default.
+#[test]
+fn the_agents_own_config_is_heard_and_never_lets_everything_through() {
+    use emaki_core::options::{begins_in, Begins};
+    let own = |mode: &str| Begins { mode: mode.into(), told: String::new() };
+    for mode in ["plan", "default", "acceptEdits"] {
+        assert_eq!(begins_in(AgentId::ClaudeCode, &offering(CLAUDE_MODES), "", mode, "", true), own(mode));
+    }
+    for mode in ["read-only", "ask", "workspace"] {
+        assert_eq!(begins_in(AgentId::Codex, &offering(CODEX_MODES), "", mode, "", true), own(mode));
+    }
+    // Settings goes before it.
+    assert_eq!(begins_in(AgentId::Codex, &offering(CODEX_MODES), "workspace", "read-only", "", true), Begins::chosen("workspace"));
+    assert_eq!(begins_in(AgentId::ClaudeCode, &offering(CLAUDE_MODES), "", "bypassPermissions", "", true), Begins::chosen("auto"));
+    assert_eq!(begins_in(AgentId::ClaudeCode, &offering(CLAUDE_MODES), "", "bypassPermissions", "", false), Begins::chosen("default"));
+    assert_eq!(begins_in(AgentId::Codex, &offering(CODEX_MODES), "", "danger-full-access", "", true), Begins::chosen("workspace"));
+}
+
+/// Claude Code's settings files, in the order they win in.
+#[test]
+fn claude_codes_own_mode_is_read_from_its_settings() {
+    use emaki_core::driver::{own_mode, own_mode_from};
+    let mode = |m: &str| json!({"permissions": {"defaultMode": m}});
+    assert_eq!(own_mode_from(&[]).mode, "");
+    assert_eq!(own_mode_from(&[(false, mode("manual"))]).mode, "default");
+    assert_eq!(own_mode_from(&[(true, mode("plan")), (false, mode("acceptEdits"))]).mode, "plan");
+    // A folder's own may not name one that asks less.
+    assert_eq!(own_mode_from(&[(true, mode("bypassPermissions")), (true, mode("auto")), (false, mode("plan"))]).mode, "plan");
+    assert!(own_mode_from(&[(false, json!({"permissions": {"disableAutoMode": "disable"}}))]).no_auto);
+    assert!(own_mode_from(&[(true, json!({"disableAutoMode": "disable"}))]).no_auto);
+    assert!(!own_mode_from(&[(false, mode("auto"))]).no_auto);
+
+    let (home, _g) = isolated();
+    let folder = home._dir.path().join("proj");
+    fs::create_dir_all(folder.join(".claude")).unwrap();
+    fs::create_dir_all(emaki_core::paths::claude_home()).unwrap();
+    fs::write(emaki_core::paths::claude_home().join("settings.json"), mode("acceptEdits").to_string()).unwrap();
+    fs::write(folder.join(".claude/settings.json"), mode("plan").to_string()).unwrap();
+    assert_eq!(own_mode("").mode, "acceptEdits");
+    assert_eq!(own_mode(&folder.to_string_lossy()).mode, "plan");
+}
+
+/// A mode picked for one session is that session's: not the next one's, not
+/// the one's beside it, and not the default's.
+#[test]
+fn a_mode_picked_is_one_sessions_alone() {
+    use emaki_core::options::{begins_in, Begins, Picked};
+    let (_home, _g) = isolated();
+    let mut picked = Picked::default();
+    let begins = |picked: &Picked, agent: AgentId, modes: &[&str], id: &str| match picked.of(agent, id) {
+        Some(mode) => Begins::chosen(mode),
+        None => begins_in(agent, &offering(modes), &emaki_core::config::Config::load().driver.default_mode, "", "", true),
+    };
+    for (agent, modes, one, other) in [(AgentId::ClaudeCode, CLAUDE_MODES, "plan", "acceptEdits"), (AgentId::Codex, CODEX_MODES, "danger-full-access", "read-only"), (AgentId::Antigravity, AGY_MODES, "plan", "default")] {
+        picked.pick(agent, "a", one);
+        picked.pick(agent, "b", other);
+        assert_eq!(begins(&picked, agent, modes, "a"), Begins::chosen(one));
+        assert_eq!(begins(&picked, agent, modes, "b"), Begins::chosen(other));
+        assert_eq!(begins(&picked, agent, modes, "next"), begins(&Picked::default(), agent, modes, "next"));
+        // Codex names its own sessions: the pick goes with it.
+        picked.moved(agent, "a", "a2");
+        assert_eq!((picked.of(agent, "a"), picked.of(agent, "a2")), (None, Some(one)));
+        picked.forget("b");
+        assert_eq!(picked.of(agent, "b"), None);
+    }
+    assert_eq!(begins(&picked, AgentId::ClaudeCode, CLAUDE_MODES, "next"), Begins::chosen("auto"));
+    assert!(!emaki_core::paths::config_file().exists());
+}
+
+/// The default set in Settings is kept, Manual too, which was once kept as
+/// nothing; and a config written whole for another setting chooses no mode.
+#[test]
+fn the_default_mode_of_settings_is_kept() {
+    use emaki_core::options::{begins_in, Begins};
+    let (_home, _g) = isolated();
+    let begins = || begins_in(AgentId::ClaudeCode, &offering(CLAUDE_MODES), &emaki_core::config::Config::load().driver.default_mode, "", "", true);
+    emaki_core::config::Config::edit(|c| c.app.send_key = "enter".into()).unwrap();
+    assert!(fs::read_to_string(emaki_core::paths::config_file()).unwrap().contains("default_mode"));
+    assert_eq!(begins(), Begins::chosen("auto"));
+    for mode in ["default", "plan"] {
+        emaki_core::config::Config::edit(|c| c.driver.default_mode = mode.into()).unwrap();
+        emaki_core::config::Config::edit(|c| c.app.send_key = "cmd-enter".into()).unwrap();
+        assert_eq!(begins(), Begins::chosen(mode));
+    }
 }
 
 #[test]

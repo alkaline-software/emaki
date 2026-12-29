@@ -58,8 +58,8 @@ impl Pane {
             let _ = state.update(cx, |s, cx| s.scroll_wheel(e, window, cx));
         };
         self.scrollers.name_own(self.beside_at.clone(), Rc::new(wheel));
-        let editor = self.written_editor(cx)?;
-        let fades = self.written_fades(crate::page().written.unwrap_or_else(|| crate::look::sheet_ground(&theme)), cx);
+        let editor = self.written_editor((0., 0.), cx)?;
+        let fades = self.written_fades(crate::page().written.unwrap_or_else(|| crate::look::sheet_ground(&theme)), None, 0.);
         let at = self.beside_at.clone();
         let find = self.hand_beside.then(|| self.draw_find(f32::from(self.beside_at.get().size.width), cx)).flatten();
         Some(

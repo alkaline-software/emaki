@@ -57,7 +57,7 @@ impl Pane {
     /// it.
     pub(crate) fn words_shown(&self) -> f32 {
         let c = &self.cfg;
-        if self.writes_here() { c.editor / c.whole.1.max(1.) } else { c.preview / c.whole.0.max(1.) }
+        if !self.sized_to_read() { c.editor / c.whole.1.max(1.) } else { c.preview / c.whole.0.max(1.) }
     }
 
     /// Whether the file is words that are counted and checked: a text a person

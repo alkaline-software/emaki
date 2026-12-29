@@ -151,6 +151,7 @@ pub fn options_from(state: &Value, models: &Value) -> Options {
                 resolved: model_key(provider, id),
                 efforts: levels_of(m),
                 window: u64_of(m, "contextWindow"),
+                no_auto: false,
             }
         })
         .collect();

@@ -46,6 +46,7 @@ mod looked;
 mod marks;
 mod menus;
 mod page;
+mod plain;
 mod read_keys;
 pub(crate) mod running;
 mod save;
@@ -871,6 +872,8 @@ pub(crate) struct FileEditor {
     pub(crate) path: PathBuf,
     /// The language, as `render_md::lang_for_path` names it.
     pub(crate) lang: &'static str,
+    /// A text of words whose columns are made with spaces (`pane/plain.rs`).
+    pub(crate) lined_up: bool,
     pub(crate) state: Entity<gpui_component::input::EditorState>,
     /// What the file held when it was read or last saved here, and when
     /// it was written; None when the file is read only.
@@ -1316,8 +1319,12 @@ impl Pane {
         let columns = if tabs { file_core::editing::lang(key).map_or(4, |l| l.tab_width.max(1)) } else { step.len() };
         crate::editing::indent_query(language, key);
         let pane = cx.entity().downgrade();
+        // A text of words is a page: its lines are folded, and have no numbers.
+        let plain = self.plain_page();
+        let lined_up = plain && plain::lined_up(&text);
+        let paged = plain && !lined_up;
         let state = cx.new(|cx| {
-            let mut state = gpui_component::input::EditorState::new(window, cx).language(language).line_number(true).soft_wrap(written::wraps()).tab_size(gpui_component::input::TabSize { tab_size: columns, hard_tabs: tabs });
+            let mut state = gpui_component::input::EditorState::new(window, cx).language(language).line_number(!plain).folding(!plain).indent_guides(!plain).soft_wrap(paged || written::wraps()).tab_size(gpui_component::input::TabSize { tab_size: columns, hard_tabs: tabs });
             state.set_next_line_indent(move |line| Some(crate::editing::enter(language, key, line, &step)));
             // A pair's close as its open is typed, and a pair around a
             // selection, the language's.
@@ -1355,7 +1362,7 @@ impl Pane {
         })
         .detach();
         let path = want.path.clone();
-        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check: None, check_at_caret: true, check_rev: 0, spell_marks: None });
+        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, lined_up, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check: None, check_at_caret: true, check_rev: 0, spell_marks: None });
         self.read_base(path, cx);
         self.check_soon(cx);
         self.grammar_check(language, cx);
@@ -1649,6 +1656,7 @@ impl Pane {
         }
         match self.view.as_ref().map(|v| &v.body) {
             // As it is written too: turned over, its tools stay.
+            Some(_) if self.plain_page() => crate::size::aside(w - beside, beside, Self::column(w - beside)),
             Some(FileBody::Markdown(_)) => crate::size::aside(w - beside, beside, Self::column(w - beside)),
             _ => 0.,
         }
@@ -1657,9 +1665,9 @@ impl Pane {
     /// What the file stands on: the sheet, or for a text of words what the
     /// product says of each of its sides.
     pub(crate) fn stands_on(&self, cx: &App) -> Hsla {
-        let words = self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_)));
+        let words = self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_))) || self.plain_page();
         let page = crate::page();
-        let own = if self.raw { page.written } else { page.ground };
+        let own = if self.raw && !self.plain_page() { page.written } else { page.ground };
         own.filter(|_| words).unwrap_or_else(|| crate::look::sheet_ground(cx.theme()))
     }
 
@@ -1669,7 +1677,7 @@ impl Pane {
     pub(crate) fn desk(&self, w: f32, cx: &App) -> Option<Hsla> {
         let there = match self.view.as_ref().map(|v| &v.body)? {
             FileBody::Word | FileBody::Deck | FileBody::Pdf | FileBody::Picture(..) => true,
-            FileBody::Markdown(_) | FileBody::Notebook(_) => self.page_sides(w).is_some(),
+            FileBody::Markdown(_) | FileBody::Notebook(_) | FileBody::Code(..) => self.page_sides(w).is_some(),
             _ => false,
         };
         there.then(|| crate::look::layers(cx.theme()).desk)
@@ -1679,7 +1687,7 @@ impl Pane {
     /// all of it.
     fn page_sides(&self, w: f32) -> Option<(f32, f32)> {
         let page = crate::page();
-        let words = !self.raw && !self.looked && matches!(self.view.as_ref()?.body, FileBody::Markdown(_) | FileBody::Notebook(_));
+        let words = !self.looked && (self.plain_page() || !self.raw && matches!(self.view.as_ref()?.body, FileBody::Markdown(_) | FileBody::Notebook(_)));
         if !words || page.ground.is_some() {
             return None;
         }
@@ -1690,7 +1698,7 @@ impl Pane {
     }
 
     /// The code editor of the file's text, with its menu and its keys.
-    fn written_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn written_editor(&self, sides: (f32, f32), cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         self.editor.as_ref().map(|ed| {
             let (state, readonly) = (&ed.state, ed.saved.is_none() || self.reading_only);
@@ -1731,19 +1739,25 @@ impl Pane {
                     });
                 }
             };
-            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).on_secondary_click(menu).into_any_element();
-            self.sublime_wrap(editor, cx)
+            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).on_secondary_click(menu);
+            let editor = if self.plain_page() { self.plain_set(editor, ed.lined_up, sides, cx) } else { editor };
+            self.sublime_wrap(editor.into_any_element(), cx)
         })
     }
 
     /// The code editor's own fades: it keeps its offset itself, and its right
     /// edge is the strip its scrollbar and marks stand in.
-    fn written_fades(&self, ground: Hsla, _: &App) -> Vec<Div> {
+    fn written_fades(&self, ground: Hsla, page: Option<(f32, f32)>, w: f32) -> Vec<Div> {
         let Some(ed) = self.editor.as_ref() else { return Vec::new() };
         [true, false]
             .map(|top| {
                 let state = ed.state.downgrade();
-                crate::look::edge_fade_by(move |cx| state.upgrade().map_or((px(0.), px(0.)), |s| s.read(cx).scroll_room()), ground, top, px(0.)).right(px(EDITOR_RULER))
+                let fade = crate::look::edge_fade_by(move |cx| state.upgrade().map_or((px(0.), px(0.)), |s| s.read(cx).scroll_room()), ground, top, px(0.));
+                // Of a page it is the page that fades, and not the desk beside it.
+                match page {
+                    Some((from, to)) => fade.left(px(from + 1.)).right(px(w - to + 1.)),
+                    None => fade.right(px(EDITOR_RULER)),
+                }
             })
             .into()
     }
@@ -1760,7 +1774,7 @@ impl Pane {
         let grid = sheet.is_some();
         // Words stand in one column, as wide as a line reads well, in the
         // middle of the sheet; pages and pictures have the sheet.
-        let prose = !self.raw && matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_));
+        let prose = self.plain_page() || !self.raw && matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_));
         let page = crate::page();
         let pad_y = if grid { 0. } else if prose { page.top } else { FILE_PAD.1 };
         let pad_x = if grid || prose { 0. } else { FILE_PAD.0.min(f32::from(w) * 0.04) };
@@ -1897,8 +1911,8 @@ impl Pane {
         // and HTML, and a table or an SVG the pane holds whole.
         let two_ways = shows_two_ways(v);
         let code = matches!(v.body, FileBody::Code(..)) || (two_ways && self.raw);
-        let editor = if code { self.written_editor(cx) } else { None };
-        let editor_fades = editor.is_some().then(|| self.written_fades(self.stands_on(cx), cx));
+        let editor = if code { self.written_editor((pad_l, pad_r), cx) } else { None };
+        let editor_fades = editor.is_some().then(|| self.written_fades(self.stands_on(cx), sides, f32::from(w)));
         let editor_fades = editor_fades.into_iter().flatten();
         let word = self.word.as_ref().filter(|w| matches!(v.body, FileBody::Word) && w.read(cx).path == v.path).map(|w| {
             w.clone().into_any_element()
@@ -2034,7 +2048,7 @@ impl Pane {
                             // Its lines fade at an edge with more past
                             // it, by its own offset, up to the strip its
                             // scrollbar and marks stand in.
-                            (None, Some(editor)) => d.child(div().id("file-body").relative().flex_1().min_h_0().track_scroll(&self.scroll).pt(px(8.)).child({ let at = self.editor_at.clone(); canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0() }).font_family(theme.mono_font_family.clone()).text_size(px(12.5)).child(div().relative().size_full().child(editor).children(editor_fades).children(self.grammar_pill(cx)))).children(cut),
+                            (None, Some(editor)) => d.child(div().id("file-body").relative().flex_1().min_h_0().track_scroll(&self.scroll).when(!prose, |d| d.pt(px(8.))).child({ let at = self.editor_at.clone(); canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0() }).font_family(theme.mono_font_family.clone()).text_size(px(12.5)).child(div().relative().size_full().child(editor).children(editor_fades).children(self.grammar_pill(cx)))).children(cut),
                             // What is wider than the pane keeps its own
                             // width: stretched across the scroller, as a
                             // column's child is, it was as wide as the

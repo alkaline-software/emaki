@@ -132,7 +132,7 @@ fn help_says(what: impl Fn(&str) -> bool) -> bool {
     help.as_ref().is_some_and(|(_, _, said)| what(said))
 }
 
-/// The flags that begin a session in a mode. None picked is Codex as it is set up (`own_mode`), so none; plan is a command of its own (`cli::first_steps`).
+/// The flags that begin a session in a mode. None is told where the person's own config names one (`options::begins_in`), and Codex goes by it; plan is a command of its own (`cli::first_steps`).
 pub fn mode_flags(mode: &str) -> Vec<String> {
     let flags: &[&str] = match mode {
         "" | PLAN => &[],
@@ -183,8 +183,11 @@ fn profile_of_sandbox(kind: &str) -> &'static str {
     }
 }
 
-/// The mode a session starts in where none is picked, by the person's own config as `config/read` gives it: one it sets nothing of is Codex's own, the workspace with Codex looking at what the sandbox stops.
+/// The mode the person's own config names for a session, as `config/read` gives it; empty where it sets nothing of it.
 fn own_mode(config: &Value, asks: bool) -> String {
+    if ["default_permissions", "sandbox_mode", "approval_policy", "approvals_reviewer"].iter().all(|k| config.get(*k).is_none_or(Value::is_null)) {
+        return String::new();
+    }
     let named = str_of(config, "default_permissions").trim_start_matches(':');
     let mode = if named.is_empty() { profile_of_sandbox(str_of(config, "sandbox_mode")) } else { named };
     let asked = str_of(config, "approvals_reviewer") == "user" && matches!(str_of(config, "approval_policy"), "" | "on-request");
@@ -1863,7 +1866,8 @@ mod tests {
         assert_eq!(crate::driver::mode_words(ASK).0, new.mode(ASK).unwrap().label);
         let asks: Vec<String> = new.modes.into_iter().map(|m| m.key).collect();
         let own = |config: Value| own_mode(&config, true);
-        assert_eq!(own(json!({"approvals_reviewer": null, "sandbox_mode": null})), "workspace");
+        assert_eq!(own(json!({"approvals_reviewer": null, "sandbox_mode": null})), "");
+        assert_eq!(own(json!({"approval_policy": "untrusted"})), "workspace");
         assert_eq!(own(json!({"approvals_reviewer": "user"})), ASK);
         assert_eq!(own(json!({"sandbox_mode": "read-only", "approvals_reviewer": "user"})), "read-only");
         assert_eq!(own(json!({"default_permissions": ":danger-full-access"})), "danger-full-access");

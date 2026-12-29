@@ -1,6 +1,9 @@
 //! The spelling and grammar of the cells in view, and of the cell being
 //! written in: the check every file has (`crate::proof`), with a wavy line
-//! under the letters it marks.
+//! under the letters it marks. No table has the marks until they are asked for
+//! at its foot: names, towns and codes are most of what stands in one, and a
+//! sheet of them was red all over. A check asked for (F7, Spelling) reads it
+//! whichever way that is.
 //!
 //! A formula, a number and a cell in a face whose letters are all one width
 //! are not read, nor are the names over a table's columns, which are its
@@ -87,7 +90,7 @@ impl SheetPane {
     /// words being written. Run at every draw; it reads the cells only when
     /// they are others.
     pub(super) fn proof_sync(&mut self, geo: &Geo, cx: &mut Context<Self>) {
-        let own = proof::language(cx);
+        let own = proof::language_of_tables(cx);
         self.proof_field(own, cx);
         let Some(own) = own else {
             if self.proofed.of.take().is_some() {

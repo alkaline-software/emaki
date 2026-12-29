@@ -386,6 +386,7 @@ impl Viewer {
             let name = crate::proof::TAGS.iter().find(|(key, _)| *key == tag).map_or_else(|| crate::proof::spoken(Some(&tag), asked).map_or_else(|| tag.clone().into(), named), |(_, name)| t(name).into());
             return Some((name, crate::proof::spoken(Some(&tag), asked).is_some()));
         }
+        let asked = if p.grid().is_some() { crate::proof::language_of_tables(cx) } else { asked };
         (p.grid().is_some() || p.has_words()).then(|| asked.map_or_else(off, |key| (named(key), true)))
     }
 
@@ -745,8 +746,8 @@ impl Viewer {
     fn drop_language(&mut self, cx: &mut Context<Self>) {
         let Some(under) = self.foot.at.borrow().get(LANGUAGE).copied() else { return };
         let Some(pane) = self.pane.clone() else { return };
-        let on = crate::proof::language(cx);
         let p = pane.read(cx);
+        let on = if p.grid().is_some() { crate::proof::language_of_tables(cx) } else { crate::proof::language(cx) };
         let own = p.word_here().map(|w| w.read(cx).tagged()).or_else(|| p.deck().map(|d| d.read(cx).tagged()));
         let row = |id: String, icon: &'static str, label: SharedString, chosen: bool| Entry::Choice { id: id.into(), icon, label, picture: false, chosen };
         let mut rows = vec![row("check".into(), "icons/text-spellcheck.svg", t("Check Spelling and Grammar").into(), on.is_some()), Entry::Rule];
@@ -765,6 +766,26 @@ impl Viewer {
     fn language_pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on = crate::proof::language(cx).is_some();
         let Some(pane) = self.pane.clone() else { return };
+        // A table's marks are asked for apart from a text's.
+        if pane.read(cx).grid().is_some() {
+            let own = crate::proof::language_of_tables(cx).is_some();
+            let mark = |of: Option<String>, cx: &mut Context<Self>| {
+                crate::on(|k| k.tables_checked = of);
+                for pane in crate::pane::all(cx) {
+                    pane.update(cx, |_, cx| cx.notify());
+                }
+            };
+            match id.split_once(':') {
+                Some(("in", key)) => mark(Some(key.into()), cx),
+                None if id == "check" => mark((!own).then(|| crate::proof::language_asked(cx).into()), cx),
+                _ => pane.update(cx, |p, cx| {
+                    p.focus_due = true;
+                    p.check_spelling(window, cx)
+                }),
+            }
+            cx.notify();
+            return;
+        }
         match id.split_once(':') {
             Some(("in", key)) => cx.emit(ViewerEvent::Writing { check: true, language: Some(key.into()) }),
             Some((_, tag)) => {
