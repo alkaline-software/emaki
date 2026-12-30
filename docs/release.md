@@ -45,6 +45,8 @@ Look the API prices up again on the pages `crates/emaki-core/prices.json` names,
 
 ### 2. Write the changelog section
 
+What is made and waits for this release is in the studio's list: `Rscript scripts/records.R todo emaki`, run in `standards`, its rows marked `release`.
+
 Add `## vX.Y.Z` to `CHANGELOG.md`, newest first, written for the person installing the app: what changed for them, not which files moved. It is a numbered list, a topic in bold and then one sentence, small fixes gathered under **Fixes**, ten items at most. `scripts/release-notes.sh X.Y.Z` prints exactly what the release page will show.
 
 When a dependency, a face or a set of icons came or went since the last release, `Rscript scripts/licenses.R` writes the notices again (`crates/emaki-app/assets/licenses.txt`); step 3 stops where they are behind.
@@ -146,6 +148,8 @@ The agent cutting the release is often a child of the dev build (`scripts/dev-ap
 `scripts/relaunch.sh --installed` quits every Emaki, the installed one too, if it is open beside the dev build. When the person is working in the installed one and has said to leave it, neither it nor step 8 is run: delete `target/` and `dist/` with `cargo clean` and `rm -r dist`, and the person quits the dev build and updates the installed one when they are ready.
 
 When the agent is a child of the installed Emaki instead, `ps -o ppid= -p $PPID` names it. Step 8 then put the new bundle in place under a running copy of the last version, which goes on running it: the person quits the installed Emaki and opens it again to run the new one, and the session is there to be continued.
+
+Then what waited for the release is marked as out, in `standards`: `Rscript scripts/records.R todo --shipped emaki`.
 
 ## The machines a release is built in
 

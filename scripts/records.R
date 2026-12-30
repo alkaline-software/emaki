@@ -10,6 +10,10 @@
 #   Rscript scripts/records.R optimize <word> --plot <file.png>   those with numbers, over time
 #   Rscript scripts/records.R optimize --add part=… item=… unit=ms before=12.3 after=0.3 status=done note=…
 #   Rscript scripts/records.R optimize --take <n> before=… after=… note=…         row <n>, one that was left, is done
+#   Rscript scripts/records.R todo                    what is open, by what it waits for
+#   Rscript scripts/records.R todo --add item=… product=onyx status=plan note=…
+#   Rscript scripts/records.R todo --take <n> [status=release] [note=…]            row <n> is done, or what is said
+#   Rscript scripts/records.R todo --shipped onyx     its rows that waited for a release are done, as it is out
 #
 # date, version and commit are filled in where --add does not name them.
 
@@ -37,7 +41,7 @@ kinds <- list(
   todo = list(
     columns = c("item", "product", "status", "date", "note"),
     numbers = character(),
-    choices = list(status = c("done", "none", "todo", "hand")),
+    choices = list(status = c("done", "none", "todo", "hand", "release", "plan", "ask"), product = c("emaki", "sekai", "onyx", "toki", "kotoba", "mado", "tabflip", "standards", "emaki.lol")),
     empty = c("date", "note")
   )
 )
@@ -120,15 +124,31 @@ if (args[1] == "--check") {
   quit()
 }
 
+# What an open row of the to-do list waits for, in the order it is told.
+waits <- data.frame(
+  status = c("ask", "release", "todo", "plan", "hand"),
+  said = c("Waits for the owner's answer", "Made, and out with the next release", "To do", "Thought of or agreed, not begun", "Made, and only a person can try it")
+)
+
 kind <- args[1]
 d <- load(kind)
 rest <- args[-1]
+if (kind == "todo" && length(rest) && rest[1] == "--shipped") {
+  its <- d$product == c(rest, "")[2] & d$status == "release"
+  if (!any(its)) quit()
+  d$status[its] <- "done"
+  d$date[its] <- format(Sys.Date())
+  save(d, kind)
+  say(d[its, ])
+  quit()
+}
 if (length(rest) && rest[1] %in% c("--add", "--take")) {
   # A row that was left is taken up as it stands: what is said now goes over it.
   n <- if (rest[1] == "--take") suppressWarnings(as.integer(rest[2]))
   if (length(n) && (is.na(n) || !n %in% seq_len(nrow(d)))) fail("no such row")
   # The rows are numbered anew once one is taken, and the next number would be another's.
-  if (length(n) && "status" %in% names(d) && d$status[n] != "left") fail("row ", n, " is ", d$status[n], ", and only one that is left can be taken: list them again for the numbers of now")
+  open <- c("left", waits$status)
+  if (length(n) && "status" %in% names(d) && !d$status[n] %in% open) fail("row ", n, " is ", d$status[n], ", and only one that is open can be taken: list them again for the numbers of now")
   given <- strsplit(sub("=", "\u0001", rest[-seq_len(1 + length(n))], fixed = TRUE), "\u0001", fixed = TRUE)
   given <- setNames(vapply(given, function(g) if (length(g) > 1) g[2] else "", ""), vapply(given, `[`, "", 1))
   strange <- setdiff(names(given), kinds[[kind]]$columns)
@@ -169,7 +189,12 @@ if (length(rest) && rest[1] %in% c("--add", "--take")) {
   }
 } else if (nrow(d)) {
   if (kind == "todo") {
-    say(d[d$status %in% c("todo", "hand"), ])
+    for (i in seq_len(nrow(waits))) {
+      its <- d[d$status == waits$status[i], ]
+      if (nrow(its)) cat(waits$said[i], "\n", sep = "")
+      say(its[order(match(its$product, kinds$todo$choices$product)), ])
+      if (nrow(its)) cat("\n")
+    }
   } else if (kind == "optimize") {
     last <- d$date == max(d$date)
     cat("The last pass, to", paste(unique(d$commit[last & nzchar(d$commit)]), collapse = ", "), "\n")
