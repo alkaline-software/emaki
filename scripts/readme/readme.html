@@ -239,11 +239,13 @@ function header() {
 
 // The window's frame and chrome: the IDE's (arrows, an address, a status
 // bar) or Emaki's (its name, the two panels' buttons).
-function windowFrame() {
+function windowFrame(k) {
   rr(WIN.x, WIN.y, WIN.w, WIN.h, WIN.r); ctx.fillStyle = SHEET; ctx.fill();
   ctx.strokeStyle = LINE; ctx.lineWidth = 2; ctx.stroke();
   for (const k of [0, 1, 2]) dot(WIN.x + 26 + k * 18, WIN.y + BAR / 2, 5, hex(LINE, 0.95));
-  hair(WIN.x + 2, WIN.y + BAR, WIN.x + WIN.w - 2, WIN.y + BAR, hex(LINE, 0.4), 1.4);
+  hair(WIN.x + EDGE, WIN.y + BAR, WIN.x + WIN.w - 2, WIN.y + BAR, hex(LINE, 0.4), 1.4);
+  // The sidebar has the window's whole height, so the line ends at its edge.
+  if (k < 1) hair(WIN.x + 2, WIN.y + BAR, WIN.x + EDGE, WIN.y + BAR, hex(LINE, 0.4 * (1 - k)), 1.4);
 }
 
 function ideChrome(a) {
@@ -262,53 +264,92 @@ function ideChrome(a) {
   ctx.restore();
 }
 
-function button(r, color, lit) {
-  rr(r.x, r.y, r.w, r.h, 6);
-  ctx.fillStyle = lit > 0 ? hex(color, 0.22 * lit) : 'rgba(0,0,0,0)'; ctx.fill();
-  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+// The strip over the content: the files' button at its left, the open
+// session's tab on its folder's pill in the middle, the terminal's button at
+// its right; and at the sidebar's head, beside the lights, its button and the
+// search's, with the icon and the name.
+function button(r, color, lit, kind) {
+  rr(r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8);
+  if (lit > 0) { ctx.fillStyle = hex(color, 0.22 * lit); ctx.fill(); }
+  const x = r.x + r.w / 2, y = r.y + r.h / 2;
+  if (kind === 'files') {
+    rr(x - 9, y - 10, 13, 16, 3); ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+    rr(x - 5, y - 6, 14, 16, 3); ctx.fillStyle = SHEET; ctx.fill(); ctx.stroke();
+    hair(x - 1, y - 0.5, x + 5, y - 0.5, color, 1.5); hair(x - 1, y + 4, x + 3, y + 4, color, 1.5);
+  } else {
+    rr(x - 11, y - 9, 22, 18, 4); ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+    hair(x - 6, y - 4, x - 2, y, color, 1.6); hair(x - 2, y, x - 6, y + 4, color, 1.6); hair(x + 1, y + 4, x + 6, y + 4, color, 1.6);
+  }
 }
 
 function emakiChrome(t, a) {
   ctx.save(); ctx.globalAlpha *= a;
-  const x = WIN.x + 88;
-  if (icon.complete && icon.naturalWidth) ctx.drawImage(icon, x, WIN.y + 12, 22, 22);
-  words('Emaki', x + 30, WIN.y + 31, `400 26px ${SERIF}`, ACCENT);
-  button(FILES_BTN, OCHRE, files(t));
-  button(SHELL_BTN, SAGE, shell(t));
+  const m = hex(LINE, 0.95), y = WIN.y + BAR / 2;
+  rr(WIN.x + 82, y - 7, 17, 14, 3); ctx.strokeStyle = m; ctx.lineWidth = 1.5; ctx.stroke(); hair(WIN.x + 87.5, y - 6, WIN.x + 87.5, y + 6, m, 1.4);
+  ring(WIN.x + 115, y - 1, 5.5, m, 1.5); hair(WIN.x + 119, y + 3, WIN.x + 123, y + 7, m, 1.5);
+  if (icon.complete && icon.naturalWidth) ctx.drawImage(icon, WIN.x + EDGE - 115, WIN.y + 11, 25, 25);
+  words('Emaki', WIN.x + EDGE - 85, WIN.y + 32, `400 25px ${SERIF}`, ACCENT);
+  const c = (WIN.x + EDGE + WIN.x + WIN.w) / 2, w = 196;
+  rr(c - w / 2, y - 15, w, 30, 15); ctx.fillStyle = hex(LINE, 0.12); ctx.fill();
+  outlined([[c - w / 2 + 11, y + 6], [c - w / 2 + 11, y - 6], [c - w / 2 + 17, y - 6], [c - w / 2 + 19, y - 3.5], [c - w / 2 + 26, y - 3.5], [c - w / 2 + 26, y + 6]], m);
+  rr(c - w / 2 + 34, y - 12, w - 37, 24, 12); ctx.fillStyle = SHEET; ctx.fill(); ctx.strokeStyle = hex(LINE, 0.45); ctx.lineWidth = 1.3; ctx.stroke();
+  asterisk(c - w / 2 + 50, y, 6, CLAUDE); hair(c - w / 2 + 66, y, c + w / 2 - 34, y, hex(LINE, 0.75), 1.8);
+  for (const d of [-1, 1]) hair(c + w / 2 - 20, y - 3.5 * d, c + w / 2 - 13, y + 3.5 * d, m, 1.3);
+  button(FILES_BTN, OCHRE, files(t), 'files');
+  button(SHELL_BTN, SAGE, shell(t), 'shell');
   ctx.restore();
 }
+function outlined(points, color, w = 1.4) {
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineJoin = 'round';
+  ctx.beginPath(); points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.stroke();
+}
+// A computer: a screen on its foot.
+function screen(x, y, c) { rr(x - 8, y - 7, 16, 11, 2); ctx.strokeStyle = c; ctx.lineWidth = 1.4; ctx.stroke(); hair(x, y + 4, x, y + 7, c, 1.4); hair(x - 4, y + 7, x + 4, y + 7, c, 1.4); }
+function folder(x, y, c) { outlined([[x - 8, y + 6], [x - 8, y - 6], [x - 2, y - 6], [x, y - 3.5], [x + 8, y - 3.5], [x + 8, y + 6]], c); }
 
-// The sidebar: the three rows, the projects with the open one's sessions,
-// the person at its foot.
+// The sidebar: Open a Project, and All Sessions, Agents and Usage beside it;
+// the computer's band over its projects, the open one's sessions under it;
+// the computers' switch; the person and the settings at its foot.
 function sidebar(a) {
   ctx.save(); ctx.globalAlpha *= a;
-  const x = WIN.x + 22;
-  hair(WIN.x + EDGE, WIN.y + BAR + 1, WIN.x + EDGE, WIN.y + WIN.h - 2, hex(LINE, 0.35), 1.4);
-  const rows = [['New Session', INK], ['All Sessions', MUTED], ['Agents', MUTED]];
-  rows.forEach(([name, ink], i) => {
-    const y = TOPY + 26 + i * 32;
-    ring(x + 8, y - 7, 8, i === 0 ? ACCENT : hex(LINE, 0.8));
-    words(name, x + 26, y, `400 21px ${SERIF}`, ink);
-  });
-  const box = { x: WIN.x + 14, y: TOPY + 120, w: EDGE - 28, h: FOOT - TOPY - 170 };
-  rr(box.x, box.y, box.w, box.h, 12); ctx.fillStyle = hex(ACCENT, 0.07); ctx.fill(); ctx.strokeStyle = ACCENT; ctx.lineWidth = 2; ctx.stroke();
-  words('Projects', box.x + 14, box.y + 28, `400 18px ${SERIF}`, MUTED);
-  rr(box.x + 8, box.y + 40, box.w - 16, 28, 8); ctx.strokeStyle = ACCENT; ctx.lineWidth = 2; ctx.stroke();
-  rr(box.x + 16, box.y + 47, 16, 14, 3); ctx.strokeStyle = hex(LINE, 0.8); ctx.lineWidth = 1.4; ctx.stroke();
-  words('emaki', box.x + 42, box.y + 61, `600 19px ${SERIF}`, INK);
-  hair(box.x + 24, box.y + 72, box.x + 24, box.y + 160, hex(LINE, 0.35), 1.4);
+  const x = WIN.x + 12, w = EDGE - 24, m = hex(LINE, 0.95), soft = hex(LINE, 0.55);
+  hair(WIN.x + EDGE, WIN.y + 1, WIN.x + EDGE, WIN.y + WIN.h - 2, hex(LINE, 0.35), 1.4);
+  const card = (cx, cy, cw, ch, edge = soft) => { rr(cx, cy, cw, ch, 10); ctx.fillStyle = hex(LINE, 0.07); ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 1.4; ctx.stroke(); };
+  const y0 = TOPY - 2, mid = y0 + 17;
+  card(x, y0, 138, 34); card(x + 146, y0, w - 146, 34);
+  dot(x + 17, mid, 9, ACCENT); hair(x + 13, mid, x + 21, mid, SHEET, 1.6); hair(x + 17, mid - 4, x + 17, mid + 4, SHEET, 1.6);
+  words('Open a Project', x + 31, mid + 5, `400 14px ${SERIF}`, INK);
+  const s = x + 160;                                  // All Sessions, Agents, Usage
+  rr(s - 6, mid - 7, 12, 14, 2.5); ctx.strokeStyle = m; ctx.lineWidth = 1.4; ctx.stroke(); for (const k of [-3, 0, 3]) hair(s - 3, mid + k, s + 3, mid + k, m, 1.2);
+  ctx.beginPath(); ctx.moveTo(s + 26, mid - 8); ctx.quadraticCurveTo(s + 27.5, mid - 1.5, s + 34, mid); ctx.quadraticCurveTo(s + 27.5, mid + 1.5, s + 26, mid + 8); ctx.quadraticCurveTo(s + 24.5, mid + 1.5, s + 18, mid); ctx.quadraticCurveTo(s + 24.5, mid - 1.5, s + 26, mid - 8); ctx.closePath(); ctx.strokeStyle = m; ctx.lineWidth = 1.4; ctx.stroke();
+  [[-6, 1], [0, -7], [6, -2]].forEach(([k, up]) => hair(s + 52 + k, mid + 7, s + 52 + k, mid + up, m, 2.6));
+  // The computer and its projects.
+  const box = { x, y: y0 + 44, w, h: FOOT - 86 - (y0 + 44) };
+  ctx.save(); rr(box.x, box.y, box.w, box.h, 12); ctx.clip();
+  ctx.fillStyle = hex(ACCENT, 0.07); ctx.fillRect(box.x, box.y, box.w, box.h); ctx.fillStyle = hex(ACCENT, 0.07); ctx.fillRect(box.x, box.y, box.w, 36); ctx.restore();
+  hair(box.x + 1, box.y + 36, box.x + box.w - 1, box.y + 36, hex(ACCENT, 0.45), 1.3);
+  rr(box.x, box.y, box.w, box.h, 12); ctx.strokeStyle = ACCENT; ctx.lineWidth = 2; ctx.stroke();
+  screen(box.x + 20, box.y + 18, m); words('This computer', box.x + 38, box.y + 24, `600 17px ${SERIF}`, INK);
+  const line = i => box.y + 58 + i * 29;
+  const count = (n, y) => words(String(n), box.x + box.w - 14, y + 5, `400 14px ${SERIF}`, MUTED, 'right');
+  folder(box.x + 20, line(0), m); words('emaki', box.x + 38, line(0) + 6, `600 18px ${SERIF}`, INK); count(3, line(0));
+  // The session open has its row lit and a mark of the accent before it.
+  rr(box.x + 18, line(1) - 13, box.w - 26, 26, 7); ctx.fillStyle = hex(ACCENT, 0.16); ctx.fill();
+  hair(box.x + 10, line(1) - 7, box.x + 10, line(1) + 7, ACCENT, 3);
   [CLAUDE, CLAUDE, SAGE].forEach((c, i) => {
-    const y = box.y + 92 + i * 28;
-    if (c === CLAUDE) asterisk(box.x + 42, y, 6, c); else ring(box.x + 42, y, 5, c);
-    hair(box.x + 58, y, box.x + 58 + [96, 70, 84][i], y, hex(LINE, 0.55));
+    const y = line(i + 1);
+    if (c === CLAUDE) asterisk(box.x + 34, y, 6, c); else ring(box.x + 34, y, 5, c);
+    hair(box.x + 50, y, box.x + 50 + [112, 84, 98][i], y, hex(LINE, i ? 0.55 : 0.9));
   });
-  for (const i of [0, 1]) {
-    const y = box.y + 190 + i * 32;
-    rr(box.x + 16, y - 8, 16, 14, 3); ctx.strokeStyle = hex(LINE, 0.7); ctx.lineWidth = 1.4; ctx.stroke();
-    hair(box.x + 42, y, box.x + 42 + [60, 84][i], y, hex(LINE, 0.5));
-  }
+  ['website', 'surveys', 'thesis'].forEach((name, i) => { const y = line(4 + i); folder(box.x + 20, y, soft); words(name, box.x + 38, y + 6, `400 17px ${SERIF}`, MUTED); count([5, 2, 8][i], y); });
   words('Sessions', box.x + box.w / 2, box.y + box.h - 18, `400 26px ${SERIF}`, ACCENT, 'center');
-  dot(x + 6, FOOT - 14, 7, hex(LINE, 0.9)); hair(x + 24, FOOT - 14, x + 90, FOOT - 14, hex(LINE, 0.5));
+  // The switch of the computers, and the person.
+  const sw = FOOT - 78;
+  card(x, sw, w, 32); screen(x + 20, sw + 16, soft); words('This computer', x + 38, sw + 21, `400 15.5px ${SERIF}`, MUTED);
+  for (const d of [-1, 1]) { hair(x + w - 20, sw + 16 + 3 * d, x + w - 16, sw + 16 + 7 * d, MUTED, 1.4); hair(x + w - 16, sw + 16 + 7 * d, x + w - 12, sw + 16 + 3 * d, MUTED, 1.4); }
+  hair(WIN.x + 1, FOOT - 34, WIN.x + EDGE, FOOT - 34, hex(LINE, 0.35), 1.2);
+  dot(x + 16, FOOT - 10, 12, ACCENT); words('P', x + 16, FOOT - 5, `600 14px ${SERIF}`, SHEET, 'center'); words('Pingfan', x + 38, FOOT - 4, `400 18px ${SERIF}`, INK);
+  ring(x + w - 16, FOOT - 10, 7, m, 1.5); dot(x + w - 16, FOOT - 10, 2.2, m);
   ctx.restore();
 }
 
@@ -327,8 +368,11 @@ function chatInsides(r) {
   const c = { x: r.x + 14, y: r.y + r.h - 108, w: r.w - 28, h: 94 };
   rr(c.x, c.y, c.w, c.h, 14); ctx.fillStyle = SHEET; ctx.fill(); ctx.strokeStyle = hex(LINE, 0.85); ctx.lineWidth = 1.8; ctx.stroke();
   hair(c.x + 18, c.y + 26, c.x + c.w * 0.55, c.y + 26, faint); hair(c.x + c.w * 0.58, c.y + 18, c.x + c.w * 0.58, c.y + 34, ACCENT, 2);
-  for (const k of [0, 1, 2]) { rr(c.x + 18 + k * 50, c.y + 58, 42, 18, 9); ctx.strokeStyle = hex(LINE, 0.7); ctx.lineWidth = 1.5; ctx.stroke(); }
-  ring(c.x + c.w - 26, c.y + 67, 11, ACCENT, 1.8);
+  const by = c.y + 68;
+  ring(c.x + 27, by, 10, hex(LINE, 0.8), 1.5); hair(c.x + 22.5, by, c.x + 31.5, by, hex(LINE, 0.95), 1.5); hair(c.x + 27, by - 4.5, c.x + 27, by + 4.5, hex(LINE, 0.95), 1.5);
+  for (const [x0, w0] of [[c.x + 46, 58], [c.x + 110, 52], [c.x + c.w - 94, 50]]) { rr(x0, by - 9, w0, 18, 9); ctx.fillStyle = hex(LINE, 0.16); ctx.fill(); hair(x0 + 12, by, x0 + w0 - 12, by, hex(LINE, 0.8), 1.6); }
+  const sx = c.x + c.w - 26;
+  dot(sx, by, 12, ACCENT); hair(sx, by + 5, sx, by - 5, SHEET, 1.8); hair(sx - 4, by - 1, sx, by - 5, SHEET, 1.8); hair(sx + 4, by - 1, sx, by - 5, SHEET, 1.8);
 }
 
 // The IDE's chat at the edge: a narrow column, a message, a box to type in.
@@ -474,7 +518,7 @@ function seam(x, color, kind, lit) {
   const r = 13 + 3 * lit;
   dot(x, KNOB_Y, r, SHEET); dot(x, KNOB_Y, r, hex(color, 0.08 + 0.2 * lit)); ring(x, KNOB_Y, r, color, 1.8);
   if (kind === 'outline') { for (const k of [-4, 0, 4]) hair(x - 5, KNOB_Y + k, x + 5, KNOB_Y + k, color, 1.6); }
-  else { hair(x - 5, KNOB_Y - 4, x - 1, KNOB_Y, color); hair(x - 1, KNOB_Y, x - 5, KNOB_Y + 4, color); hair(x + 1, KNOB_Y + 5, x + 6, KNOB_Y + 5, color); }
+  else asterisk(x, KNOB_Y, 6.5, color);   // the agent's own mark
 }
 
 function ide(t, a) {
@@ -594,7 +638,7 @@ function draw(t) {
   ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
   ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
   header();
-  windowFrame();
+  windowFrame(emakiShown(t) ? shaped(t) : 0);
   ctx.save(); rr(WIN.x + 1, WIN.y + 1, WIN.w - 2, WIN.h - 2, WIN.r); ctx.clip();
   const a = inside(t);
   if (emakiShown(t)) { ide(t, a); emaki(t, a); }
