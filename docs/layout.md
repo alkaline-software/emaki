@@ -108,7 +108,8 @@ scripts/release-install.sh  the release put into /Applications, a running copy's
 scripts/release-vm.sh      a command run while one of VMPal's machines is lent memory, which it gives back
 scripts/release-windows.R  Windows' installers and the core's tests, in the Windows machine; release-windows-vm.ps1 is what runs in it
 scripts/release-linux.sh   Linux's packages and the core's tests, in the Ubuntu machine; release-linux-vm.sh is what runs in it
-scripts/release-clean.sh   after a release: deletes target/ and dist/, then quits the dev build and opens the installed app
+scripts/release-clean.sh   after a release: deletes target/ and dist/, empties the virtual machines, then quits the dev build and opens the installed app
+scripts/vm-clean.R         the virtual machines emptied of what releases left in them, run by release-clean.sh; the same in every product
 scripts/statusline.sh      Claude Code's status line, ours: prints the line, leaves the rate limits
 scripts/licenses.R         the notices of all that is linked in, gathered into assets/licenses.txt, with the usual texts in scripts/licenses/
 scripts/records.R          what is kept over time, asked, added to and held to its columns (`records/`)

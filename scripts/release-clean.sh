@@ -3,6 +3,7 @@
 # made while developing and for the release) and dist/ (the two disk
 # images, which are on the release by now), then look for an Emaki.app
 # other than the installed one. All of it is rebuilt from the source.
+# The virtual machines on this Mac are emptied too (scripts/vm-clean.R).
 #
 # The dev build may be the app this is run from. Its files go with
 # target/ and it keeps running, since a running program holds what it has
@@ -36,6 +37,12 @@ cargo clean
 rm -rf dist
 print "release-clean: $before before, $(du -sh . | cut -f1) now"
 
+# What releases left in the virtual machines, given back to this Mac's
+# disk. A machine that could not be emptied is said at the end, with the
+# rest done.
+machines=ok
+Rscript scripts/vm-clean.R || machines=left
+
 others=$(mdfind "kMDItemFSName == 'Emaki.app'" | grep -vx "/Applications/Emaki.app" || true)
 [[ -z "$others" ]] || fail "another Emaki.app is on the disk; Launchpad and Spotlight list each one:
 $others"
@@ -44,3 +51,4 @@ if [[ -n "$running" ]]; then
   print "release-clean: the build that is running has no files left; the installed one takes over"
   scripts/relaunch.sh --installed
 fi
+[[ "$machines" == ok ]] || fail "a virtual machine was not emptied (above); run Rscript scripts/vm-clean.R again"

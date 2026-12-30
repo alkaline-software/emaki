@@ -138,14 +138,17 @@ scripts/release-clean.sh
 
 - It runs `cargo clean`, which deletes `target/`: every build made while developing and for the release, and with it the dev build's bundle. Months of incremental builds grow it past 80 GB.
 - It deletes `dist/`, the two disk images, which are on the release by now.
+- It empties the virtual machines (`scripts/vm-clean.R`).
 - It asks Spotlight for every `Emaki.app` and fails if there is one other than `/Applications/Emaki.app`.
 - It prints `du -sh .` on the repository, which should be well under a gigabyte.
 
 It refuses in two cases: the installed copy is not a notarized release, or `dist/` holds images of a version that is not published (a redo of the release wants them).
 
+`vm-clean.R` empties VMPal's `Windows 11` and `Ubuntu 26`, whichever product left things there: the installers tried, the builds, the trash, the system's old updates and restore points, the machines' snapshots. The freed room goes back to the Mac. The system, the installed app and the build tools stay. A machine that has not run since it was last emptied is passed over, and one with another release's build in it is left to that release. Each is started, emptied and shut down in under a minute, or some minutes after Windows has updated itself, so `release-clean.sh` runs in the background.
+
 The agent cutting the release is often a child of the dev build (`scripts/dev-app.sh`), whose bundle is in `target/`. The script cleans under it all the same: a running program keeps the files it has open, so the app and the session go on. The app has no bundle on disk from then on, so the script ends by handing over: `scripts/relaunch.sh --installed` quits the dev build once the turn is over and opens `/Applications/Emaki.app`. Make it the last command of the release, and tell the person the window they are looking at will close and the installed one will open, with the session there to be continued.
 
-`scripts/relaunch.sh --installed` quits every Emaki, the installed one too, if it is open beside the dev build. When the person is working in the installed one and has said to leave it, neither it nor step 8 is run: delete `target/` and `dist/` with `cargo clean` and `rm -r dist`, and the person quits the dev build and updates the installed one when they are ready.
+`scripts/relaunch.sh --installed` quits every Emaki, the installed one too, if it is open beside the dev build. When the person is working in the installed one and has said to leave it, neither it nor step 8 is run: delete `target/` and `dist/` with `cargo clean` and `rm -r dist`, empty the virtual machines with `Rscript scripts/vm-clean.R`, and the person quits the dev build and updates the installed one when they are ready.
 
 When the agent is a child of the installed Emaki instead, `ps -o ppid= -p $PPID` names it. Step 8 then put the new bundle in place under a running copy of the last version, which goes on running it: the person quits the installed Emaki and opens it again to run the new one, and the session is there to be continued.
 
@@ -190,7 +193,7 @@ The x64 packages have no x64 machine here to be tried on. Their contents are com
 A release can be cut from a session on a remote (`docs/remote.md`), the person at their own computer. Every step above runs on the remote but these:
 
 - **The images are built and signed on GitHub**: `gh workflow run release --ref vX.Y.Z` builds every installer into a draft, which takes hours for the Mac's (Signing in CI, below). The remote's login keychain is locked to anything started over ssh, so neither the Developer ID signature nor the notary credential can be reached there (a test signature fails with `errSecInternalComponent`, `notarytool` with `keychainLocked`). With the five secrets set, `release-check.sh` says CI signs and asks the notary service nothing, step 5 is not done, and `release-publish.sh` finds `dist/` empty and checks CI's images from the outside before it publishes them.
-- **Step 6** runs in the VMs of whichever computer has VMPal, through its tools.
+- **Step 6** runs in the VMs of whichever computer has VMPal, through its tools. They are emptied there at the end, with `Rscript scripts/vm-clean.R` in its checkout.
 - **Steps 8 and 9 on the person's computer**: `Rscript scripts/remote-build.R --release` installs the published image there by the same rename, deletes the dev build's compiled files there, and opens the installed app once the turn is over. `scripts/release-clean.sh` on the remote deletes its own; it starts nothing there, since no dev build runs on the remote.
 
 ## Redoing a release under the same tag
