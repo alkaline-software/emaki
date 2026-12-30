@@ -8,7 +8,9 @@
 
 IDEs are made for hand crafting. In agentic workflows the chat does most of the work, yet the editor still takes the middle of the screen and the chat gets a narrow pane at the edge. Emaki turns this around: the agent chat takes the main space, the sidebar groups your sessions under their projects, and the files, the outline and two terminals stay hidden until you need them.
 
-Emaki works with Claude Code, Codex, Google's Antigravity CLI and [Pi](https://pi.dev), on macOS, Windows and Linux, and with any agent of your own built on Pi. It keeps every session on your computer: Claude Code deletes its transcripts after 30 days, so Emaki copies each one, byte for byte, before anything else touches it.
+Emaki works with Claude Code, Codex, Google's Antigravity CLI and [Pi](https://pi.dev), on macOS, Windows and Linux, and with any agent of your own built on Pi. It keeps every session on your computer: Claude Code deletes its transcripts after 30 days, so Emaki copies each one, byte for byte, before anything else touches it. Usage adds up the tokens of every session and project, and what they would cost at API prices.
+
+The files panel writes in Word, Excel, PowerPoint, markdown and code and marks up PDFs, with every tool of [Sekai](https://github.com/alkaline-software/sekai), the studio's app for files.
 
 ## Get Started
 
