@@ -648,7 +648,7 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
     // as choices, a message with one was never sent, its Return held back
     // for the question to be answered.
     let after = lines[last + 1..end].iter().filter(|l| option(l).is_some()).count();
-    let prompt = |rule: usize| lines[rule + 1].trim_start().starts_with(['❯', '!']);
+    let prompt = |rule: usize| is_input(&lines, rule);
     let start = match rules.get(1) {
         Some(prev) if after <= 1 && !prompt(*prev) && lines[prev + 1..last].iter().any(|l| option(l).is_some()) => *prev,
         _ => last,
@@ -1008,6 +1008,20 @@ pub(crate) fn is_rule(line: &str) -> bool {
     l.starts_with("───") && l.ends_with('─') && l.chars().filter(|c| *c == '─').count() >= 10
 }
 
+/// Whether what stands under this rule is Claude Code's input: "❯" (or "!" in
+/// its shell mode) begins it, but where more is typed than the box shows, and
+/// then the rule over it says how much is above ("─── ↑ 32 more ───", 2.1.358)
+/// and the mark is gone up with that.
+fn is_input<S: AsRef<str>>(lines: &[S], rule: usize) -> bool {
+    lines.get(rule + 1).is_some_and(|l| l.as_ref().trim_start().starts_with(['❯', '!'])) || is_scrolled(lines[rule].as_ref())
+}
+
+/// The input's upper rule while some of what is typed is above it.
+fn is_scrolled(rule: &str) -> bool {
+    let words = rule.trim().trim_matches('─').trim();
+    words.strip_prefix("↑ ").and_then(|w| w.split_once(" more")).is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Whether Claude Code's prompt is on the screen and empty: the line
 /// between its two rules, after "❯" (or "!" in its shell mode), with
 /// nothing typed on it (a suggestion or a hint, written dim, is not
@@ -1028,7 +1042,7 @@ pub fn prompt_words(text: &str) -> Option<String> {
     let plain: Vec<String> = lines.iter().map(|l| strip_sgr(l)).collect();
     let below = (0..plain.len()).rev().find(|i| is_rule(&plain[*i]))?;
     let above = (0..below).rev().find(|i| is_rule(&plain[*i]))?;
-    if below - above < 2 || !plain[above + 1].trim_start().starts_with(['❯', '!']) {
+    if below - above < 2 || !is_input(&plain, above) {
         return None;
     }
     let typed: String = lines[above + 1..below].iter().enumerate().map(|(ix, l)| {
@@ -1042,7 +1056,8 @@ pub fn prompt_words(text: &str) -> Option<String> {
 /// and all, and whether the prompt is in its shell mode ("!"). The input
 /// box wraps a long line at a word, and the screen keeps no mark of where
 /// it did: a row ends where a line was broken when the next row's first
-/// word would have fit on it, and was wrapped when it would not.
+/// word would have fit on it, and was wrapped when it would not. None where
+/// some of it is above the box (`is_scrolled`): half of it is not it.
 pub fn prompt_text(text: &str) -> Option<(String, bool)> {
     let lines: Vec<&str> = text.lines().collect();
     let plain: Vec<String> = lines.iter().map(|l| strip_sgr(l)).collect();
@@ -1186,7 +1201,7 @@ pub fn notes_on_screen(text: &str) -> Vec<ScreenNote> {
     let plain: Vec<String> = lines.iter().map(|l| strip_sgr(l)).collect();
     let Some(below) = (0..plain.len()).rev().find(|i| is_rule(&plain[*i])) else { return Vec::new() };
     let Some(above) = (0..below).rev().find(|i| is_rule(&plain[*i])) else { return Vec::new() };
-    if below - above < 2 || !plain[above + 1].trim_start().starts_with(['❯', '!']) {
+    if below - above < 2 || !is_input(&plain, above) {
         return Vec::new();
     }
     let right = plain[above].trim_end().chars().count();

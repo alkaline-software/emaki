@@ -933,6 +933,16 @@ fn dialog_on_screen_is_the_question_and_its_choices() {
     assert_eq!(dialog_on_screen(&typed), None);
     assert_eq!(emaki_core::driver::held_on_screen(&typed), emaki_core::driver::Held::Other);
     assert_eq!(dialog_on_screen(&typed.replace("❯ One more", "! One more")), None);
+    // One taller than the box: its mark is above what shows, which the rule over it says (2.1.358).
+    let typed = format!("⏺ Done.\n\n─── ↑ 32 more {rule}\n  and more of the line before\n  33. thirty three\n  34. thirty four\n{rule}\n  ⏸ manual mode on\n");
+    assert_eq!(dialog_on_screen(&typed), None);
+    assert_eq!(emaki_core::driver::prompt_on_screen(&typed), Some(false));
+    // A session's name on that rule is no such count.
+    assert_eq!(emaki_core::driver::prompt_on_screen(&typed.replace("↑ 32 more", "↑ Two more")), None);
+    // One that begins with its pictures, the list's first number on their line.
+    let typed = format!("⏺ Done.\n\n{rule}\n❯ [Image #158] [Image #159] 1. Agreed, the swipe goes\n  back\n  2. The files no note uses stay together, for\n  example to be deleted in one go\n  3. Is it the records you mean? I looked\n  and liked them\n{rule}\n  Context 91% | 5h: -- | 7d: 10% (5d9h)\n  ⏵⏵ auto mode on (shift+tab to cycle) · ⧉ 7\n");
+    assert_eq!(dialog_on_screen(&typed), None);
+    assert_eq!(emaki_core::driver::held_on_screen(&typed), emaki_core::driver::Held::Other);
 }
 
 #[test]
