@@ -24,7 +24,6 @@ About `vendor/`, `Cargo.toml`, `Cargo.lock`, `.github/workflows/`, `scripts/`, `
 - App Center warns "Potentially unsafe" about every `.deb` opened from a file, with no check behind it (`local_deb_page.dart` in ubuntu/app-center), so nothing in the `.deb` can take the warning away. The Snap Store's copy has none: a snap of the same binary (`crates/emaki-app/linux/snap/`, `scripts/linux-snap.sh`, packed by `snap pack` with no build container), with classic confinement, because Emaki runs the person's shell and agents and reads `~/.claude` and `~/.codex`, none of which a strict snap can. It uses the system's libraries as the `.deb` does. snapd keeps it current, so it shows no Updates (`update::in_snap`), and snapd's `SNAP*` variables are kept from every child (`driver::child_env`): a shell or an agent started there is not in a snap.
 - Windows and Linux ship for ARM as well as x64, and the updater asks for its own architecture's file. Every Windows or Linux VM on an Apple silicon Mac is ARM: there the x64 AppImage does not run at all, and the x64 Windows build only under emulation.
 - The `.icns` is the full square, opaque to its corners. macOS 26 masks every app icon to its own rounded square over a gray backing, and anything transparent (a margin, rounder corners) shows as a gray border in Finder, the switcher and Spotlight.
-- Upload the notarized Mac images after CI's release job, which replaces same-named assets.
 - Leave no second `Emaki.app` where Spotlight indexes, or Launchpad lists two. The dev build's bundle is in a folder named `.noindex` for this, and `scripts/release-clean.sh` after a release takes the rest (`docs/release.md`).
 - Only Finder writes a `.DS_Store` Finder honors, so the disk image's layout runs through AppleScript on a mounted image.
 - A sweep for the old name must use word boundaries: "describe", "subscribe" and "transcribe" contain "scribe".
@@ -78,15 +77,15 @@ CARGO_TARGET_DIR=target/xwingnu CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc 
   cargo check -p emaki-app -p emaki-core --target x86_64-pc-windows-gnu
 ```
 
-The MSVC target cannot be checked from a Mac (bundled SQLite wants the Windows headers) and neither can Linux (fontconfig wants a pkg-config sysroot). `rust.yml` is the real test for both.
+The MSVC target cannot be checked from a Mac (bundled SQLite wants the Windows headers) and neither can Linux (fontconfig wants a pkg-config sysroot). The machines are the real test for both (`docs/release.md`, step 5).
 
 ## CI and releases
 
 `docs/release.md` is the procedure, scripts included. The shape behind it:
 
-- `rust.yml`, every push to `main`: the core tests, an app build and the CLI on all three OSes, Windows and Linux on ARM too, with `Swatinem/rust-cache` because a cold GPUI build is long. It runs on `main` and not on a working branch on purpose: the runs listed are one per change merged, and a release waits for the run of the commit it tags. Running it on every branch push was considered and turned down.
-- `release.yml`, on a `v*` tag: six package jobs build with `cargo-packager` (Velopack on Windows), then one `release` job makes the GitHub Release with the tag's section of `CHANGELOG.md` as its notes and the installers under stable names.
-- Until the signing secrets are in the repository, CI's Mac images are ad-hoc. The notarized ones are built on this machine (`scripts/release-mac.sh`) and uploaded over them (`scripts/release-publish.sh`), which is why CI leaves the release a draft.
+- Everything is compiled, tested and published on the owner's Mac: the Mac's images on it, Windows' and Linux's installers and their tests in VMPal's machines on it (`scripts/release-windows.R`, `scripts/release-linux.sh`, each lent memory by `scripts/release-vm.sh`). Until December 30, 2026 GitHub's runners did it, for hours, and the Mac's images were built twice.
+- `rust.yml` runs the core tests, an app build and the CLI on all three systems for a pull request, and by hand.
+- `release.yml` builds the installers on GitHub into a draft, by hand on a tag, for a release with no signer's Mac at hand (`docs/release.md`, From a remote computer).
 
 ## The old name
 

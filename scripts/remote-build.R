@@ -192,10 +192,13 @@ if (has("--release")) {
     "ditto \"$vol/Emaki.app\" /Applications/Emaki.app.new\n",
     "hdiutil detach -quiet \"$vol\"\n",
     "rm -f \"$img\"\n",
-    "old=\"${TMPDIR:-/tmp}/Emaki.app.old.$$\"\n",
-    "[ -d /Applications/Emaki.app ] && mv /Applications/Emaki.app \"$old\"\n",
+    # As scripts/release-install.sh: the files of a copy that runs are kept.
+    "kept=\"$HOME/Library/Caches/Emaki-replaced.noindex\"\n",
+    "ps -axo command= | grep -q '^/Applications/Emaki.app/Contents/MacOS/' || rm -rf \"$kept\"\n",
+    "mkdir -p \"$kept\"\n",
+    "[ -d /Applications/Emaki.app ] && mv /Applications/Emaki.app \"$kept/$(date +%Y%m%d%H%M%S).app\"\n",
     "mv /Applications/Emaki.app.new /Applications/Emaki.app\n",
-    "rm -rf \"$old\"\n",
+    "ps -axo command= | grep -q '^/Applications/Emaki.app/Contents/MacOS/' || rm -rf \"$kept\"\n",
     "spctl -a -vv /Applications/Emaki.app 2>&1 | grep -q 'Notarized Developer ID' || { echo 'the installed app is not notarized'; exit 4; }\n",
     "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Emaki.app/Contents/Info.plist\n"
   ))

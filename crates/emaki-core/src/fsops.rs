@@ -212,7 +212,9 @@ impl Journal {
     /// leaves. For the trash. The folders they stood in are removed.
     pub fn leftovers(hold: &Path) -> Vec<PathBuf> {
         let Ok(slots) = std::fs::read_dir(hold) else { return Vec::new() };
-        slots.flatten().flat_map(|slot| std::fs::read_dir(slot.path()).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()).collect()
+        // Beside a slot stands what the Trash has of it (the file browser's
+        // `held`), which is no thing of its own.
+        slots.flatten().filter(|slot| slot.path().extension().is_none()).flat_map(|slot| std::fs::read_dir(slot.path()).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()).collect()
     }
 
     /// Forget everything, as at a quit: what is held is returned.

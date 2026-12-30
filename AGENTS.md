@@ -120,4 +120,4 @@ cargo test -p emaki-core
 cargo build -p emaki-app
 ```
 
-`tests/core.rs` points `EMAKI_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at a temp tree (`isolated()`); inherit that for anything touching disk. The suite must pass before committing, and `rust.yml` runs it on all three OSes.
+`tests/core.rs` points `EMAKI_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at a temp tree (`isolated()`); inherit that for anything touching disk. The suite must pass before committing; a release runs it on Windows and Linux too, in the machines on this Mac (`docs/release.md`, step 5).

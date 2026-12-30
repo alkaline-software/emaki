@@ -472,15 +472,21 @@ impl Browser {
     fn journal(&mut self) -> &mut Journal {
         if self.journal.is_none() {
             let hold = self.host.hold();
+            Journal::tidy(&hold);
             self.flush(Journal::leftovers(&hold));
             self.journal = Some(Journal::new(hold));
         }
         self.journal.as_mut().expect("just made")
     }
 
-    /// What is held and can no longer be put back goes to the trash.
+    /// What is held and can no longer be put back is let go: it is in the
+    /// trash already, or goes there now.
     fn flush(&self, held: Vec<PathBuf>) {
-        for path in &held {
+        let left = if self.host.trashes() { crate::held::let_go(held) } else { held };
+        if left.is_empty() {
+            return;
+        }
+        for path in &left {
             if let Err(e) = self.host.trash(path) {
                 eprintln!("{}: {} stays held: {e}", self.host.app(), path.display());
             }
@@ -489,8 +495,10 @@ impl Browser {
     }
 
     fn did(&mut self, kind: disk::Kind, moves: Vec<(PathBuf, PathBuf)>) {
+        let slots: Vec<PathBuf> = if kind == disk::Kind::Removed && self.host.trashes() { moves.iter().map(|(_, slot)| slot.clone()).collect() } else { Vec::new() };
         let out = self.journal().record(disk::Op { kind, moves });
         self.flush(out);
+        crate::held::removed(slots);
     }
 
     fn let_go(&mut self) {
@@ -1651,9 +1659,9 @@ impl Browser {
         .detach();
     }
 
-    /// ⌘⌫: the rows go to the journal's hold, so ⌘Z brings them back
-    /// exactly, and reach the system's trash once it no longer can. One
-    /// that cannot be held goes to the trash at once.
+    /// ⌘⌫: the rows go to the system's trash, and to the journal's hold, so
+    /// ⌘Z brings them back exactly (`held`). One that cannot be held goes to
+    /// the trash alone.
     fn picker_trash(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let paths = not_an_apps(paths);
         if !self.picker_local() || paths.is_empty() {
@@ -1919,6 +1927,11 @@ impl Browser {
             }
             Some(Ok(op)) => op,
         };
+        // Out of the holding folder is out of the trash, and into it in.
+        if op.kind == disk::Kind::Removed && self.host.trashes() {
+            let slots = op.moves.iter().map(|(_, slot)| slot.clone()).collect();
+            if redo { crate::held::removed(slots) } else { crate::held::came_back(slots) }
+        }
         let mut back = Vec::new();
         for (before, after) in &op.moves {
             let (from, to) = if redo { (before, after) } else { (after, before) };

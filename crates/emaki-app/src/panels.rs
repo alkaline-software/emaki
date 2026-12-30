@@ -1207,13 +1207,15 @@ pub(crate) fn fs_hold() -> PathBuf {
     emaki_core::paths::state_dir().join("held")
 }
 
-/// What is held and can no longer be reached goes to the system's
-/// trash, and the places it stood in are removed.
+/// What is held and can no longer be reached is let go: it is in the
+/// system's trash since it was removed, or goes there now
+/// (`file_browser::held`).
 pub(crate) fn fs_flush(held: Vec<PathBuf>) {
-    for path in &held {
+    let left = file_browser::held::let_go(held);
+    for path in &left {
         let _ = crate::sys::trash_path(path);
     }
-    if !held.is_empty() {
+    if !left.is_empty() {
         emaki_core::fsops::Journal::tidy(&fs_hold());
     }
 }
@@ -1223,8 +1225,8 @@ pub(crate) fn fs_flush(held: Vec<PathBuf>) {
 /// any more where it came from.
 pub(crate) fn open_journal() -> emaki_core::fsops::Journal {
     let hold = fs_hold();
+    file_browser::held::tidy(&hold);
     fs_flush(emaki_core::fsops::Journal::leftovers(&hold));
-    emaki_core::fsops::Journal::tidy(&hold);
     emaki_core::fsops::Journal::new(hold)
 }
 
@@ -3309,8 +3311,10 @@ impl Workbench {
     /// A thing done to the disk is written down, and what can no longer
     /// be taken back or done again goes to the system's trash.
     pub(crate) fn fs_done(&mut self, kind: emaki_core::fsops::Kind, moves: Vec<(PathBuf, PathBuf)>) {
+        let slots: Vec<PathBuf> = if kind == emaki_core::fsops::Kind::Removed { moves.iter().map(|(_, slot)| slot.clone()).collect() } else { Vec::new() };
         let out = self.fs_journal.record(emaki_core::fsops::Op { kind, moves });
         fs_flush(out);
+        file_browser::held::removed(slots);
     }
 
     /// What was open under a path that is gone goes with it.
@@ -3343,9 +3347,8 @@ impl Workbench {
         self.file_follow(&now, cx);
     }
 
-    /// Remove: the rows go out of the tree and are held, so ⌘Z puts
-    /// them back exactly. They reach the system's trash once that key
-    /// can no longer bring them back (`fsops`). One on another volume
+    /// Remove: the rows go out of the tree into the system's trash, and are
+    /// held, so ⌘Z puts them back exactly (`file_browser::held`). One on another volume
     /// than the holding folder cannot be held, and goes to the trash at
     /// once, which is said.
     pub(crate) fn tree_trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -3484,6 +3487,11 @@ impl Workbench {
             }
             Some(Ok(op)) => op,
         };
+        // Out of the holding folder is out of the Trash, and into it in.
+        if op.kind == Kind::Removed {
+            let slots = op.moves.iter().map(|(_, slot)| slot.clone()).collect();
+            if redo { file_browser::held::removed(slots) } else { file_browser::held::came_back(slots) }
+        }
         // Each move as it just ran: from where the thing was to where it is.
         let mut here = None;
         for (before, after) in &op.moves {

@@ -103,7 +103,11 @@ scripts/windows-msix.ps1   the Microsoft Store's package, from a Windows build; 
 scripts/linux-snap.sh      the Snap Store's package, from a Linux build; its metadata is in crates/emaki-app/linux/snap/
 scripts/release-notes.sh   one version's section of CHANGELOG.md, the release notes
 scripts/release-check.sh   before a tag: version, lock, changelog, the notary credential, tests, build, Windows type check, the records' columns
-scripts/release-publish.sh after CI: the notarized Mac images onto the draft release, then publish
+scripts/release-publish.sh the twelve installers in dist/ onto a draft release, held to GitHub's checksums, then publish
+scripts/release-install.sh  the release put into /Applications, a running copy's old files kept
+scripts/release-vm.sh      a command run while one of VMPal's machines is lent memory, which it gives back
+scripts/release-windows.R  Windows' installers and the core's tests, in the Windows machine; release-windows-vm.ps1 is what runs in it
+scripts/release-linux.sh   Linux's packages and the core's tests, in the Ubuntu machine; release-linux-vm.sh is what runs in it
 scripts/release-clean.sh   after a release: deletes target/ and dist/, then quits the dev build and opens the installed app
 scripts/statusline.sh      Claude Code's status line, ours: prints the line, leaves the rate limits
 scripts/licenses.R         the notices of all that is linked in, gathered into assets/licenses.txt, with the usual texts in scripts/licenses/
@@ -115,8 +119,8 @@ scripts/home-scroll.py     the landscape on the handscroll over the greeting, as
 records/                   what is added to over time, a CSV each, through scripts/records.R: optimize.csv, a row a thing a pass timed, looked at or left
 docs/                      how each part works and its traps; the index below says which to read; docs/release.md, how to cut a release; docs/attribution.md, the code and ideas taken from others
 CHANGELOG.md               one section per release; the release job reads it
-.github/workflows/rust.yml     tests and a build on macOS, Windows, Linux, every push
-.github/workflows/release.yml  installers on a v* tag: cargo-packager, Velopack on Windows, the Store's package, the snap
+.github/workflows/rust.yml     tests and a build on macOS, Windows, Linux, for a pull request or by hand
+.github/workflows/release.yml  installers by hand on a v* tag: cargo-packager, Velopack on Windows, the Store's package, the snap
 ```
 
 **Each document has one job.** `AGENTS.md` is what Emaki is, the rules that hold in every session, and where to read next. `docs/` is how each part works and why, and `docs/release.md` how to cut a release, step by step. CHANGELOG.md what each release changed for the person installing it, and README.md a short introduction for GitHub that sends the reader to emaki.lol, whose pages say how each part works.

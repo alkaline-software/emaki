@@ -24,5 +24,5 @@ gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc
 objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSWindow", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSView", "NSButton", "NSControl", "NSWorkspace", "block2"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSString", "NSURL", "NSValue", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue", "block2"] }
 raw-window-handle = "0.6"

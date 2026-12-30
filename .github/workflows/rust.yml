@@ -1,12 +1,9 @@
 name: rust
 
-# The native app and its core, on every OS the app ships for. Tests and a
-# build on every push and pull request; installers are release.yml's job and
-# only run on a tag, because a GPUI build is slow.
+# The tests and a build for a pull request someone sends, and by hand. Our
+# own work is tested and built on this studio's Mac and the virtual machines
+# on it, many times faster (scripts/release-check.sh, docs/release.md).
 on:
-  push:
-    branches: [main, gpui-app]
-    paths-ignore: ["docs/**", "emaki/**", "bin/**", "tests/**", "*.md"]
   pull_request:
     paths-ignore: ["docs/**", "emaki/**", "bin/**", "tests/**", "*.md"]
   workflow_dispatch:

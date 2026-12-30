@@ -1178,5 +1178,26 @@ pub fn languages() -> Vec<String> {
         if all.is_empty() { NSLocale::preferredLanguages().iter().map(|l| l.to_string()).collect() } else { all }
     }
     #[cfg(not(target_os = "macos"))]
-    vec![locale()]
+    vec![a_language(&locale()).to_string()]
+}
+
+/// A system set up with no language of its own calls it C or POSIX (Ubuntu's
+/// `C.UTF-8`), whose words are English: shown as it is, the spelling's
+/// language read "C".
+#[cfg(any(test, not(target_os = "macos")))]
+fn a_language(locale: &str) -> &str {
+    match locale.split(['.', '_', '-', '@']).next() {
+        Some("C" | "POSIX" | "") | None => "en-US",
+        _ => locale,
+    }
+}
+
+#[cfg(test)]
+mod languages_told {
+    #[test]
+    fn a_system_of_no_language_is_in_english() {
+        for (of, is) in [("C.UTF-8", "en-US"), ("C", "en-US"), ("POSIX", "en-US"), ("", "en-US"), ("en_AU.UTF-8", "en_AU.UTF-8"), ("zh-Hans-CN", "zh-Hans-CN"), ("ca-ES", "ca-ES")] {
+            assert_eq!(super::a_language(of), is);
+        }
+    }
 }

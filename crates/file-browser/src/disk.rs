@@ -375,8 +375,7 @@ impl Journal {
     /// what a launch finds left by the one before, and what a quit
     /// leaves. For the trash. The folders they stood in are removed.
     pub fn leftovers(hold: &Path) -> Vec<PathBuf> {
-        let Ok(slots) = std::fs::read_dir(hold) else { return Vec::new() };
-        slots.flatten().flat_map(|slot| std::fs::read_dir(slot.path()).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()).collect()
+        crate::held::leftovers(hold)
     }
 
     /// Forget everything, as at a quit: what is held is returned.
@@ -389,10 +388,7 @@ impl Journal {
     /// The holding folder's empty places removed, once what they held
     /// has gone to the trash.
     pub fn tidy(hold: &Path) {
-        let Ok(slots) = std::fs::read_dir(hold) else { return };
-        for slot in slots.flatten() {
-            let _ = std::fs::remove_dir(slot.path());
-        }
+        crate::held::tidy(hold);
     }
 }
 

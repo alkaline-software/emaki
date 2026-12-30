@@ -55,8 +55,11 @@ cargo check --locked -p emaki-app -p emaki-core 2>&1 | tail -1
 [[ -z "$(git status --porcelain)" ]] || fail "uncommitted changes; the tag would not hold them"
 git rev-parse -q --verify "refs/tags/v$v" > /dev/null && fail "the tag v$v exists already (docs/release.md, redoing a release)"
 
-cargo test --locked -p emaki-core 2>&1 | grep -E "^test result|FAILED|panicked" || true
-cargo test --locked -p emaki-core > /dev/null 2>&1 || fail "the core tests fail"
+# Every test there is: no other machine runs the app's after this. With
+# homes of their own, so none can reach the person's.
+export EMAKI_HOME=$(mktemp -d) ALKALINE_YOU=$(mktemp -d) CLAUDE_CONFIG_DIR=$(mktemp -d) CODEX_HOME=$(mktemp -d)
+said=$(cargo test --locked --workspace --no-fail-fast 2>&1) || { print -r -- "$said" | grep -E "^test .*FAILED|panicked|^error" | head -20; fail "the tests fail"; }
+print -r -- "$said" | awk '/^test result/ { p += $4 } END { print p " tests passed" }'
 # Again with the stack Windows gives a thread, a megabyte: a reader that
 # recurses as deep as a document is nested passed here and overflowed in
 # CI's Windows jobs (v0.3.2). The tests' own binaries only, as cargo's
@@ -81,4 +84,6 @@ if rustup target list --installed | grep -q x86_64-pc-windows-gnu && command -v 
 else
   fail "no Windows type check: brew install mingw-w64 && rustup target add x86_64-pc-windows-gnu"
 fi
+# release-publish.sh asks for this: the commit that passed.
+mkdir -p target && git rev-parse HEAD > target/release-checked
 print "release-check: v$v is ready to tag at $(git rev-parse --short HEAD)"

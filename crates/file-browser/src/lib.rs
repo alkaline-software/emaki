@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 mod cloud;
 mod disk;
+pub mod held;
 pub mod names;
 mod panel;
 mod system;
@@ -63,6 +64,12 @@ pub trait Host: 'static {
     fn hold(&self) -> PathBuf;
 
     fn trash(&self, path: &Path) -> Result<(), String>;
+
+    /// Whether what is deleted goes to the person's Trash as it is
+    /// (`held`). A probe's copy leaves the Trash alone.
+    fn trashes(&self) -> bool {
+        true
+    }
 
     fn reveal(&self, path: &Path);
 
