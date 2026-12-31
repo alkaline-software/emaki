@@ -130,7 +130,7 @@ Keep no other `Emaki.app` on the disk (`dist/`, a scratch folder, `scripts/make-
 
 ### 9. Delete the compiled files
 
-Every release ends with this step, and a release is not finished until it has run. Nothing compiled is kept between releases: disk space is worth more here than the minutes the next build takes, and all of it is rebuilt from the source. Do it without being asked, once step 7 printed "published with notarized Mac images" and the installed copy opens:
+Every release has this step, and is not finished until it has run. Nothing compiled is kept between releases: disk space is worth more here than the minutes the next build takes, and all of it is rebuilt from the source. Do it without being asked, once step 7 printed "published with notarized Mac images" and the installed copy opens:
 
 ```
 scripts/release-clean.sh
@@ -153,6 +153,21 @@ The agent cutting the release is often a child of the dev build (`scripts/dev-ap
 When the agent is a child of the installed Emaki instead, `ps -o ppid= -p $PPID` names it. Step 8 then put the new bundle in place under a running copy of the last version, which goes on running it: the person quits the installed Emaki and opens it again to run the new one, and the session is there to be continued.
 
 Then what waited for the release is marked as out, in `standards`: `Rscript scripts/records.R todo --shipped emaki`.
+
+### 10. Go back to main
+
+What was written after the tag (a lesson of this release, a document) is committed first, so `git status --short` prints nothing. Then:
+
+```
+branch=$(git branch --show-current)
+git push origin HEAD
+git switch main
+git pull --ff-only
+git merge "$branch"
+git push origin main
+```
+
+`git status -sb` says `## main...origin/main` and nothing else. The next piece of work begins from there (`AGENTS.md`, Beginning and ending a piece of work).
 
 ## The machines a release is built in
 

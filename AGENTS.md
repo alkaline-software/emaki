@@ -60,6 +60,14 @@ Each is here because breaking it lost data or brought back a fixed bug. Why, and
 - A shortcut is named as the Mac has it, drawn through `key_text`, and one a person may change is a `Command` in `shortcuts.rs`. (`docs/window.md`, Shortcuts)
 - The explainer's and the outline's model calls are the person's: cached, asked only as needed, never from a test. (`docs/core.md`, `docs/panels.md`)
 
+## Beginning and ending a piece of work
+
+Work on the app begins on a new branch named for the version it will be, and ends on `main` once that version is out. The steps are the same in every product of the studio's: `docs/git.md` in the standards (`../standards/docs/git.md` where that repository is beside this one, else https://github.com/alkaline-software/standards/blob/main/docs/git.md). Read it before the first git command. In short:
+
+- Where the person has not said whether they want a plan or the work begun, ask. A plan makes no branch.
+- To begin: nothing uncommitted or unpushed is left on the branch at hand, `main` is switched to and level with GitHub (`git pull --ff-only`), and a new branch from it is pushed, `vX.Y.Z-<what it is about>`, one word or two in kebab case. A small version (小版本) adds one to the last number; a big one (大版本) adds one to the middle number and sets the last to 0.
+- To end, after the release (`docs/release.md`, its last step): the branch is committed and pushed, merged into `main`, and `main` is switched to.
+
 ## Before you edit, read
 
 Open the doc for a file before changing that file. This is not optional for a small change: the traps are in the docs and nowhere else. A subagent handed work on one of these files is told to read the doc too.
@@ -108,10 +116,6 @@ A change that crosses two rows reads both docs. `workbench.rs` is in most rows: 
 - This file gets a line only for a rule every session must follow whatever it is working on, or a new row in the table above, and that line is one sentence and a doc to read. The story, the trap and the fix go in the doc (`docs/principles.md` for the rules). Codex reads at most 32 KB of instruction files, this one and its global one together, and cuts the rest off; Claude Code reads it at every session. Keep it short.
 - Write what is so now and why. An approach that was tried and dropped gets one sentence, and only when someone might try it again. What was checked and how belongs in the reply to the person, not in a doc.
 - Do not record what the code says by itself: a constant's value, a pixel size, a list of function names.
-
-## Branches
-
-A branch is named for the version it leads to and what that version is about, as `vX.X.X-<kebab-case>`, at most two words in kebab case: `v0.4.2-session-summary`, `v0.2.5-dictation`. The words come from the release's notes in CHANGELOG.md, its first item where that says it, and are not a vague one like `ux-improvements` or `more-features`. The name is the person's own record of what the work was: a branch whose work changed course may keep its name, and renaming it is theirs to bring up, never a question at the end of a task.
 
 ## Testing
 
